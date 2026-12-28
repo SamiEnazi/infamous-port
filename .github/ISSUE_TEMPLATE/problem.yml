@@ -1,0 +1,88 @@
+name: Problem with the port
+description: The game or Setup stops, looks wrong, sounds wrong or is slow
+body:
+  - type: markdown
+    attributes:
+      value: |
+        On Windows, close the game and double-click **`Make a report.cmd`** in the port's folder first. It puts one zip file with the logs on your desktop, without
+        your name and folders. Everybody can read what you write and attach here. Please no files of the game and no keys.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, what came instead? Where in the game (mission, place)?
+    validations:
+      required: true
+  - type: dropdown
+    id: again
+    attributes:
+      label: Does it happen again?
+      options:
+        - Every time
+        - Sometimes
+        - Once so far
+        - I have not tried
+    validations:
+      required: true
+  - type: textarea
+    id: report
+    attributes:
+      label: The log
+      description: Drag the zip from "Make a report.cmd" into this field. On Linux ./setup.sh --report makes it.
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version of the port
+      description: F2 > About, or the first line of port-version.txt
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: system
+    attributes:
+      label: Windows or Linux version
+      placeholder: Windows 11 25H2
+    validations:
+      required: true
+  - type: input
+    id: processor
+    attributes:
+      label: Processor
+      placeholder: Intel Core i5-13600K
+    validations:
+      required: true
+  - type: input
+    id: card
+    attributes:
+      label: Graphics card and driver
+      placeholder: NVIDIA RTX 2070 SUPER, driver 610.88
+    validations:
+      required: true
+  - type: input
+    id: screen
+    attributes:
+      label: Screen and refresh rate
+      placeholder: 2560x1440, 144 Hz
+    validations:
+      required: true
+  - type: dropdown
+    id: upscaler
+    attributes:
+      label: Upscaler (F2 > Quality)
+      options:
+        - I did not change it
+        - None
+        - FSR 1
+        - FSR 2
+        - FSR 3.1
+        - DLSS or DLAA
+        - I do not know
+    validations:
+      required: true
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: Pictures, a video, settings you changed. If it is about one place, the save (its folder, as a zip).
