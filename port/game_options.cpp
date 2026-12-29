@@ -16,15 +16,16 @@
 #include <cstdio>
 #include <cstdlib>
 
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/ps3_game_options.h"
 #include "player_options.h"
 
 namespace {
 
-constexpr uint32_t kState = 0x007D5F80, kSubtitles = 0x108, kCameraSpeed = 0xB8, kPlayTimes = 0xFC;
-constexpr uint32_t kScenario = 0x00915DB0;
-constexpr uint32_t kSetSubtitles = 0x0004FD88, kSetCameraSpeed = 0x0004FE48;
+const uint32_t kState = EA(0x007D5F80), kSubtitles = 0x108, kCameraSpeed = 0xB8, kPlayTimes = 0xFC;
+const uint32_t kScenario = EA(0x00915DB0);
+const uint32_t kSetSubtitles = EA(0x0004FD88), kSetCameraSpeed = EA(0x0004FE48);
 
 enum { SUBTITLES, CAMERA_SPEED, OPTIONS };
 std::atomic<int> s_asked[OPTIONS] = { { -1 }, { -1 } };  /* the player's wish, until the game's thread has it */

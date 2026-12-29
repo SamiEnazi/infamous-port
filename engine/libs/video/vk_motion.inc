@@ -135,7 +135,7 @@ static VkPipeline mv_pipeline(const char* fs_src, VkRenderPass rp, const char* w
     }
     if (vs) qvkDestroyShaderModule(P.dev, vs, NULL);
     if (fs) qvkDestroyShaderModule(P.dev, fs, NULL);
-    if (!pipe) PFX_LOG("[up] %s pipeline failed\n", what);
+    if (!pipe) ps3_problem("pipeline", "%s: refused", what);
     return pipe;
 }
 

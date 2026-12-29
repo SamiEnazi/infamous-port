@@ -17,6 +17,7 @@
  *                 film in the lists of states C and D. A to D stand in a table of the game's.
  *   the player (func_00186418 with func_00185698): in the list of state 1 a film that wants to play.
  * PS3_PC_FILM_CALLS=0: every signal as in the game. 2: signals as in the game, but counts what would be left out ("[films]", at the end). */
+#include "../../include/ps3emu/ps3_edition.h"
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,8 +28,9 @@ int inf1_film_threads_idle(const ppu_context* c);
 /* PS3_PC_TV_UNSEEN (inf1_film_unseen.c): called in the manager's step while its mutex is held; the renderer sets it. NULL = off */
 void (*g_inf1_film_step)(ppu_context* c, uint32_t manager);
 
+#define CALL_LOADER  EA(0x00188090)
+#define CALL_PLAYER  EA(0x0018809C)         /* where the two signals of a picture come back to */
 enum {
-    CALL_LOADER = 0x00188090, CALL_PLAYER = 0x0018809C,          /* where the two signals of a picture come back to */
     LOADER = 0x80, PLAYER = 0x90,                                /* the threads' objects in the manager; each begins with the manager's address */
     MAY_START = 0x3B, LISTS = 0x50, STATES = 5,
     NEXT = 0x14, WANTS_TO_PLAY = 0x2C, STOPS = 0x54,
@@ -51,7 +53,7 @@ static int none(uint32_t film, uint32_t field, int byte)
 }
 static int loader_idle(uint32_t manager, uint32_t toc)
 {
-    const uint32_t table = load(load(toc - (0x0078BFC0 - 0x00784264)) - (0x0076DBC4 - 0x00765C94)) + 768;
+    const uint32_t table = load(load(toc - (EA(0x0078BFC0) - EA(0x00784264))) - (EA(0x0076DBC4) - EA(0x00765C94))) + 768;
     if (!none(first_in(manager, load(table)), STOPS, 0) || !none(first_in(manager, load(table + 4)), STOPS, 0)) return 0;
     if (vm_base[manager + MAY_START] && first_in(manager, 3)) return 0;
     return !first_in(manager, load(table + 8)) && !first_in(manager, load(table + 12));
@@ -67,6 +69,9 @@ static void say(void)
 /* Asked at every signal that would wake somebody, with the mutex held. 1 = leave it out */
 int inf1_film_threads_idle(const ppu_context* c)
 {
+    static int there = -1;
+    if (there < 0) there = ps3_edition_has("film-threads");
+    if (!there) return 0;
     const uint32_t from = (uint32_t)c->lr;
     if (from != CALL_LOADER && from != CALL_PLAYER) return 0;
     void (*const step)(ppu_context*, uint32_t) = __atomic_load_n(&g_inf1_film_step, __ATOMIC_ACQUIRE);

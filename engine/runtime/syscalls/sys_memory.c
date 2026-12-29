@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
+#include "../../include/ps3emu/ps3_problems.h"
 /*
  * ps3recomp - Memory management syscalls (implementation)
  */
@@ -303,6 +304,7 @@ int64_t sys_memory_allocate(ppu_context* ctx)
     if (slot < 0) {
         ps3_lim_full(&s_lim_mem_allocs, "sys_memory_allocate 0x%X -> ENOMEM", size);
         bump_unlock();
+        ps3_problem("game memory", "%u KB refused: all %d places are in use", size / 1024u, SYS_MEMORY_ALLOC_MAX);
         return (int64_t)(int32_t)CELL_ENOMEM;
     }
 
@@ -317,7 +319,9 @@ int64_t sys_memory_allocate(ppu_context* ctx)
         if (!alloc_addr) {
             ps3_lim_full(&s_lim_mem_window, "sys_memory_allocate 0x%X -> ENOMEM (%u KB in use, %u KB freed)",
                          size, s_total_allocated / 1024u, s_mem_free_bytes / 1024u);
+            const uint32_t in_use = s_total_allocated / 1024u;
             bump_unlock();
+            ps3_problem("game memory", "%u KB refused: the game's memory is full, %u KB in use", size / 1024u, in_use);
             return (int64_t)(int32_t)CELL_ENOMEM;
         }
     }
@@ -337,6 +341,7 @@ int64_t sys_memory_allocate(ppu_context* ctx)
      * fresh commits are already zeroed by the OS */
     if (vm_commit(alloc_addr, size) != CELL_OK) {
         a->active = 0;
+        ps3_problem("game memory", "%u KB refused by the system", size / 1024u);
         return (int64_t)(int32_t)CELL_ENOMEM;
     }
 

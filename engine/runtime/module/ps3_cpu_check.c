@@ -122,10 +122,10 @@ void ps3_cpu_require_engine(void)
     if (checked) return;
     checked = 1;
     const ps3_cpu_info* c = ps3_cpu_get();
+    if (c->level >= 2) return;                  /* (the log's first lines say which processor it is: runtime/diag/ps3_start_block.c) */
     fprintf(stderr, "[cpu] %s (%s): x86-64-v%d%s%s%s%s\n", c->brand, c->vendor, c->real_level,
             c->level != c->real_level ? ", run as v" : "", c->level != c->real_level ? (c->level == 2 ? "2 (PS3_CPU_LEVEL)" : "1 (PS3_CPU_LEVEL)") : "",
             c->missing_v3[0] ? "; missing for v3: " : "", c->missing_v3);
-    if (c->level >= 2) return;
     char msg[1024];
     snprintf(msg, sizeof msg,
              "The " PS3_TITLE_PORT " cannot run on this processor.\n\n"

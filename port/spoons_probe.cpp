@@ -20,8 +20,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <thread>
 
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/pc_stats.h"
@@ -179,19 +181,19 @@ void go(int h, ppu_context* c, ppu_hook_body body)
 }
 
 /* functions of which only the calls count */
-constexpr struct { uint32_t address; Column column; } kPlain[HOOKS - H_PLAIN] = {
-    {0x0027FDF0, N_OBJECTS},                                     /* one object's step */
-    {0x000B0880, N_PARTS},                                       /* a part is put on a view's list */
-    {0x00114F60, N_MODELS},
-    {0x00257790, N_SHADOW_VIEWS},                                /* one map of one light */
-    {0x00026970, N_POSED},                                       /* a character's tree of animations */
-    {0x0025E418, W_MATERIAL_BEGIN},
-    {0x0025CD40, W_PROGRAM_PATCH},                               /* constants written into a program */
-    {0x002995F0, W_MESH_DRAW},
-    {0x003F22E0, W_POSE_JOBS},
-    {0x0041FC38, W_GROUP_WAITS},
-    {0x002CFFE0, W_TOKEN_WAITS},
-    {0x004015D8, W_ASKED},
+const struct { uint32_t address; Column column; } kPlain[HOOKS - H_PLAIN] = {
+    {EA(0x0027FDF0), N_OBJECTS},                                     /* one object's step */
+    {EA(0x000B0880), N_PARTS},                                       /* a part is put on a view's list */
+    {EA(0x00114F60), N_MODELS},
+    {EA(0x00257790), N_SHADOW_VIEWS},                                /* one map of one light */
+    {EA(0x00026970), N_POSED},                                       /* a character's tree of animations */
+    {EA(0x0025E418), W_MATERIAL_BEGIN},
+    {EA(0x0025CD40), W_PROGRAM_PATCH},                               /* constants written into a program */
+    {EA(0x002995F0), W_MESH_DRAW},
+    {EA(0x003F22E0), W_POSE_JOBS},
+    {EA(0x0041FC38), W_GROUP_WAITS},
+    {EA(0x002CFFE0), W_TOKEN_WAITS},
+    {EA(0x004015D8), W_ASKED},
 };
 template <int I> void plain(ppu_context* c, ppu_hook_body body)
 {
@@ -227,7 +229,7 @@ Callers s_blocking, s_fullSearches;
 
 /* ---- loading -------------------------------------------------------------------------------------------------------- */
 
-constexpr uint32_t kLoader = 0x007BD5D0, kSlotTypes = 0x005656F8, kClock = 0x00761F1C;
+const uint32_t kLoader = EA(0x007BD5D0), kSlotTypes = EA(0x005656F8), kClock = EA(0x00761F1C);
 constexpr const char* kPackTypes[13] = {"-", "TestWorld", "Core", "World", "Hex", "Imposter", "Heap", "Language", "Character", "Skybox", "Mission", "Soundbank", "Shaders"};
 
 /* the longest piece that began in each state of a pack */
@@ -301,7 +303,7 @@ void people(ppu_context* c, ppu_hook_body body)
     const uint32_t self = arg(c, 3);
     go(H_PEOPLE, c, body);
     int32_t most = (int32_t)vm_read32(self + 0x164);
-    if (const uint32_t scenario = test_people() < 0 ? at32(0x00915DB0 + 0x68) : 0) {
+    if (const uint32_t scenario = test_people() < 0 ? at32(EA(0x00915DB0) + 0x68) : 0) {
         const int32_t its = (int32_t)at32(scenario + 0x90);
         if (its >= 0 && its < most) most = its;
     }
@@ -343,7 +345,7 @@ void parked(ppu_context* c, ppu_hook_body body)
     go(H_PARKED, c, body);
     if (vm_read32(self + 0xA8) == when) return;
     uint32_t n = 0, places = 0, left = 4096;
-    for (uint32_t group = vm_read32(0x008FA4D0); group && left; group = at32(group + 0xB0), left--) {
+    for (uint32_t group = vm_read32(EA(0x008FA4D0)); group && left; group = at32(group + 0xB0), left--) {
         n += countSet(group + 0xA0, 8, 4);
         places += vm_read32(group + 0xA4);
     }
@@ -406,7 +408,7 @@ void newParticles(ppu_context* c, ppu_hook_body body)
 void lightning(ppu_context* c, ppu_hook_body body)
 {
     go(H_LIGHTNING, c, body);
-    const uint32_t n = vm_read32(0x008F9740 + 16 + 528 * (vm_read32(0x008F9740) & 1) + 4);
+    const uint32_t n = vm_read32(EA(0x008F9740) + 16 + 528 * (vm_read32(EA(0x008F9740)) & 1) + 4);
     if (n <= 128) note(LIGHTNING, n, 128, n >= 128);
 }
 
@@ -495,7 +497,7 @@ void search(ppu_context* c, ppu_hook_body body)
 void path(ppu_context* c, ppu_hook_body body)
 {
     go(H_PATH, c, body);
-    const uint32_t n = at32(vm_read32(0x00766EF0) + 0x4BD4);
+    const uint32_t n = at32(vm_read32(EA(0x00766EF0)) + 0x4BD4);
     note(PATH, n, s_pathRoom.get(), n >= s_pathRoom.get());
 }
 
@@ -521,7 +523,7 @@ void job(ppu_context* c, ppu_hook_body body)
 /* 000B0ED0 (the same file): r5 the pass; 122 places for materials each, -1 .. 120 = none */
 void materials(ppu_context* c, ppu_hook_body body)
 {
-    const uint32_t places = at32(0x00768F88) + 0x3C + arg(c, 5) * 122 * 4;
+    const uint32_t places = at32(EA(0x00768F88)) + 0x3C + arg(c, 5) * 122 * 4;
     uint32_t n = 0;
     for (uint32_t i = 0; i < 120; i++) n += at32(places + i * 4) + 1 > 121;
     work(N_MATERIALS, n);
@@ -605,7 +607,7 @@ void lookAtPools()
 void lookAtVoices()
 {
     for (uint32_t kind = 0; kind < 2; kind++) {
-        const uint32_t all = vm_read32(0x009DC61C + kind * 4), free = vm_read32(0x009DC628 + kind * 4);
+        const uint32_t all = vm_read32(EA(0x009DC61C) + kind * 4), free = vm_read32(EA(0x009DC628) + kind * 4);
         if (all && all < 256 && free <= all) note(kind ? VOICES_2 : VOICES, all - free, all, !free);
     }
 }
@@ -618,8 +620,8 @@ void lookAtWalks()
         const uint32_t used = vm_read32(a), begin = vm_read32(a + 4), limit = vm_read32(a + 8);
         if (begin && limit > begin && used >= begin) note(id, (used - begin) / each, (limit - begin) / each, used > limit);
     };
-    look(WALKS, 0x00914F80, 256);
-    look(WALK_THINGS, 0x00915000, 1);
+    look(WALKS, EA(0x00914F80), 256);
+    look(WALK_THINGS, EA(0x00915000), 1);
 }
 
 /* ---- a frame -------------------------------------------------------------------------------------------------------------------- */
@@ -640,12 +642,12 @@ void endOfFrame()
     lookAtPools();
     lookAtVoices();
     lookAtWalks();
-    if (const uint32_t n = vm_read32(0x007BBED0 + 1548); n && n <= 32) note(KINDS, n, 32, n == 32);
+    if (const uint32_t n = vm_read32(EA(0x007BBED0) + 1548); n && n <= 32) note(KINDS, n, 32, n == 32);
     if (frame % 8 == 0) for (uint32_t kind : {4u, 8u, 10u}) countSlots(kind);
-    arena(LAYER, 0x00922FA0 + 40);
-    s_columns[N_LIGHTS].store(vm_read32(0x008E9290 + 0x444), relaxed);          /* the lights near the camera: a list {data, count} */
+    arena(LAYER, EA(0x00922FA0) + 40);
+    s_columns[N_LIGHTS].store(vm_read32(EA(0x008E9290) + 0x444), relaxed);          /* the lights near the camera: a list {data, count} */
     static uint32_t serial;                                      /* one more for every world matrix made */
-    const uint32_t made = vm_read32(0x009151A0);
+    const uint32_t made = vm_read32(EA(0x009151A0));
     if (serial) work(N_MOVED, made - serial);
     serial = made;
 
@@ -699,7 +701,7 @@ void slice(ppu_context* c, ppu_hook_body body)
     const bool stopped = !(at32(clock + 0x44) & 0x7FFFFFFF);
     const bool left = vm_read32(self + 0x300) || vm_read32(self + 0x308) || vm_read32(self + 0x310);
     float tenth;                                                 /* port/title_hooks.cpp sets it anew for each frame */
-    const uint32_t bits = vm_read32(0x00761F20);
+    const uint32_t bits = vm_read32(EA(0x00761F20));
     memcpy(&tenth, &bits, 4);
     if (!stopped) note(SLICE, took, (uint64_t)(tenth * 33333.f), left);     /* (30 ms while the clock stands: a loading screen) */
 }
@@ -791,15 +793,15 @@ void spoons_probe_init(void)
         s_before[h] = ppu_hook_get(address);
         ppu_hook_set(address, fn);
     };
-    static constexpr struct { Hook h; uint32_t address; ppu_hook_fn fn; } kHooks[] = {
-        {H_SLICE, 0x0009D0D8, slice}, {H_PIECE, 0x000A84F8, piece}, {H_BLOCKING, 0x0009C9C0, blocking}, {H_SLOT, 0x000A0648, slot},
-        {H_PEOPLE, 0x00248BF0, people}, {H_CARS, 0x00306370, cars}, {H_PARKED, 0x00249A30, parked},
-        {H_PARTICLES, 0x0021A020, particles}, {H_PROGRAMS, 0x0032D608, programs}, {H_LIGHTNING, 0x00232650, lightning},
-        {H_BLOW, 0x002A9B78, blow}, {H_PILE, 0x00204F68, pile}, {H_CONTACTS, 0x002050F8, contacts}, {H_SMALLER, 0x00206F28, smaller},
-        {H_BODIES, 0x00209DD8, bodies}, {H_NEAR1, 0x00208E90, near1}, {H_NEAR2, 0x00208300, near2}, {H_SEARCH, 0x000F0FA0, search},
-        {H_PATH, 0x001D8140, path}, {H_JOB, 0x002CF5C8, job}, {H_MATERIALS, 0x000B0ED0, materials}, {H_POOL, 0x0037DCD0, poolMade},
-        {H_POOL_GROWS, 0x0037DB58, poolGrows}, {H_NEW_PARTICLES, 0x002223C8, newParticles}, {H_POSE_FETCH, 0x003F0A90, poseFetch},
-        {H_PRESENT, 0x001167C8, present},
+    static const struct { Hook h; uint32_t address; ppu_hook_fn fn; } kHooks[] = {
+        {H_SLICE, EA(0x0009D0D8), slice}, {H_PIECE, EA(0x000A84F8), piece}, {H_BLOCKING, EA(0x0009C9C0), blocking}, {H_SLOT, EA(0x000A0648), slot},
+        {H_PEOPLE, EA(0x00248BF0), people}, {H_CARS, EA(0x00306370), cars}, {H_PARKED, EA(0x00249A30), parked},
+        {H_PARTICLES, EA(0x0021A020), particles}, {H_PROGRAMS, EA(0x0032D608), programs}, {H_LIGHTNING, EA(0x00232650), lightning},
+        {H_BLOW, EA(0x002A9B78), blow}, {H_PILE, EA(0x00204F68), pile}, {H_CONTACTS, EA(0x002050F8), contacts}, {H_SMALLER, EA(0x00206F28), smaller},
+        {H_BODIES, EA(0x00209DD8), bodies}, {H_NEAR1, EA(0x00208E90), near1}, {H_NEAR2, EA(0x00208300), near2}, {H_SEARCH, EA(0x000F0FA0), search},
+        {H_PATH, EA(0x001D8140), path}, {H_JOB, EA(0x002CF5C8), job}, {H_MATERIALS, EA(0x000B0ED0), materials}, {H_POOL, EA(0x0037DCD0), poolMade},
+        {H_POOL_GROWS, EA(0x0037DB58), poolGrows}, {H_NEW_PARTICLES, EA(0x002223C8), newParticles}, {H_POSE_FETCH, EA(0x003F0A90), poseFetch},
+        {H_PRESENT, EA(0x001167C8), present},
     };
     static_assert(sizeof kHooks / sizeof kHooks[0] == H_PLAIN);
     for (const auto& k : kHooks) set(k.h, k.address, k.fn);

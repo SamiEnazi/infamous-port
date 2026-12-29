@@ -4,6 +4,7 @@
  *
  *   clang++ -std=c++20 -Iport/tests -Iengine/include port/tests/test_cheats.cpp -o t.exe && t.exe
  */
+#include <initializer_list>
 #include <map>
 #include <vector>
 #include "../cheats.cpp"

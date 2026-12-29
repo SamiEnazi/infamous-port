@@ -7,13 +7,14 @@ Every program gets its arguments as a list, never through cmd.exe: a folder name
     python -I tools/build_deps.py
 """
 import os
+import shutil
 import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import port_paths  # noqa: E402
-from vsenv import vs_env, cmake_cache_fits  # noqa: E402
+from vsenv import vs_env, cmake_cache_fits, toolset_fits  # noqa: E402
 
 D = os.path.join(os.path.dirname(HERE), "deps")
 
@@ -46,9 +47,13 @@ def linux():
 
 def main():
     src, build, inst = (os.path.join(D, n) for n in ("glslang-src", "glslang-build-mt", "glslang-install-mt"))
-    if os.path.isdir(os.path.join(inst, "lib", "cmake", "glslang")):    # installed last
+    there, env = os.path.isdir(os.path.join(inst, "lib", "cmake", "glslang")), vs_env()     # (that folder is installed last)
+    if there and not os.path.isfile(os.path.join(build, "CMakeCache.txt")):     # nothing says what it was made with
         return 0
-    cmake, env = port_paths.get("cmake"), vs_env()
+    if toolset_fits(build, env) and there:
+        return 0
+    shutil.rmtree(inst, ignore_errors=True)
+    cmake = port_paths.get("cmake")
     cmake_cache_fits(build)
     for cmd in ([cmake, "-S", src, "-B", build, "-G", "Ninja", "-DCMAKE_MAKE_PROGRAM=" + port_paths.get("ninja"),
                  "-DCMAKE_C_COMPILER=clang-cl", "-DCMAKE_CXX_COMPILER=clang-cl", "-DCMAKE_BUILD_TYPE=Release",

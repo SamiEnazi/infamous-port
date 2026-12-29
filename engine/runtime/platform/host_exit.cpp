@@ -12,6 +12,7 @@
  *    OS takes back what they hold, as for any process that ends.
  */
 #include "ps3emu/ps3_host_exit.h"
+#include "ps3emu/ps3_problems.h"
 
 #include <atomic>
 #include <stdio.h>
@@ -124,6 +125,8 @@ static void* quit_report_main(void*)
     where[0] = 0;
     ps3_stall_text(where, (int)sizeof where);
     fprintf(stderr, "[exit] still closing after %u s; where every thread is:\n%s\n", s_quit_ms / 3 * 2 / 1000, where);
+    ps3_problem("closing", "still closing after %u s", s_quit_ms / 3 * 2 / 1000);
+    ps3_problems_print();                   /* the end may come without the exit handlers */
     fflush(stderr);
     ps3_stderr_relay_flush(1000);
     return 0;

@@ -69,6 +69,8 @@ function New-Rpcs3([string]$At, [string]$Version = "") {      # (tests\made_up.p
 function New-Port([string]$At) {
     foreach ($f in "Setup.cmd", "tools\setup.ps1", "tools\setup_lib.ps1", "tools\start_game.ps1", "tools\player_text.ps1", "tools\safe_paths.ps1", "tools\player_saves.ps1", "tools\port_paths.py", "tools\upscalers.json", "tools\sony_files.py", "tools\game_image.py", "tools\game_copy.py", "RecompLauncher.cmd", "tools\recomplauncher.ps1") { New-File (Join-Path $At $f) ([IO.File]::ReadAllBytes((Join-Path $repo $f))) }
     New-Text (Join-Path $At "titles\BCUS98119.json") $titleText
+    New-Text (Join-Path $At "ready\engine\InfamousRecomp.exe") "engine"; New-Text (Join-Path $At "ready\llvm\bin\clang.exe") "clang"
+    New-Text (Join-Path $At "ready\files.json") '{"engine_from": "x", "files": {"engine/InfamousRecomp.exe": [6, "x"], "llvm/bin/clang.exe": [5, "x"]}}'
     $head = "import os, sys`nroot = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))`nopen(os.path.join(root, 'work', 'calls.txt'), 'a', encoding='utf-8').write(' '.join([os.path.basename(__file__)] + sys.argv[1:]) + ' in ' + root + '\n')`n"
     # the real module, which others use, but its own work is the stand-in; and no waiting for servers that are not there
     $fetch = [IO.File]::ReadAllText((Join-Path $repo "tools\fetch_tools.py")).Replace("tries=6, wait=3", "tries=1, wait=0")
@@ -104,7 +106,7 @@ function Start-Setup([string]$At, [string[]]$More, [switch]$Cmd, [switch]$Launch
     }
     $psi.EnvironmentVariables["APPDATA"] = New-Folder (Join-Path $tmp "a")            # (its last step uses the player's folders)
     $psi.EnvironmentVariables["LOCALAPPDATA"] = New-Folder (Join-Path $tmp "l"); $psi.EnvironmentVariables["ProgramData"] = New-Folder (Join-Path $tmp "d")
-    $psi.EnvironmentVariables["PORT_PYTHON"] = $Python; $psi.EnvironmentVariables["PORT_VCVARS"] = "made up"
+    $psi.EnvironmentVariables["PORT_PYTHON"] = $Python
     foreach ($k in $Set.Keys) { $psi.EnvironmentVariables[$k] = $Set[$k] }
     $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.RedirectStandardError = $true
@@ -132,6 +134,7 @@ try {
         Check ($r.Code -eq 0 -and -not $r.Calls.Count -and -not [IO.Directory]::Exists((Join-Path $at "game"))) "-CheckOnly changes nothing ('$name'): $($r.Text)"
         $r = Start-Setup $at @("-Game", $g)
         Check ($r.Code -eq 0 -and $r.Steps -eq $all) "a whole run ('$name'): $($r.Steps) $($r.Text)"
+        Check (-not @($r.Calls | Where-Object { $_ -match '^(fetch_tools|build_deps)' }).Count -and $r.Text -notmatch 'Microsoft|license') "no build tools, no license of anybody ('$name'): $($r.Calls)"
         Check ($r.Text -notmatch 'RPCS3') "nothing asks for an RPCS3 ('$name'): $($r.Text)"
         Check (-not @($r.Calls | Where-Object { ($_ -split ' in ', 2)[1] -match '[^A-Za-z0-9 _.\-\\():~]' }).Count) "the tools get a plain folder name ('$name'): $($r.Calls[0])"
         Check ((Get-FileSha (Join-Path $at "eboot\EBOOT.elf")) -eq $title.eboot_elf_sha256) "the program is decrypted ('$name')"
@@ -208,6 +211,15 @@ try {
     }
     if ($Part -in 0, 4) {
     # 4. what cannot work is said before anything is copied
+    $at = New-Port (Join-Path $tmp "m\ready"); $g = New-Game (Join-Path $tmp "m\ready game")
+    [IO.File]::Delete((Join-Path $at "ready\llvm\bin\clang.exe")); $r = Start-Setup $at @("-Game", $g)
+    Check ($r.Code -eq 1 -and $r.Text -match 'ready\\llvm\\bin\\clang\.exe' -and $r.Text -match 'antivirus' -and -not $r.Calls.Count) "a part that somebody took away: $($r.Text)"
+    New-Text (Join-Path $at "ready\llvm\bin\clang.exe") "cla"; $r = Start-Launcher $at @("--game=$g"); Check ($r.Code -eq 83 -and -not $r.Calls.Count) "one that is cut short, for the launcher: $($r.Code) $($r.Text)"
+    [IO.Directory]::Delete((Join-Path $at "ready"), $true); $r = Start-Setup $at @("-Game", $g)
+    Check ($r.Code -eq 1 -and $r.Text -match 'only the port.s source code' -and $r.Text -match 'Windows-x64\.zip' -and -not $r.Calls.Count) "the sources alone: $($r.Text)"
+    $r = Start-Setup $at @("-Game", $g, "-FromSource"); Check ($r.Code -eq 1 -and $r.Text -match 'Without them the game cannot be compiled here' -and -not $r.Calls.Count) "who compiles the engine is asked for the license: $($r.Text)"
+    $r = Start-Setup $at @("-Game", $g, "-FromSource", "-AcceptMsvcLicense", "-Upscalers", "dlss")
+    Check ($r.Code -eq 0 -and $r.Steps -eq $all -and @($r.Calls | Where-Object { $_ -match '^fetch_tools.py --accept-msvc-license --upscalers dlss in|^build_deps.py' }).Count -eq 2) "and gets the build tools: $($r.Calls) $($r.Text)"
     $at = New-Port (Join-Path $tmp "m\port"); $rp = New-Rpcs3 (Join-Path $tmp "m\rpcs3")
     function Test-Refused([string]$What, [string]$Expect, [string[]]$With) {
         $r = Start-Setup $at $With
@@ -218,6 +230,8 @@ try {
     $g = Join-Path $tmp "m\eu"; New-Copy (Join-Path $g "PS3_GAME") -Program "MADE-UP-UNKNOWN"
     Test-Refused "an edition that does not work yet" 'European disc 01\.00 \(BCES00220\)[\s\S]*not work with this one yet[\s\S]*report\.txt' @("-Game", $g, "-Rpcs3", $rp)
     Check (-not [IO.File]::Exists((Join-Path $at "work\edition\title.json")) -and -not [IO.Directory]::Exists((Join-Path $at "game\disc"))) "nothing is left of it that could be built"
+    $l = [IO.File]::ReadAllText((Join-Path $at "work\logs\setup.log"))
+    Check ($l -match '(?m)^  made up\r?$' -and $l -match '(?m)^  processor: \w' -and $l -match '(?m)^  port: ' -and $l -match 'started with: .*-Game') "what did not fit and what PC it is are in the log: $l"
     New-Copy (Join-Path $tmp "m\two\PS3_GAME") "BCES01143" -Name "inFAMOUS 2"; Test-Refused "another game of the series" 'inFAMOUS 2 \(BCES01143\)[\s\S]*first inFAMOUS' @("-Game", (Join-Path $tmp "m\two"))
     $g = Join-Path $tmp "m\store\NPUA80480"; New-StoreCopy $g
     Test-Refused "a copy from the store without its license" "PlayStation Store[\s\S]*$content\.rap" @("-Game", $g)
@@ -241,14 +255,12 @@ try {
     if ($Part -in 0, 5) {
     # 5. RecompLauncher's way: no window, no questions, its own lines and codes
     $at = New-Port (Join-Path $tmp "l\$odd\port"); $g = New-Game (Join-Path $tmp "l\$odd\my game"); $data = Join-Path $at "recompdata"
-    $r = Start-Launcher $at @("--game=$g", "--accept-msvc-license", "--dlss")
+    $r = Start-Launcher $at @("--game=$g")
     Check ($r.Code -eq 0 -and $r.Steps -eq $all -and $r.Built -and $r.Forward -and $r.Text -match '(?m)^progress 0\.000 ' -and $r.Text -match '(?m)^progress 1\.000 Ready to play') "the launcher's setup step: $($r.Steps) $($r.Text)"
-    Check (@($r.Calls | Where-Object { $_ -match '^fetch_tools.py --accept-msvc-license --upscalers dlss in' }).Count -eq 1) "what was ticked, and nothing else: $($r.Calls)"
     Check ([IO.Directory]::Exists((Join-Path $data "gamedata")) -or [IO.File]::Exists((Join-Path $data "logs\start.log"))) "the player's files are in the launcher's folder: $(@(Get-ChildItem -LiteralPath $data | ForEach-Object Name))"
-    $r = Start-Launcher $at @("--accept-msvc-license", "--dlss"); Check ($r.Code -eq 0 -and -not $r.Calls.Count -and $r.Text -match '(?m)^progress 1 Already built') "a second time there is nothing to do: $($r.Text)"
-    $r = Start-Launcher $at @("--accept-msvc-license"); Check ($r.Code -eq 0 -and $r.Steps -eq "inputs engine module" -and -not @($r.Calls | Where-Object { $_ -match '--upscalers' }).Count) "with other ticks there is: $($r.Calls)"
+    $r = Start-Launcher $at @(); Check ($r.Code -eq 0 -and -not $r.Calls.Count -and $r.Text -match '(?m)^progress 1 Already built') "a second time there is nothing to do: $($r.Text)"
     New-Text (Join-Path $at "port-version.txt") "Release v1`r`nsomebody/port 2`r`n"
-    $r = Start-Launcher $at @("--accept-msvc-license"); Check ($r.Code -eq 0 -and $r.Steps -eq "inputs engine module" -and $r.Built) "an update builds again, from the copy that is kept: $($r.Steps) $($r.Text)"
+    $r = Start-Launcher $at @(); Check ($r.Code -eq 0 -and $r.Steps -eq "inputs engine module" -and $r.Built) "an update builds again, from the copy that is kept: $($r.Steps) $($r.Text)"
     New-Text (Join-Path $at "port-version.txt") "Release v2`r`nsomebody/port 3`r`n"; New-Text (Join-Path $at "titles\BCUS98119.hooks.txt") "changed"; New-Text (Join-Path $at "work\stop.txt") "spu"
     $r = Start-Launcher $at @(); Check ($r.Code -eq 79 -and -not $r.Built -and $r.Forward -and $r.Text.Trim() -match 'made up[^\n]*$') "a build that stops: $($r.Code) $($r.Text)"
     [IO.File]::Delete((Join-Path $at "engine\CMakeLists.txt")); $r = Start-Launcher $at @(); Check ($r.Code -eq 70 -and -not $r.Calls.Count) "a part of the port is gone: $($r.Code) $($r.Text)"
@@ -315,7 +327,14 @@ try {
     New-Text (Join-Path $tmp "t\tools-cache\python\.ready") "x"; $was = $env:PORT_PYTHON; $env:PORT_PYTHON = ""
     Check (-not (Get-PortPython (Join-Path $tmp "t"))) "a Python that was taken away does not count"
     New-Text (Join-Path $tmp "t\tools-cache\python\python.exe") "x"; Check ([bool](Get-PortPython (Join-Path $tmp "t"))) "one that is there does"
+    New-Text (Join-Path $tmp "t\ready\python\python.exe") "x"; Check ((Get-PortPython (Join-Path $tmp "t")) -like "*\ready\python\python.exe") "the one of the download goes first"
     $env:PORT_PYTHON = $was
+    # what v0.1.0 downloaded to compile an engine
+    $o = Join-Path $tmp "old"
+    foreach ($f in "tools-cache\llvm\.ready", "tools-cache\llvm\bin\x.exe", "tools-cache\msvc\.ready", "tools-cache\mine\x", "tools-cache\cmake\x", "tools-cache\ps3tool.py", "deps\glslang-src\x", "deps\Vulkan-Headers\x", "work\port\build\build.ninja", "work\port\build\InfamousRecomp.exe") { New-Text (Join-Path $o $f) "x" }
+    New-Text (Join-Path $o "config.local.json") '{"llvm": "D:/llvm"}'; [void](Remove-OldTools $o); Check ([IO.File]::Exists((Join-Path $o "tools-cache\llvm\bin\x.exe"))) "somebody who has set tools of their own keeps all"
+    New-Text (Join-Path $o "config.local.json") '{"rpcs3": "D:/rpcs3"}'; [void](Remove-OldTools $o)
+    Check ((@(Get-ChildItem -LiteralPath $o -Recurse -File | ForEach-Object { $_.FullName.Substring($o.Length + 1) } | Sort-Object) -join " ") -eq "config.local.json tools-cache\cmake\x tools-cache\mine\x tools-cache\ps3tool.py work\port\build\InfamousRecomp.exe") "the old build tools go, and nothing else: $(@(Get-ChildItem -LiteralPath $o -Recurse -File | ForEach-Object Name))"
     New-Text (Join-Path $tmp "t\new") "new"; New-Text (Join-Path $tmp "t\old") "old"; [IO.File]::SetAttributes((Join-Path $tmp "t\old"), "ReadOnly")
     $held = [IO.File]::Open((Join-Path $tmp "t\new"), "Open", "Read", "Read")
     $ps = [PowerShell]::Create(); [void]$ps.AddScript({ param($h) Start-Sleep -Milliseconds 1200; $h.Close() }).AddArgument($held); $go = $ps.BeginInvoke()
@@ -326,7 +345,7 @@ try {
     foreach ($s in 'a b\', '100% & "q" ^', "$odd\", '$(calc)', "it's; x") { $script:got = ""; Invoke-Tool $Python @("-c", "import sys; print(sys.argv[1])", $s) "" { param($l) $script:got = $l }; Check ($script:got -ceq $s) "a program gets '$s' as it is: '$($script:got)'" }
     Check ((Get-BuildJobs 16 64) -eq 15 -and (Get-BuildJobs 16 8) -eq 5 -and (Get-BuildJobs 1 2) -eq 1) "how many compile at once"
     $n = Get-SpaceNeeded (New-Folder (Join-Path $tmp "e")) "BCUS98119" 6GB; $m = Get-SpaceNeeded (Join-Path $tmp "e") "BCUS98119" 6GB $true
-    Check (($n.Values | Measure-Object -Sum).Sum -gt 11GB -and ($m.Values | Measure-Object -Sum).Sum -gt 12GB) "the space that is needed, without and with the copy the game makes from another drive"
+    Check (($n.Values | Measure-Object -Sum).Sum -gt 8GB -and ($m.Values | Measure-Object -Sum).Sum -gt 9GB) "the space that is needed, without and with the copy the game makes from another drive"
     Check ((Test-Throws { Save-File "https://127.0.0.1/x" (Join-Path $tmp "x") "x" "" }) -match 'no hash is known') "a download without a known hash is refused"
     # a server on this PC with made-up files
     New-Text (Join-Path $tmp "www\f.bin") "right"; $sha = Get-FileSha (Join-Path $tmp "www\f.bin")

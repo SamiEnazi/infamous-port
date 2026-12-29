@@ -183,10 +183,34 @@ static bool no_copy(const char* ne_host, std::string& mark, const title& t)
     fprintf(stderr, "[install] no %s copy: the game's files are read where they are, from the disc folder\n", t.size);
     return true;
 }
+/* A copy from the PlayStation Store is installed whole, and its program may read everything from /dev_hdd0/game/<its ID>. The port has such a
+ * copy where a disc's is, as PS3_GAME: what the hard disk's folder does not have is read there, and its folders are listed there. Only for
+ * reading; what the game writes stays on the hard disk. s_store: the ID of such a copy ("NP..."), else empty. */
+static char s_store[10];
+static void store_copy(const char* id)
+{
+    s_store[0] = 0;
+    if (id && strlen(id) == 9 && id[0] == 'N' && id[1] == 'P') snprintf(s_store, sizeof s_store, "%s", id);
+}
+static bool from_store(const char* guest, char* out, size_t cap)
+{
+    static const char kGame[] = "/dev_hdd0/game/";
+    const size_t n = sizeof kGame - 1;
+    if (!s_store[0] || strncmp(guest, kGame, n) || strncmp(guest + n, s_store, 9)) return false;
+    const char* rel = guest + n + 9;
+    if ((*rel && *rel != '/') || strstr(rel, "..") || is_file(out, 0)) return false;
+    char there[1100];
+    host_path_mount(there, sizeof there, (std::string("/dev_bdvd/PS3_GAME") + rel).c_str());
+    fs_stat_t st;
+    if (strlen(there) >= cap || FS_STAT(there, &st) != 0) return false;
+    snprintf(out, cap, "%s", there);
+    return true;
+}
 /* A file opened to read, or asked for its size: `out` holds the host path and is changed when another file is meant.
  * Shared by both file layers (cellFs here, sys_fs through g_ps3_fs_install). */
 static void redirect(const char* guest, char* out, size_t cap)
 {
+    if (from_store(guest, out, cap)) return;
     const title* t = nullptr;
     const char* rel = rel_of(guest, &t);
     if (!rel) return;

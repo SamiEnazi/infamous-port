@@ -147,7 +147,7 @@ def main():
     run("cl", "/std:c++17", "/O2", "/MT", "/EHsc", "/GS", "/guard:cf", "/W4", "/wd4127", "/utf-8", "/Brepro", *("/D" + d for d in DEFINES + (("PORT_WINDOW_TEST",) if a.test else ())),
         "/external:W0", "/external:I", imgui, "/external:I", os.path.join(sdl, "include"), "/Fo" + obj + "\\", "/Fe" + exe, *SOURCES, *(os.path.join(imgui, f) for f in IMGUI),
         os.path.join(obj, "installer.res"), "/link", "/Brepro", "/SUBSYSTEM:WINDOWS", "/MANIFEST:NO", "/OPT:REF", "/OPT:ICF", "/DYNAMICBASE", "/HIGHENTROPYVA", "/NXCOMPAT", "/guard:cf",
-        "/DELAYLOAD:SDL3.dll", os.path.join(sdl, "lib", "x64", "SDL3.lib"), "user32.lib", "dxgi.lib", "delayimp.lib")        # (/DELAYLOAD: it can say in plain words that SDL3.dll is missing)
+        "/DELAYLOAD:SDL3.dll", os.path.join(sdl, "lib", "x64", "SDL3.lib"), "user32.lib", "delayimp.lib")        # (/DELAYLOAD: it can say in plain words that SDL3.dll is missing)
     shutil.copy2(os.path.join(sdl, "lib", "x64", "SDL3.dll"), out)
     shutil.copy2(os.path.join(sdl, "LICENSE.txt"), os.path.join(out, "SDL3-LICENSE.txt"))
     with open(made_from, "w", encoding="utf-8") as f:

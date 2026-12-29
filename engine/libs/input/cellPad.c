@@ -15,6 +15,7 @@
 #include <unistd.h>
 #include <sched.h>
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
+#include "../../include/ps3emu/ps3_problems.h"
 #include <time.h>
 #include "cellPad.h"
 #include "../../include/ps3emu/ps3_liveab.h"   /* (ft1) PS3_LIVEAB: the in-run A/B (bench only) */
@@ -1753,7 +1754,7 @@ int cellPad_amp_aim_held(void)
         for (; e[n] && n + 1 < sizeof buf; n++) buf[n] = (char)tolower((unsigned char)e[n]);
         buf[n] = 0;
         int k = strcmp(buf, "none") ? pim_lookup(pim_keys, PIM_COUNT(pim_keys), buf) : -1;
-        if (k < 0 && strcmp(buf, "none")) fprintf(stderr, "[amp-aim] PS3_AMP_AIM_KEY=%s: not a key name (docs/INPUT.md); no key\n", e);
+        if (k < 0 && strcmp(buf, "none")) ps3_problem("settings", "PS3_AMP_AIM_KEY=%s: not a key name (docs/INPUT.md); no key", e);
         s_amp_key = k < 0 ? -1 : k & 127;
     }
     if (g_pad_overlay_open) return 0;
@@ -1874,7 +1875,7 @@ static int pad_mouse_mode_from(const char* v, int def)
     if (!v || !*v) return def;
     if (!strcasecmp(v, "direct") || !strcmp(v, "1")) return 1;
     if (!strcasecmp(v, "stick") || !strcmp(v, "0")) return 0;
-    fprintf(stderr, "[cellPad] PS3_MOUSE_MODE=%s: expected direct or stick; %s\n", v, def ? "direct" : "stick");
+    ps3_problem("settings", "PS3_MOUSE_MODE=%s: expected direct or stick; %s", v, def ? "direct" : "stick");
     return def;
 }
 static void pad_mouse_settings_load(void)
@@ -1967,7 +1968,7 @@ static int pad_input_mode_from(const char* e)
     if (!strcasecmp(e, "keyboard") || !strcasecmp(e, "kbm") || !strcasecmp(e, "keyboard_mouse") ||
         !strcasecmp(e, "mouse")) return PAD_MODE_KEYBOARD;
     if (strcasecmp(e, "both") && strcasecmp(e, "all"))
-        fprintf(stderr, "[cellPad] PS3_INPUT_MODE=%s: expected both, controller or keyboard; both\n", e);
+        ps3_problem("settings", "PS3_INPUT_MODE=%s: expected both, controller or keyboard; both", e);
     return PAD_MODE_BOTH;
 }
 int cellPad_host_input_mode(void)
@@ -3561,6 +3562,8 @@ skip_inject: ;
           else if (stick_was) { hs->analog_lx = hs->analog_ly = hs->analog_rx = hs->analog_ry = 128; stick_was = 0; }
       } }
 
+    { extern volatile unsigned g_film_buttons; const unsigned b = g_film_buttons;          /* a film's player (port/film_player.cpp) */
+      if (__builtin_expect(b != 0u, 0) && port_no == 0 && !sysdlg) { data->button[CELL_PAD_BTN_OFFSET_DIGITAL1] |= (u16)(b & 0xFFu); data->button[CELL_PAD_BTN_OFFSET_DIGITAL2] |= (u16)(b >> 8 & 0xFFu); } }
     { extern volatile int g_gun_show_stick, g_gun_show_look; static int was, was_look;    /* (guns) a picture run's left stick (libs/game/pc_gun_test.c) */
       const int k = g_gun_show_stick;
       if (port_no == 0 && !sysdlg && (k >= 0 || was)) { hs->analog_lx = (u8)(k >= 0 ? k & 255 : 128); hs->analog_ly = (u8)(k >= 0 ? k >> 8 : 128); was = k >= 0; }

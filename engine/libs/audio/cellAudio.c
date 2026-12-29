@@ -15,6 +15,7 @@
 
 #include "../../runtime/memory/vm.h"   /* vm_commit */
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
+#include "../../include/ps3emu/ps3_problems.h"
 #include "cellAudio.h"
 #include "../../include/ps3emu/ps3_toggles.h"   /* PS3_AUDIO_VOLUME live (PS3_TOGGLE_FILE) */
 #include "pc_guns_sound.h"
@@ -374,6 +375,7 @@ static SDL_AudioDeviceID audio_sdl_pick_device(char* name_out, size_t name_cap)
     if (k < 0) {
         printf("[cellAudio] PS3_AUDIO_DEVICE=%s: no such output, using the default. Outputs:\n", want);
         for (int i = 0; i < n; i++) printf("[cellAudio]   %s\n", names[i] ? names[i] : "?");
+        ps3_problem("settings", "PS3_AUDIO_DEVICE: there is no such output, the default one plays");   /* (no names: they often hold a person's) */
     } else {
         snprintf(name_out, name_cap, "%s", names[k]);
         id = ids[k];
@@ -1118,8 +1120,10 @@ static int audio_ring_wait(int queued)
             const double ms = (double)(now.QuadPart - since.QuadPart) * 1000.0 / (double)qf.QuadPart;
             static unsigned silent; static int n;
             if (ms > s_ring_longest) s_ring_longest = (unsigned)ms;
-            if (ms >= 2.0 && PS3_LOG_FIRST(n, 40))
-                fprintf(stderr, "[cellAudio] the game's sound came %.1f ms after its ring was all but empty, %u silent blocks%c", ms, s_ring_silent - silent, 10);
+            if (s_ring_silent != silent)
+                ps3_problem("sound", "the game's sound came %.1f ms late: %u silent blocks", ms, s_ring_silent - silent);
+            else if (ms >= 2.0 && PS3_LOG_FIRST(n, 40))
+                fprintf(stderr, "[cellAudio] the game's sound came %.1f ms after its ring was all but empty, no silence%c", ms, 10);
             silent = s_ring_silent;
         }
         since.QuadPart = 0;
@@ -1321,6 +1325,7 @@ static unsigned __stdcall audio_mix_thread_func(void* arg)
             const ULONGLONG now_ms = GetTickCount64();
             if (now_ms - last_ms >= 1000) {
                 fprintf(stderr, "[cellAudio] output gap: the device ran dry (%u time(s) since the last line)%c", n_gap, 10);
+                ps3_problem("sound", "a gap: the output had nothing to play (%u time(s) in a second)", n_gap);
                 n_gap = 0; last_ms = now_ms;
                 if (s_wasapi_fill) {   /* (native/frame) more room from now on */
                     s_wasapi_fill += CELL_AUDIO_SAMPLE_RATE / 100;
@@ -1538,7 +1543,7 @@ s32 cellAudioInit(void)
     mutex_init(&s_audio_mutex);
 
     if (audio_backend_init() < 0) {
-        printf("[cellAudio] WARNING: Audio backend init failed, continuing silently\n");
+        ps3_problem("sound", "no output could be opened: the game plays without");
         /* Don't fail -- games should still run without audio */
     }
 
@@ -1553,7 +1558,7 @@ s32 cellAudioInit(void)
       s_audio_start_us = (u64)ts.tv_sec * 1000000ULL + (u64)ts.tv_nsec / 1000ULL; }
 #endif
     if (audio_start_mix_thread() < 0) {
-        printf("[cellAudio] WARNING: Could not start mixing thread\n");
+        ps3_problem("sound", "the mixing thread could not be started: the game plays without");
     }
 
     s_audio_initialized = 1;

@@ -70,6 +70,7 @@
 int vk_dlss_ready(void);   /* vk_dlss.cpp: NGX ready (the Auto upscaler picks DLSS) */
 #include "rsx_shader_spirv.h"
 #include "../../include/ps3emu/ps3_settings.h"
+#include "../../include/ps3emu/ps3_problems.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -910,7 +911,7 @@ framed:
     }
     return 0;
 fail:
-    PFX_LOG("cannot make a %ux%u image (format %d)\n", w, h, (int)fmt);
+    ps3_problem("graphics memory", "no picture of %ux%u for the post effects (format %d)", w, h, (int)fmt);
     pfx_image_destroy(im);
     return -1;
 }
@@ -956,13 +957,14 @@ static VkShaderModule pfx_module(const char* const* parts, int n_parts, int stag
     free(src);
     if (rc || !n) {
         PFX_LOG("%s shader failed: %s\n", what, log);
+        ps3_problem("shader", "%s does not compile", what);
         return VK_NULL_HANDLE;
     }
     VkShaderModuleCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
                                     .codeSize = (size_t)n * 4u, .pCode = spv };
     VkShaderModule m = VK_NULL_HANDLE;
     if (qvkCreateShaderModule(P.dev, &ci, NULL, &m) != VK_SUCCESS) {
-        PFX_LOG("%s: vkCreateShaderModule failed\n", what);
+        ps3_problem("shader", "%s: vkCreateShaderModule failed", what);
         return VK_NULL_HANDLE;
     }
     return m;
@@ -1013,7 +1015,7 @@ static VkPipeline pfx_pipe_make(int which, VkRenderPass rp, VkPipeline* pipe, un
     const VkResult r = qvkCreateGraphicsPipelines(P.dev, P.cache, 1, &gci, NULL, pipe);
     qvkDestroyShaderModule(P.dev, fs, NULL);
     if (r != VK_SUCCESS) {
-        PFX_LOG("%s pipeline failed (VkResult %d)\n", kPfxPass[which].what, (int)r);
+        ps3_problem("pipeline", "%s: refused (VkResult %d)", kPfxPass[which].what, (int)r);
         *pipe = VK_NULL_HANDLE;
         return VK_NULL_HANDLE;
     }

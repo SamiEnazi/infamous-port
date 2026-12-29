@@ -15,6 +15,7 @@
  */
 #include "../../include/ps3emu/pc_stats.h"
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
+#include "../../include/ps3emu/ps3_problems.h"
 #ifndef _WIN32
 #include <atomic>
 #include <execinfo.h>
@@ -399,7 +400,10 @@ static void cellFsOpen(ppu_context* ctx)
     }
     int hfd = open(hpath, oflags | O_BINARY, 0666);
     if (hfd < 0) {
+        const int why = errno;
         fprintf(stderr, "[fs] open FAIL '%s' -> '%s' (flags=0x%X)\n", gpath, hpath, flags);
+        /* (the game asks for files that are on no disc, too: one that is not there is no problem) */
+        if (why != ENOENT) ps3_problem("game file", "%s is there and cannot be opened (error %d)", ps3_problem_file(gpath), why);
         ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
     }
     const char* fmode = (acc == CELL_FS_O_RDWR)
@@ -487,7 +491,9 @@ static void cellFsSdataOpen(ppu_context* ctx)
 
     int hfd = open(hpath, O_RDONLY | O_BINARY, 0666);
     if (hfd < 0) {
+        const int why = errno;
         fprintf(stderr, "[fs] SdataOpen FAIL '%s' -> '%s'\n", gpath, hpath);
+        if (why != ENOENT) ps3_problem("game file", "%s is there and cannot be opened (error %d)", ps3_problem_file(gpath), why);
         ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return;
     }
     FILE* f = fdopen(hfd, "rb");
@@ -512,6 +518,7 @@ static void cellFsSdataOpen(ppu_context* ctx)
         if (!dec) {
             fprintf(stderr, "[fs] SdataOpen '%s' NPD decrypt FAILED (unsupported "
                     "EDAT/needs license); returning success without a handle\n", gpath);
+            ps3_problem("game file", "%s cannot be decrypted", ps3_problem_file(gpath));
             ctx->gpr[3] = CELL_OK; return;   /* don't feed the title ciphertext */
         }
         char dmagic[4] = {0};
@@ -625,6 +632,14 @@ extern "C" void ps3_fs_host_done(uint64_t bytes)
     { void (*const n)(int) = g_ps3_io_note; if (n) n(1); }
 }
 
+/* a read that came back short because it failed, not because the file ends there */
+static void fs_note_short(int fd, uint64_t at, uint64_t wanted, size_t got)
+{
+    if (got < wanted && ferror(g_files[fd]))
+        ps3_problem("game file", "%s: %llu of %llu bytes read at %llu", ps3_problem_file(g_fd_path[fd]), (unsigned long long)got,
+                    (unsigned long long)wanted, (unsigned long long)at);
+}
+
 static void cellFsRead(ppu_context* ctx)
 {
     int fd          = (int)(uint32_t)ctx->gpr[3];
@@ -646,7 +661,8 @@ static void cellFsRead(ppu_context* ctx)
     if (fsc_n < 0) fsc_n = fsc::serve(fd, fpos_before, vm_base + buf, nbytes);
     size_t n;
     if (fsc_n >= 0) { n = (size_t)fsc_n; FS_FSEEK64(g_files[fd], fpos_before + fsc_n, SEEK_SET); }
-    else n = fread(vm_base + buf, 1, (size_t)nbytes, g_files[fd]);   /* raw bytes, no swap */
+    else { n = fread(vm_base + buf, 1, (size_t)nbytes, g_files[fd]);   /* raw bytes, no swap */
+           fs_note_short(fd, (uint64_t)fpos_before, nbytes, n); }
     ps3_gfs_note(n, gfs_t0);
     pc_stats_read(n);
     fsc::note((int64_t)((ps3_gfs_now() - gfs_t0) / 1000ull), fd, fpos_before, n, (uint64_t)ctx->thread_id);
@@ -739,6 +755,8 @@ static void cellFsWrite(ppu_context* ctx)
     if (fd < 0 || fd >= FS_MAX || !g_files[fd]) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_EIO; return; }
     fs_prefault(buf, nbytes);   /* kernel READS the buffer; same reserved-page trap */
     const size_t n = host_write(g_files[fd], vm_base + buf, (size_t)nbytes);
+    if (n != (size_t)nbytes)
+        ps3_problem("disk", "%s: %llu of %llu bytes written", ps3_problem_file(g_fd_path[fd]), (unsigned long long)n, (unsigned long long)nbytes);
     /* DIAGNOSTIC (PS3_FSLOG_BT=1): dump the guest back-chain when the game logs the
      * render-config failure, to locate setScreenRenderTargetInternal & the config obj. */
     if (PS3_ENV_SET("PS3_FSLOG_BT") && buf && nbytes > 0 && nbytes < 4096 && vm_base) {
@@ -905,6 +923,7 @@ static void cellFsOpendir(ppu_context* ctx)
     guest_strcpy(gpath, (uint32_t)ctx->gpr[3], sizeof gpath);
     uint32_t fd_ptr = (uint32_t)ctx->gpr[4];
     host_path(hpath, sizeof hpath, gpath);
+    fsinst::from_store(gpath, hpath, sizeof hpath);
     DIR* d = opendir(hpath);
     if (PS3_ENV_SET("PS3_FSLOG")) fprintf(stderr, "[fs] opendir '%s' -> %s\n", gpath, d ? "OK" : "ENOENT");
     if (!d) { ctx->gpr[3] = (uint64_t)(int64_t)CELL_FS_ENOENT; return; }
@@ -1139,7 +1158,8 @@ static void cellFsAioRead(ppu_context* ctx)
         const int64_t pl = fpl::serve(fd, (int64_t)offset, vm_base + buf, size);   /* (preload) in RAM: a copy */
         if (pl >= 0) n = (size_t)pl;
         else if (HOST_FSEEK64(g_files[fd], offset) == 0)
-            n = fread(vm_base + buf, 1, (size_t)size, g_files[fd]);
+        {   n = fread(vm_base + buf, 1, (size_t)size, g_files[fd]);
+            fs_note_short(fd, offset, size, n); }
         ps3_gfs_note(n, gfs_t0);
         pc_stats_read(n);
         if (io_hook) io_hook(buf, (uint32_t)size, 1);
@@ -1155,6 +1175,9 @@ static void cellFsAioRead(ppu_context* ctx)
     if (cb_opd) ps3_invoke_guest(cb_opd, aio, (uint64_t)(int64_t)err,
                                  (uint64_t)(int64_t)id, (uint64_t)n, 0, 0, 0, 0);
 }
+
+/* the title ID of the copy that runs: one from the PlayStation Store finds its own folder of the hard disk in the copy (ppu_fs_install.h) */
+extern "C" void ppu_fs_store_copy(const char* title_id) { fsinst::store_copy(title_id); }
 
 extern "C" void ppu_fs_register(void)
 {

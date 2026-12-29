@@ -188,6 +188,9 @@ class Copies(test_sony_files.Base):
         d = self.folder("disc2", mu.copy(program=b"SCE\0" + mu.PROGRAM + b"MADE-UP-UNKNOWN"))
         self.no(r"European disc 01\.00 \(BCES00220\).*not work with this one yet.*another one\..*Nothing was built.*issues.*report\.txt", 72, gc.program, os.path.join(d, "PS3_GAME"))
         self.assertEqual(self.read("port", "eboot", "EBOOT.elf"), was)
+        with mock.patch.object(gc, "say") as say:                       # what did not fit is in Setup's log, not only in the file
+            self.assertRaises(gc.No, gc.program, os.path.join(d, "PS3_GAME"))
+        self.assertIn("log:   made up", [x[0][0] for x in say.call_args_list])
         for n in ("title.json", "copy.json"):
             self.assertFalse(os.path.exists(self.p("port", "work", "edition", n)))      # nothing to build from
         self.assertEqual(os.listdir(self.p("port", "eboot")), ["EBOOT.elf"])

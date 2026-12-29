@@ -6,7 +6,9 @@ Each value comes from, in order:
   2. config.local.json in the project folder (Setup writes "rpcs3"; the rest only if you set them)
   3. tools-cache\\ in the project folder: the portable tools Setup downloads (tools/fetch_tools.ps1)
      and deletes after a successful build
-  4. auto-detection on this PC (vswhere, PATH, the default install folders)
+  4. auto-detection on this PC (PATH, the default install folders). Not for the C++ headers and libraries: a Visual Studio on
+     the PC is used only when it was set on purpose (1 or 2). Each version's headers are different, and only the portable
+     ones are what the port is tested with
 
 PORT_ONLY_CACHE=1 skips 2 and 4 for the build tools (only the environment variable and tools-cache
 count): a test that the portable tools alone build the port.
@@ -15,8 +17,8 @@ count): a test that the portable tools alone build the port.
     python tools/port_paths.py <key>        prints one value (for .cmd files)
 
 Keys: rpcs3   an RPCS3 folder (rpcs3.exe), if there is one: nothing that builds or starts the game needs it
-      vcvars  Visual Studio 2022's vcvars64.bat (MSVC headers/libs + Windows SDK), when there is no
-              portable MSVC (msvc + sdk below)
+      vcvars  the vcvars64.bat of a Visual Studio 2022 (MSVC headers/libs + Windows SDK) instead of the
+              portable MSVC (msvc + sdk below). Only when it is set
       msvc    the portable MSVC folder (holds VC\\Tools\\MSVC\\<version>)
       sdk     the portable Windows SDK folder (holds Include, Lib, bin)
       ninja   ninja.exe
@@ -38,8 +40,7 @@ ENV = {"rpcs3": "PORT_RPCS3", "vcvars": "PORT_VCVARS", "ninja": "PORT_NINJA", "l
 TOOLS = ("vcvars", "ninja", "llvm", "cmake", "python", "msvc", "sdk")
 HINT = {
     "rpcs3": "an RPCS3 folder (rpcs3.exe); optional",
-    "vcvars": "Visual Studio 2022 or its Build Tools with the C++ workload (vcvars64.bat), or the portable MSVC "
-              "(tools\\fetch_tools.ps1)",
+    "vcvars": "the portable MSVC (tools\\fetch_tools.ps1 -AcceptMsvcLicense), or the vcvars64.bat of a Visual Studio 2022",
     "ninja": "ninja.exe (tools\\fetch_tools.ps1 downloads it)",
     "llvm": "LLVM with clang-cl (tools\\fetch_tools.ps1 downloads it)",
     "cmake": "cmake.exe (tools\\fetch_tools.ps1 downloads it)",
@@ -60,6 +61,15 @@ if os.name != "nt":     # the same tools by their names on Linux (docs/LINUX.md)
     CACHED.update(ninja=("ninja", "ninja"), cmake=("cmake", os.path.join("bin", "cmake")), python=("python", os.path.join("bin", "python3")))
     HOLDS.update(ninja=("ninja",), cmake=("bin/cmake",), python=("bin/python3",),
                  llvm=tuple("bin/" + n for n in ("clang", "clang++", "ld.lld", "llvm-ar", "llvm-profdata")))
+
+
+# The small LLVM of the Windows download (tools/make_ready.py): enough for the game's library (tools/build_module.py), not for the engine
+READY_LLVM = os.path.join(ROOT, "ready", "llvm")
+
+
+def ready_llvm():
+    """Its folder, when all of it is there"""
+    return READY_LLVM if os.name == "nt" and all(os.path.isfile(os.path.join(READY_LLVM, "bin", n + ".exe")) for n in ("clang", "lld", "llvm-profdata")) else None
 
 
 def only_cache():
@@ -92,25 +102,17 @@ def configured(key):
     return not only_cache() and bool(_config().get(key))
 
 
-def _vs_install(only=()):
-    """The newest Visual Studio with C++ on this PC. only: vswhere's arguments for a certain version."""
+def _vs_install():
+    """The newest Visual Studio with C++ on this PC."""
     vw = os.path.join(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)"),
                       "Microsoft Visual Studio", "Installer", "vswhere.exe")
     if not os.path.isfile(vw):
         return None
-    out = subprocess.run([vw, "-latest", "-products", "*", *only, "-requires",
+    out = subprocess.run([vw, "-latest", "-products", "*", "-requires",
                           "Microsoft.VisualStudio.Component.VC.Tools.x86.x64",
                           "-property", "installationPath", "-utf8"], stdout=subprocess.PIPE).stdout.decode("utf-8", "replace")
     lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
     return lines[0] if lines else None
-
-
-def _detect_vcvars():
-    # 2022 only: the C++ library of an older one does not take this port's code, and a newer one was never tried. Setup gets the
-    # portable files then (the same rule: tools/setup_lib.ps1 Test-NeedsMsvc)
-    vs = _vs_install(("-version", "[17.0,18.0)"))
-    p = os.path.join(vs, "VC", "Auxiliary", "Build", "vcvars64.bat") if vs else None
-    return p if p and os.path.isfile(p) else None
 
 
 def _detect_ninja():
@@ -161,10 +163,10 @@ def _detect_llvm_linux():
     return None
 
 
-DETECT = {"rpcs3": lambda: None, "vcvars": _detect_vcvars, "ninja": _detect_ninja, "llvm": _detect_llvm,
+DETECT = {"rpcs3": lambda: None, "vcvars": lambda: None, "ninja": _detect_ninja, "llvm": _detect_llvm,
           "cmake": _detect_cmake, "python": _detect_python, "msvc": lambda: None, "sdk": lambda: None}
 if os.name != "nt":
-    DETECT.update(vcvars=lambda: None, llvm=_detect_llvm_linux, python=lambda: shutil.which("python3"))
+    DETECT.update(llvm=_detect_llvm_linux, python=lambda: shutil.which("python3"))
 
 
 def get(key, required=True):
@@ -182,7 +184,7 @@ def get(key, required=True):
 
 
 def portable_msvc():
-    """(msvc, sdk) when the portable MSVC + Windows SDK are to be used, else None (Visual Studio's vcvars)."""
+    """(msvc, sdk) when the portable MSVC + Windows SDK are to be used, else None (a Visual Studio that was set on purpose)."""
     msvc, sdk = get("msvc", required=False), get("sdk", required=False)
     if msvc and sdk:
         return msvc, sdk

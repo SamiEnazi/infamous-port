@@ -163,7 +163,7 @@ try {
     New-Text "$port\tools\setup.ps1" 'param($Answer, [switch]$AcceptMsvcLicense, $Upscalers, $Game, $DiscKey); [IO.File]::WriteAllText("$PSScriptRoot\..\setup.txt", "$Game|$DiscKey|$AcceptMsvcLicense|$Upscalers|$env:RECOMPLAUNCHER_DATA|"); [void][IO.Directory]::CreateDirectory("$PSScriptRoot\..\work"); exit 0'
     New-Text "$port\port-version.txt" "Release v0.1.0 (x.zip)`r`nsomebody/port abc`r`n"
     $r = Invoke-Script "$port\tools\recomplauncher.ps1" "--prepare", "--own-folders", "--game=$c\us", "--accept-msvc-license", "--dlss" @{ RECOMPLAUNCHER_DATA = "$tmp\other" }
-    Check ($r.Code -eq 0 -and [IO.File]::ReadAllText("$port\setup.txt") -eq "$c\us||True|dlss||") "--own-folders: Setup gets the choices and no folder: $($r.Text) $([IO.File]::ReadAllText("$port\setup.txt"))"
+    Check ($r.Code -eq 0 -and [IO.File]::ReadAllText("$port\setup.txt") -eq "$c\us||False|||") "--own-folders: Setup gets the game and no folder, and v0.1.0's options do no harm: $($r.Text) $([IO.File]::ReadAllText("$port\setup.txt"))"
     Check (-not [IO.Directory]::Exists("$port\recompdata") -and -not [IO.Directory]::Exists("$tmp\other")) "--own-folders: no recompdata"
     [IO.File]::Delete("$port\setup.txt")
     foreach ($f in "work\port\build\InfamousRecomp.exe", "work\port\build\SDL3.dll", "work\port\build\InfamousGame.dll", "eboot\EBOOT.elf", "game\disc\PS3_GAME\PARAM.SFO") { New-File "$port\$f" ([byte[]](1, 2)) }
@@ -188,7 +188,7 @@ try {
         $data = "$tmp\user\Roaming\inFAMOUS-port"
         # what the window knows at its end, as a table; $Do: main.cpp, "for tests"
         function Window([string]$Do = "", [string[]]$More = @()) {
-            $r = Invoke-It $Exe (@("--folder", $port, "--gpu", "other", "--say", "$tmp\said.txt") + @(if ($Do) { "--do"; $Do }) + $More) @{ RECOMPLAUNCHER_DATA = "$tmp\other" }
+            $r = Invoke-It $Exe (@("--folder", $port, "--say", "$tmp\said.txt") + @(if ($Do) { "--do"; $Do }) + $More) @{ RECOMPLAUNCHER_DATA = "$tmp\other" }
             Check ($r.Code -eq 0) "the window ends with $($r.Code) ($Do)"
             $t = @{ all = [IO.File]::ReadAllText("$tmp\said.txt") }
             foreach ($l in $t.all -split "`n") { if ($l -match '^(\w+): (.*)$' -and -not $t.ContainsKey($Matches[1])) { $t[$Matches[1]] = $Matches[2] } }
@@ -209,25 +209,22 @@ exit [int][IO.File]::ReadAllText("$root\ends-$me.txt")'
 
         $w = Window
         Check ($w.page -eq "install" -and $w.data -eq $data) "first start: $($w.all)"
-        Check ($w.all -match 'option: msvc_license off' -and $w.all -notmatch 'option: dlss' -and $w.all -match 'option: fsr3 off') "nothing is ticked, no DLSS without an NVIDIA card: $($w.all)"
-        Check ((Window "" "--gpu", "nvidia").all -match 'option: dlss off') "DLSS with an NVIDIA card"
         Check (-not [IO.File]::Exists("$data\settings.ini")) "nothing is written by looking"
 
-        # choose a copy, INSTALL without the license, then with it: 1 = the burst, 100 = the first option
+        # choose a copy, then INSTALL: 1 = the burst
         Set-Stub "recomplauncher" "progress 0.1 The game's files: 5 MB`na line`nprogress 1 Ready to play`n" 0
         $w = Window "drop=$c\more,wait"; Check ($w.good -eq "yes" -and $w.what -match 'Ready: inFAMOUS, BCES00220 \(Europe\)') "a dropped folder: $($w.all)"
         $w = Window "drop=$c\pkg,wait"; Check ($w.pick -like "*\game.pkg" -and $w.needs -eq "rap") "the package in a dropped folder: $($w.all)"
         $w = Window "drop=$c\two,wait,press=1"; Check ($w.page -eq "install" -and $w.good -eq "no" -and $w.caption -match "can't be used" -and -not (Get-Given "recomplauncher")) "a wrong game: $($w.all)"
         $w = Window "press=1"; Check ($w.caption -match 'First choose') "INSTALL without a game: $($w.all)"
-        $w = Window "drop=$c\us,wait,press=1"; Check ($w.page -eq "install" -and $w.caption -match 'license' -and -not (Get-Given "recomplauncher")) "INSTALL without the license: $($w.all)"
         & $build
         [IO.Directory]::Move("$port\work", "$port\work.off")                       # (built only when the script has ended)
-        $w = Window "drop=$c\us,wait,press=100,press=1,wait"
+        $w = Window "drop=$c\us,wait,press=1,wait"
         $g = Get-Given "recomplauncher"
-        Check ($g -eq "--prepare|--own-folders|--game=$c\us|--accept-msvc-license|data=|launcher=|window=1") "what the script is given: $g"
+        Check ($g -eq "--prepare|--own-folders|--game=$c\us|data=|launcher=|window=1") "what the script is given: $g"
         Check ($w.page -eq "failed" -and $w.code -eq "83") "a game that is gone after the build: $($w.all)"
         [IO.Directory]::Move("$port\work.off", "$port\work")
-        $w = Window "press=100,press=1,wait" "--game", "$c\img\open.iso"
+        $w = Window "press=1,wait" "--game", "$c\img\open.iso"
         Check ($w.page -eq "home" -and $w.caption -match '^Done!' -and $w.all -match "step: The game's files") "an install that ends well: $($w.all)"
         [IO.Directory]::Delete("$port\work", $true)
 
@@ -235,22 +232,22 @@ exit [int][IO.File]::ReadAllText("$root\ends-$me.txt")'
         foreach ($x in @(72, "wrong-input game This is a made-up reason.`nprogress 0.01 Stopped: This is a made-up reason.`n", "made-up reason"), @(73, "progress 0.01 Stopped: 6 GB more.`n", "6 GB more"),
                        @(84, "wrong-input disckey No key.`nprogress 0.1 Stopped: No key.`n", "No key"), @(79, "progress 0.5 Stopped: No umlaut $umlauts is lost.`n", $umlauts), @(1, "", "did not let")) {
             Set-Stub "recomplauncher" $x[1] $x[0]
-            $w = Window "drop=$c\us,wait,press=100,press=1,wait"
+            $w = Window "drop=$c\us,wait,press=1,wait"
             Check ($w.page -eq "failed" -and $w.code -eq $(if ($x[0] -eq 1) { 83 } else { $x[0] }) -and $w.why -match $x[2]) "it stops with $($x[0]): $($w.all)"
         }
         # the key that was missing, chosen on the page that says so: it goes on with it
         Set-Stub "recomplauncher" "wrong-input disckey No key.`nprogress 0.1 Stopped: No key.`n" 84
-        [void](Window "drop=$c\us,wait,press=100,press=1,wait,key=$c\some.dkey,wait")
+        [void](Window "drop=$c\us,wait,press=1,wait,key=$c\some.dkey,wait")
         Check ((Get-Given "recomplauncher") -match '\|--disc-key=[^|]*some\.dkey\|') "the chosen key: $(Get-Given "recomplauncher")"
         # Stop ends the script and what it has started
         [IO.File]::WriteAllText("$port\hang.txt", "")
-        $w = Window "drop=$c\us,wait,press=100,press=1,wait=4000,press=6"
+        $w = Window "drop=$c\us,wait,press=1,wait=4000,press=6"
         $child = [int][IO.File]::ReadAllText("$port\child.txt"); Start-Sleep -Milliseconds 300
         Check ($w.page -eq "install" -and $w.caption -match '^Stopped' -and -not (Get-Process -Id $child -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq "ping" })) "Stop: $($w.all)"
         [IO.File]::Delete("$port\hang.txt")
         # a Setup that was stopped: the copy from then
-        New-File "$port\work\setup.json" $utf8.GetBytes((ConvertTo-Json @{ game = "$c\us"; key = ""; license = $true }))
-        $w = Window "wait"; Check ($w.pick -eq "$c\us" -and $w.good -eq "yes" -and $w.all -match 'option: msvc_license on' -and $w.caption -match 'goes on') "it goes on with the copy from before: $($w.all)"
+        New-File "$port\work\setup.json" $utf8.GetBytes((ConvertTo-Json @{ game = "$c\us"; key = "" }))
+        $w = Window "wait"; Check ($w.pick -eq "$c\us" -and $w.good -eq "yes" -and $w.caption -match 'goes on') "it goes on with the copy from before: $($w.all)"
         [IO.File]::Delete("$port\work\setup.json")
 
         # the launcher: PLAY, settings, update, report
@@ -285,17 +282,17 @@ class Python { static int Main(string[] a) {
     Console.WriteLine(runs && !closes ? "Steam is running." : "Added to your Steam library as \"x\"."); return runs && !closes ? 3 : 0;
 } }
 '@
-        New-Text "$port\tools\steam_shortcut.py" ""; New-File "$port\tools-cache\python\python.exe" ([IO.File]::ReadAllBytes("$tmp\python.exe"))
+        New-Text "$port\tools\steam_shortcut.py" ""; New-File "$port\ready\python\python.exe" ([IO.File]::ReadAllBytes("$tmp\python.exe"))
         $w = Window "press=16,wait"; Check ($w.caption -match '^Added to your Steam' -and [IO.File]::ReadAllText("$port\given-steam.txt") -eq "-I|add`n") "Steam: $($w.all)"
         [IO.File]::Delete("$port\given-steam.txt"); New-Text "$port\steam-runs.txt" ""
         $w = Window "press=16,wait"; Check ($w.caption -match '^Added to your Steam' -and [IO.File]::ReadAllText("$port\given-steam.txt") -eq "-I|add`n-I|add|--close-steam`n") "Steam that is running, after a yes: $($w.all)"
         # an update that brings a new inFAMOUS.exe while the old one runs: that one goes on, the old one closes
         foreach ($f in "inFAMOUS.exe", "SDL3.dll") { [IO.File]::Copy([IO.Path]::Combine([IO.Path]::GetDirectoryName($Exe), $f), "$port\$f") }
-        New-Text "$port\tools\update_port.ps1" '$p = Split-Path -Parent $PSScriptRoot; [IO.File]::Move("$p\inFAMOUS.exe", "$p\old.exe"); [IO.File]::Copy("$p\tools-cache\python\python.exe", "$p\inFAMOUS.exe"); "progress 1 Ready to play"'
-        $r = Invoke-It "$port\inFAMOUS.exe" "--update", "--gpu", "other", "--do", "wait", "--say", "$tmp\said.txt"
+        New-Text "$port\tools\update_port.ps1" '$p = Split-Path -Parent $PSScriptRoot; [IO.File]::Move("$p\inFAMOUS.exe", "$p\old.exe"); [IO.File]::Copy("$p\ready\python\python.exe", "$p\inFAMOUS.exe"); "progress 1 Ready to play"'
+        $r = Invoke-It "$port\inFAMOUS.exe" "--update", "--do", "wait", "--say", "$tmp\said.txt"
         for ($i = 0; $i -lt 50 -and -not [IO.File]::Exists("$port\updated.txt"); $i++) { Start-Sleep -Milliseconds 100 }
         Check ([IO.File]::Exists("$port\updated.txt") -and [IO.File]::ReadAllText("$port\updated.txt") -eq "--updated" -and [IO.File]::ReadAllText("$tmp\said.txt") -match 'closed: yes') "the new program goes on: $([IO.File]::ReadAllText("$tmp\said.txt")) $($r.Error)"
-        $r = Invoke-It $Exe "--folder", $port, "--updated", "--gpu", "other", "--say", "$tmp\said.txt"; Check ([IO.File]::ReadAllText("$tmp\said.txt") -match 'caption: Up to date') "started after an update"
+        $r = Invoke-It $Exe "--folder", $port, "--updated", "--say", "$tmp\said.txt"; Check ([IO.File]::ReadAllText("$tmp\said.txt") -match 'caption: Up to date') "started after an update"
         New-File "$port\recompdata\x" ([byte[]](1)); $w = Window; Check ($w.data -eq "$port\recompdata") "recompdata, when it is there: $($w.data)"
         [IO.File]::Delete("$port\tools\setup.ps1"); $w = Window; Check ($w.page -eq "broken" -and $w.broken -match 'setup\.ps1') "a file of the port is missing: $($w.all)"
         # the program's own properties: not packed, the port's version, nothing asked of Windows

@@ -37,6 +37,7 @@
  *   PS3_PC_SHADOW_STILL_TILES=<n>     the maps' side in tiles: 32, 24, 20 or 18 (by the card's memory)
  *   PS3_PC_SHADOW_STILL_MARKS=0       the list of what can move is compared whole in every picture; else only the lines somebody wrote (mover_lines.h)
  *   PS3_PC_SHADOW_STILL_GUARD=<n>     the guards look around as if there were n pictures a second (30), at most once a picture; 0: in every picture */
+#include "../../include/ps3emu/ps3_edition.h"
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/pc_stats.h"
@@ -70,27 +71,29 @@ static inline uint32_t bits(float f) { uint32_t v; memcpy(&v, &f, 4); return v; 
 static inline void pf(uint32_t ea, float f) { ppu_lean_st32(ea, bits(f)); }
 static inline void w32(uint8_t* p, uint32_t v) { v = __builtin_bswap32(v); memcpy(p, &v, 4); }
 
+#define F_ROOM       EA(0x003AA4C0)         /* makes room in the command buffer: r3 buffer, r4 words */
+#define F_NEW_VIEW   EA(0x002552A0)         /* r3 light, r4 index: a new view into the light's array at +0x1F0 */
+#define F_LIGHT_AXES EA(0x00334D18)         /* r3 view, r4 light+0xB0: the view looks along the light */
+#define F_FIT        EA(0x00257790)
+#define F_WALK_VIEW  EA(0x00252538)         /* r3 scene, r4 view: its walks, then its draw lists (a view of the main frame's list: later) */
+#define F_CELLS      EA(0x002524D0)         /* r3 scene: makes the lists of changed cells anew */
+#define F_DELETE     EA(0x0004E658)         /* r3 object without owners */
+#define F_END_JOBS   EA(0x002CF468)         /* r3 job manager without owners: its workload ends ... */
+#define F_FREE       EA(0x003621E0)         /* ... and its memory is freed */
+#define F_BEGIN      EA(0x002CEFA0)         /* r3 job manager: as many SPUs as it wants begin with its list */
+#define COMMANDS     EA(0x009689A4)         /* -> the command buffer {begin, end, now, ..} */
+#define SETTINGS     EA(0x00789954)         /* {float how far the shadows go, cascades, texels} */
+#define DISTANCES    EA(0x0078AD84)         /* 7 floats: a detail level's distance, times the camera's +0x2A8 */
+#define HEIGHT_COUNTS EA(0x00786C30)        /* float: heights count for less in a distance */
+#define SWITCHES     EA(0x008E4B60)         /* 128 bits that decide between two forms of a thing (commands 6 and 14) */
+#define SCENE        EA(0x00914E80)
+#define MOVERS       (SCENE + 12u)
 enum {
     H_FIT, H_KICK, H_WALK, H_DRAW, H_LISTS, H_CELL, H_HIDE, H_SHOW, H_OBJECT, HOOKS,
     M_JOINS = 0, M_LEAVES, M_MOVES, MARK_HOOKS,         /* who writes a line of the list of what can move */
     THING_LINE = 0x44,              /* of a thing that can move: its line in that list, -1: none */
 
-    F_ROOM = 0x003AA4C0,            /* makes room in the command buffer: r3 buffer, r4 words */
-    F_NEW_VIEW = 0x002552A0,        /* r3 light, r4 index: a new view into the light's array at +0x1F0 */
-    F_LIGHT_AXES = 0x00334D18,      /* r3 view, r4 light+0xB0: the view looks along the light */
-    F_FIT = 0x00257790,
-    F_WALK_VIEW = 0x00252538,       /* r3 scene, r4 view: its walks, then its draw lists (a view of the main frame's list: later) */
-    F_CELLS = 0x002524D0,           /* r3 scene: makes the lists of changed cells anew */
-    F_DELETE = 0x0004E658,          /* r3 object without owners */
-    F_END_JOBS = 0x002CF468,        /* r3 job manager without owners: its workload ends ... */
-    F_FREE = 0x003621E0,            /* ... and its memory is freed */
-    F_BEGIN = 0x002CEFA0,           /* r3 job manager: as many SPUs as it wants begin with its list */
-    COMMANDS = 0x009689A4,          /* -> the command buffer {begin, end, now, ..} */
-    SETTINGS = 0x00789954,          /* {float how far the shadows go, cascades, texels} */
-    DISTANCES = 0x0078AD84,         /* 7 floats: a detail level's distance, times the camera's +0x2A8 */
-    HEIGHT_COUNTS = 0x00786C30,     /* float: heights count for less in a distance */
-    SWITCHES = 0x008E4B60,          /* 128 bits that decide between two forms of a thing (commands 6 and 14) */
-    SCENE = 0x00914E80, MOVERS = SCENE + 12, CELL_NEXT = 0x98,
+    CELL_NEXT = 0x98,
     LIST = 56, LIST_LAST = 0x14, LIST_SIZE = 0x18,      /* in a cell: the shadow passes' list */
 
     /* a light */
@@ -140,9 +143,15 @@ enum {
     SUN_RESTS = 60, FAULT_WAIT = 120, MAX_FAULTS = 5,
     JUDGED = 600                    /* frames after which the casters drawn are held against the game's */
 };
-enum { PIECES = 0x00112058 };           /* (may be missing) */
-static const uint32_t kHook[HOOKS] = { 0x00257790, 0x002541E8, 0x00251490, 0x00254900, 0x00253CF8, 0x002520E0, 0x00112188, 0x00112178, 0x00112148 };
-static const uint32_t kMarkHook[MARK_HOOKS] = { 0x00251DE0, 0x00251398, 0x002527A8 };        /* r3 the scene, r4 the thing */
+#define PIECES       EA(0x00112058)
+static uint32_t kHook[HOOKS], kMarkHook[MARK_HOOKS];      /* kMarkHook: r3 the scene, r4 the thing */
+static void where_they_are(void)
+{
+    const uint32_t hooks[HOOKS] = { EA(0x00257790), EA(0x002541E8), EA(0x00251490), EA(0x00254900), EA(0x00253CF8), EA(0x002520E0), EA(0x00112188), EA(0x00112178), EA(0x00112148) };
+    const uint32_t marks[MARK_HOOKS] = { EA(0x00251DE0), EA(0x00251398), EA(0x002527A8) };
+    memcpy(kHook, hooks, sizeof hooks);
+    memcpy(kMarkHook, marks, sizeof marks);
+}
 static const char* const kCascade[] = { "far", "cascade 2", "cascade 1" };
 #define DEEP   8.0f                 /* the map holds so many times the heights of the game's box */
 #define BUCKET 64.0
@@ -1772,7 +1781,7 @@ static void hook_pieces(ppu_context* c, ppu_hook_body body)
 {
     const uint32_t t = (uint32_t)c->gpr[3], from = (uint32_t)c->lr;
     if (s_pieces_was) s_pieces_was(c, body); else ppu_hook_call(c, body);
-    if (c->thread_id != 1 || from - 0x001139D8u < 0x0011424Cu - 0x001139D8u) return;              /* (a thing is being made) */
+    if (c->thread_id != 1 || from - EA(0x001139D8) < EA(0x0011424C) - EA(0x001139D8)) return;              /* (a thing is being made) */
     if (S.event_n - S.event_done < PIECES_TOLD && !(S.event_n != S.event_done && S.event_ea[(S.event_n - 1u) % EVENTS] == (t & ~1u))) note(t & ~1u);
 }
 
@@ -1801,6 +1810,7 @@ static void marks_install(void)
 
 void inf1_shadowstill_install(void)
 {
+    where_they_are();
     static const ppu_hook_fn fn[HOOKS] = { hook_fit, hook_kick, hook_walk, hook_draw, hook_lists, hook_cell, hook_hide, hook_show, hook_object };
     const char* e = getenv("PS3_PC_SHADOW_STILL");
     S.level = e && *e ? atoi(e) : USUAL;

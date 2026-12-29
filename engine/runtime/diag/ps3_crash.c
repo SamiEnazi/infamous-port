@@ -13,6 +13,7 @@
  * Not seen: a damaged heap and __fastfail (Windows ends those at once), abort() inside the game module (it has a C runtime of its own).
  * PS3_CRASH_REPORT=0: off. PS3_CRASH_TEST=<read|write|run|stack|abort>[:<seconds>]: fails on purpose, 20 s after the start. */
 #include "ps3emu/ps3_stopped.h"
+#include "ps3emu/ps3_problems.h"
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #  define WIN32_LEAN_AND_MEAN
@@ -217,7 +218,8 @@ static void report(void)
         if (g && g != last) { PUT(" %s%08X", g >> 31 ? "SPU " : "", g & 0x7FFFFFFFu); n++; }
         if (g) last = g;
     }
-    PUT("\n");
+    PUT("\n\nwhat had gone wrong before\n");
+    s_n += (size_t)ps3_problems_text(s_text + s_n, (int)(sizeof s_text - s_n));    /* (takes no lock) */
     write_file();
     fprintf(stderr, "\n[crash] %s[crash] end\n", s_text);
     fflush(stderr);
@@ -393,7 +395,8 @@ static void report(const char* what, uint64_t place, const EXCEPTION_RECORD* r, 
     for (int i = from; i < n; i++) { PUT("  "); put_place((uint64_t)(uintptr_t)f[i]); PUT("\n"); }
     PUT("\nthe game's functions among them:");
     for (int i = from; i < n; i++) { const uint32_t g = ppu_function_of((uintptr_t)f[i]); if (g) PUT(" %s%08X", g >> 31 ? "SPU " : "", g & 0x7FFFFFFFu); }
-    PUT("\n");
+    PUT("\n\nwhat had gone wrong before\n");
+    s_n += (size_t)ps3_problems_text(s_text + s_n, (int)(sizeof s_text - s_n));    /* (takes no lock) */
     write_out();
     for (int w = 0; ps3_savedata_busy() && w < 5000; w += 20) Sleep(20);
 }

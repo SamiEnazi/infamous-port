@@ -421,6 +421,20 @@ def get_update(title_id, than, folders, hdds):
 
 # ---------------------------------------------------------------- the program
 
+def log_report(file, said="", most=300):
+    """How well the copy's program fits goes into Setup's log, too ("log: " = not on the screen): who has only that log sees what is missing"""
+    try:
+        with open(file, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        text = ""
+    lines = [n.rstrip() for n in (text or said).splitlines() if n.strip()]
+    for n in lines[:most]:
+        say("log:   " + n[:400])
+    if len(lines) > most:
+        say(f"log:   ({len(lines) - most} more lines in {file})")
+
+
 def program(game, rap="", near="", hdds=()):
     """The program of a copy that is not the American disc, decrypted, and what the port needs to know of it"""
     s, elf, out = sfo(game), at("eboot", "EBOOT.elf"), at("work", "edition")
@@ -457,6 +471,7 @@ def program(game, rap="", near="", hdds=()):
     r = subprocess.run([sys.executable, "-X", "utf8", "-I", tool, "--elf", new if fresh else elf, "--title-id", title_id, "--out", out], stdin=subprocess.DEVNULL,
                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, encoding="utf-8", errors="replace")
     last = next((n.strip() for n in reversed(r.stdout.splitlines()) if n.strip()), f"edition.py ended with {r.returncode}")
+    log_report(report, r.stdout if r.returncode else "")
     if r.returncode:                                            # nothing is left that a build or a start could take for this copy's
         for p in (title_file, copy_file, new):
             if os.path.exists(p):

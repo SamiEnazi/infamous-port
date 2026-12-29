@@ -55,6 +55,7 @@
 #include <windows.h>
 #endif
 
+#include "ps3emu/ps3_edition.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_settings.h"
 #include "../engine/libs/game/inf2_frameclock.h"
@@ -71,7 +72,7 @@ extern volatile long long g_ps3_script_world_us;
 
 namespace {
 
-const uint32_t kClockTick = 0x00078AA0, kMainLoopTick = 0x00192E30;      /* the tick, and where its only call returns to */
+const uint32_t kClockTick = EA(0x00078AA0), kMainLoopTick = EA(0x00192E30);      /* the tick, and where its only call returns to */
 const uint32_t kStamp = 0x88;                                            /* clock: time base of the last tick, 8 bytes */
 const double kTimeBase = 79800000.0;                                     /* its steps a second */
 
@@ -90,9 +91,9 @@ double display_rate()
 }
 
 /* Is the picture taken by another camera than the one behind him and the one while he aims? No picture at all is no scene. */
-const uint32_t kView = 0x00914DBC, kViewCamera = 0x308;                  /* the view; the camera that has it */
-const uint32_t kFreeCameraMethods = 0x00723F68, kAimCameraMethods = 0x007248E8;
-const uint32_t kLongFrames = 0x008F8696;                                 /* byte: a frame may be 1/15 s long, not 1/30 */
+const uint32_t kView = EA(0x00914DBC), kViewCamera = 0x308;                  /* the view; the camera that has it */
+const uint32_t kFreeCameraMethods = EA(0x00723F68), kAimCameraMethods = EA(0x007248E8);
+const uint32_t kLongFrames = EA(0x008F8696);                                 /* byte: a frame may be 1/15 s long, not 1/30 */
 bool g_scenes = true;
 
 bool in_scene()
@@ -114,7 +115,7 @@ bool same_word(const char* a, const char* b)
 /* The test clock: frames of exactly 1/g_step s */
 double g_step;
 uint32_t g_seed;
-const uint32_t kRandom = 0x00967BB0;         /* the random numbers: {a, b, c, 256 words, how many of the results are used, 256 results} */
+const uint32_t kRandom = EA(0x00967BB0);         /* the random numbers: {a, b, c, 256 words, how many of the results are used, 256 results} */
 
 void same_random_numbers()
 {

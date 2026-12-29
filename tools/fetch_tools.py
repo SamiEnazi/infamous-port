@@ -3,8 +3,8 @@
   tools-cache/cmake   CMake 3.31.3                 github.com/Kitware/CMake             47 MB
   tools-cache/ninja   Ninja 1.11.1                 github.com/ninja-build/ninja        0.3 MB
   tools-cache/llvm    LLVM 22.1.8 (clang-cl, lld)  github.com/llvm/llvm-project        862 MB
-  tools-cache/msvc    the C++ headers and libraries of MSVC 14.38 } Microsoft's own packages, about 400 MB together, only
-  tools-cache/sdk     the Windows SDK 10.0.22621                  } when no Visual Studio with C++ is on this PC
+  tools-cache/msvc    the C++ headers and libraries of MSVC 14.38 } Microsoft's own packages, about 400 MB together. A Visual
+  tools-cache/sdk     the Windows SDK 10.0.22621                  } Studio on the PC is not used: every version is different
   deps/               SDL3 3.4.22, the Vulkan headers 1.3.296, the sources of glslang 15.1.0 (tools/build_deps.py builds them)
   deps/dlss, deps/fidelityfx-sdk-2.4.0   NVIDIA's DLSS and AMD's FSR 3.1 (61 and 35 MB), only with --upscalers: they are under their
                       makers' own terms (tools/upscalers.json has the addresses, the licenses and each file's SHA-256)
@@ -489,8 +489,7 @@ def get_msvc():
                     break
                 time.sleep(15)
             if r.returncode in (1601, 1625):
-                raise Stop("Windows Installer, which unpacks Microsoft's files, is switched off on this PC by its administrator. "
-                           "Visual Studio 2022 with C++ and the Windows SDK does as well, when it is installed")
+                raise Stop("Windows Installer, which unpacks Microsoft's files, is switched off on this PC by its administrator")
             if r.returncode:
                 raise Stop(f"unpacking {m} failed (Windows Installer says {r.returncode})")
         kits, vc = os.path.join(out, "Windows Kits", "10"), os.path.join(msvc_tmp, "Contents")
@@ -515,7 +514,7 @@ def get_msvc():
 
 
 def have_cpp():
-    """The C++ headers and libraries: the portable ones, or a Visual Studio on this PC that has a Windows SDK with it."""
+    """The C++ headers and libraries: the portable ones, or a Visual Studio that was set on purpose and has a Windows SDK with it."""
     if port_paths.get("msvc", required=False) and port_paths.get("sdk", required=False):
         return "tools-cache"
     if port_paths.get("vcvars", required=False):
@@ -550,7 +549,7 @@ def main():
         return
     if "msvc" in need and not a.accept_msvc_license:
         raise Stop(f"the C++ headers and libraries are Microsoft's, under this license: {MSVC_LICENSE}\n"
-                   "To accept it: Setup.cmd -AcceptMsvcLicense. Or install Visual Studio 2022 with C++ and the Windows SDK")
+                   "To accept it: Setup.cmd -AcceptMsvcLicense")
     os.makedirs(DL, exist_ok=True)
     for k in need:
         if k != "msvc":

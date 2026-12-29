@@ -386,6 +386,8 @@ static VkPipeline vk_eng_variant_ex(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, in
 static void vk_pipe_test_cold(void) {}
 int ps3_host_cpus(void) { return 8; }
 int ps3_host_few_cpus(void) { return 1; }
+#include "../../../include/ps3emu/ps3_problems.h"
+void ps3_problem(const char* kind, const char* fmt, ...) { (void)kind; (void)fmt; }
 
 #include "../vk_pipe_async.inc"
 

@@ -7,16 +7,16 @@ your saves safe, and how to tell us what went wrong.
 
 ## What you need
 
-Your own copy of the game: a disc of any region as a folder with `PS3_GAME` in it or as a disc image, or the PlayStation Store version with its license. About 13 GB of free
-space, a graphics card with Vulkan, 64-bit Windows 10 (1803 or newer) or 11, or [Linux](LINUX.md).
+Your own copy of the game: a disc of any region as a folder with `PS3_GAME` in it or as a disc image, or the PlayStation Store version with its license. About 10 GB of free
+space (Linux: 13 GB), a graphics card with Vulkan, 64-bit Windows 10 (1803 or newer) or 11, or [Linux](LINUX.md).
 
 These numbers were measured, all on one PC (Intel Core i5-13600K, 32 GB of memory, RTX 2070 SUPER, Windows 11, SSD, fast connection):
 
 | | |
 |---|---|
-| Setup, from an empty folder to the finished game | 9 minutes, and the shaders on top: that step came later |
-| Disk | 5.7 GB for the game's files, 13 GB for everything while Setup works |
-| Downloads | 1.1 to 1.6 GB |
+| Setup, from an empty folder to the finished game | 8 minutes, downloads and shaders included |
+| Disk | 5.7 GB for the game's files, 7 GB for everything; Setup asks for about 9 GB of free space |
+| Downloads | 200 MB from Sony (Linux: 2.3 GB, the build tools too) |
 
 How much memory it needs, and how long Setup takes on a slow PC, nobody has measured yet. Please tell us.
 
@@ -28,7 +28,7 @@ How much memory it needs, and how long Setup takes on a slow PC, nobody has meas
 - **More than 60 pictures a second** in fights, with things that break and fly, and in the missions with a timer.
 - **Any copy that is not the US disc:** European, Asian, Japanese, from the PlayStation Store. We have only the US disc. How well your game's program fits is
   in the zip that the report makes, as `edition.txt`.
-- **Setup with a disc image,** and on a PC without Visual Studio.
+- **Setup with a disc image.**
 - **`inFAMOUS.exe`,** *Add to Steam*, and an update when there is one.
 - **Controllers** and speakers in 5.1 or 7.1.
 - **Linux.** That version is newer and less tried. What is missing there is in [LINUX.md](LINUX.md).

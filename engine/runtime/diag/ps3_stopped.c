@@ -11,6 +11,7 @@
 #include "ps3emu/pc_debug.h"
 #include "ps3emu/pc_stats.h"
 #include "ps3emu/ps3_stopped.h"
+#include "ps3emu/ps3_problems.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -128,6 +129,7 @@ static void* stopped_thread(void* p)
         const int ok = save();
         __atomic_store_n(&s_seen, 1, __ATOMIC_RELEASE);
         fprintf(stderr, "[stopped] no frame for %u s%s\n%s", limit, ok ? ": stopped.txt is in the report folder" : "", s_text);     /* after the file: the log may be what is stuck */
+        ps3_problem("stood still", "no frame for %u s", limit);
         fflush(stderr);
     }
 #ifdef _WIN32

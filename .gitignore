@@ -8,6 +8,7 @@
 /build/
 /deps/
 /tools-cache/
+/ready/
 /play/
 /wt/
 /wt-proj/

@@ -23,37 +23,9 @@
   "prepare": {
     "program": ["RecompLauncher.cmd", "setup.sh"],
     "args": ["--prepare", "--game={input:game}", "--disc-key={input:disckey}"],
-    "label": "Building the game from your copy: 10 minutes on a fast PC, up to an hour on a slow one, and 1.1 to 2.3 GB of downloads. Nothing is installed in your system",
+    "label": "Building the game from your copy: 10 minutes on a fast PC, up to an hour on a slow one, and 0.2 GB of downloads (Linux: 2.3 GB). Nothing is installed in your system",
     "done": ["{install}/work/launcher-built-with.txt"],
-    "keeps_copy": true,
-    "options": [
-      {
-        "id": "msvc_license",
-        "label": "I accept the license of Microsoft's C++ files",
-        "note": "The game is compiled on your PC, and that needs C++ headers and libraries of Microsoft: about 400 MB, downloaded from Microsoft.",
-        "args": ["--accept-msvc-license"],
-        "os": ["windows"],
-        "license": {"name": "Visual Studio Build Tools license", "url": "https://go.microsoft.com/fwlink/?LinkId=2179911"},
-        "required": true
-      },
-      {
-        "id": "dlss",
-        "label": "Add NVIDIA DLSS",
-        "note": "For RTX cards: 61 MB from NVIDIA's page on GitHub. Without it the port has FSR 1 and FSR 2, which work on every card.",
-        "args": ["--dlss"],
-        "os": ["windows"],
-        "gpu": "nvidia",
-        "license": {"name": "NVIDIA DLSS SDK license", "url": "https://github.com/NVIDIA/DLSS/blob/v310.9.16/LICENSE.txt"}
-      },
-      {
-        "id": "fsr3",
-        "label": "Add AMD FSR 3.1",
-        "note": "35 MB from AMD's page on GitHub. Without it the port has FSR 1 and FSR 2.",
-        "args": ["--fidelityfx"],
-        "os": ["windows"],
-        "license": {"name": "AMD FidelityFX SDK license", "url": "https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK/blob/7539ae8b6568ad29ed78a753404351daf3b5cca7/docs/license.md"}
-      }
-    ]
+    "keeps_copy": true
   },
   "start": {"program": ["RecompLauncher.cmd", "setup.sh"], "args": ["--play"], "opens": "game"},
   "system": {
@@ -63,7 +35,7 @@
       "os": "64-bit Windows 10 (1803) or 11, or a 64-bit Linux from 2022 or later",
       "cpu": "A 64-bit processor with SSE4.2 (Intel from 2009, AMD from 2011 on). AVX2 is faster, but not needed",
       "gpu": "A graphics card with a current Vulkan driver",
-      "storage": "About 13 GB while it installs, about 8 GB afterwards, on a drive in this PC"
+      "storage": "About 10 GB while it installs (Linux: 13 GB), about 7 GB afterwards, on a drive in this PC"
     },
     "notes": "This is the first version. It is tested on Windows 11 with an NVIDIA card and on Ubuntu 22.04 with an AMD card. AMD cards on Windows, RTX 40 and 50 cards, Windows 10 and the Steam Deck have not been tried yet. Setup needs the internet."
   },
@@ -106,7 +78,7 @@
     "70": "Files of the port are missing from its folder. Install it again from the launcher.",
     "71": "There is no game in what you chose. Choose the folder that holds PS3_GAME, a disc image (.iso), or a copy from the PlayStation Store (its folder or .pkg).",
     "72": "This copy cannot be used: it is not whole, not decrypted, was changed, or is an edition that the port does not work with yet. The last lines say which.",
-    "73": "There is not enough free space on the drive with the port: about 13 GB are needed while it installs.",
+    "73": "There is not enough free space on the drive with the port: about 10 GB are needed while it installs (Linux: 13 GB).",
     "74": "Something could not be downloaded. Check the internet connection, then set it up again: it goes on where it stopped.",
     "77": "This PC cannot run the port. It needs 64-bit Windows 10 (1803), Windows 11 or a Linux from 2022 on, a processor with SSE4.2 and a graphics driver with Vulkan. With Smart App Control turned on, Windows does not start a game that was built on the PC.",
     "78": "The port cannot work in its folder: it is on a network drive, in OneDrive, or cannot be written to. Install it into a folder of your own on a drive in this PC.",
@@ -115,8 +87,7 @@
     "81": "The game stopped with an error. Please open an issue at github.com/SamiEnazi/infamous-port; Logs has what it wrote.",
     "82": "The game could not start. Update the graphics driver, then try again. Logs has what it wrote (game.log).",
     "83": "Windows or an antivirus program did not let a part of the port run, or took it away. Let it leave the port's folder alone, then set the game up again. On a PC of work or school, ask whoever manages it.",
-    "84": "A file of yours is missing that opens this copy. An encrypted disc image needs its key: a .dkey or .ird file, beside the .iso under the same name. A copy from the PlayStation Store needs your license for it: a .rap file.",
-    "85": "The game cannot be compiled without Microsoft's C++ files. Tick their license to accept it, then set it up again."
+    "84": "A file of yours is missing that opens this copy. An encrypted disc image needs its key: a .dkey or .ird file, beside the .iso under the same name. A copy from the PlayStation Store needs your license for it: a .rap file."
   },
   "looks": {
     "allowed": false,

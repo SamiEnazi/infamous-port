@@ -37,6 +37,7 @@ function Invoke-Tool([string]$Exe, [string[]]$Arguments, [string]$Doing = "", [s
                     if (-not $l.Trim()) { continue }
                     $any = $true
                     if ($l -match '^\s*progress:\s*(.*)$') { Show-Progress "  $($Matches[1])"; continue }
+                    if ($l -match '^\s*log: (.*)$') { Write-Log $Matches[1]; continue }                    # for the log alone
                     $last = $l.Trim()
                     if ($OnLine) { & $OnLine $l } else { Say $l }
                 }
@@ -104,15 +105,27 @@ function Set-Config([string]$Root, [string]$Key, [string]$Value) {
     [IO.File]::WriteAllText((Join-Path $Root "config.local.json"), ($c | ConvertTo-Json))     # (UTF-8 without a BOM, as Python wants it)
 }
 
-# The Python that builds: PORT_PYTHON, config.local.json, or tools-cache\python. One that is only somewhere on this PC is not
-# used, so that every build has the same.
+# What the download brings along finished: the engine, the small compiler for the game's library, and Python (ready\, tools\make_ready.py).
+# -> what is wrong with it: "" nothing, "none" it is not there at all (the source code alone), or the files that are missing or cut short
+function Get-ReadyFaults([string]$Root) {
+    $dir = Join-Path $Root "ready"; $list = Join-Path $dir "files.json"
+    if (-not [IO.File]::Exists($list)) { if ([IO.File]::Exists((Join-Path $dir "engine\InfamousRecomp.exe"))) { return "files.json" } else { return "none" } }
+    $all = ([IO.File]::ReadAllText($list) | ConvertFrom-Json).files
+    foreach ($f in $all.PSObject.Properties) {
+        $i = New-Object IO.FileInfo (Join-Path $dir $f.Name.Replace("/", "\"))
+        if (-not $i.Exists -or $i.Length -ne $f.Value[0]) { $f.Name.Replace("/", "\") }
+    }
+}
+
+# The Python for the port's scripts: PORT_PYTHON, config.local.json, the one that the download brings along, or tools-cache\python. One that is
+# only somewhere on this PC is not used, so that every build has the same.
 function Get-PortPython([string]$Root) {
-    foreach ($p in $env:PORT_PYTHON, [string](Get-Config $Root).python) { if ($p -and [IO.File]::Exists($p)) { return $p } }
+    foreach ($p in $env:PORT_PYTHON, [string](Get-Config $Root).python, (Join-Path $Root "ready\python\python.exe")) { if ($p -and [IO.File]::Exists($p)) { return $p } }
     $dir = Join-Path $Root "tools-cache\python"
     if ([IO.File]::Exists((Join-Path $dir ".ready")) -and [IO.File]::Exists((Join-Path $dir "python.exe"))) { return Join-Path $dir "python.exe" }
     ""
 }
-function Install-Python([string]$Root) {
+function Install-Python([string]$Root) {                          # (downloaded only for -FromSource)
     $py = Get-PortPython $Root
     if ($py) { return $py }
     $cache = Join-Path $Root "tools-cache"; $dir = Join-Path $cache "python"
@@ -136,13 +149,27 @@ function Test-NeedsMsvc([string]$Root) {
     $t = Join-Path $Root "tools-cache"
     if (-not (".ready", "VC\Tools\MSVC" | Where-Object { -not (Test-Path -LiteralPath (Join-Path "$t\msvc" $_)) }) -and
         -not (".ready", "Include", "Lib", "bin" | Where-Object { -not (Test-Path -LiteralPath (Join-Path "$t\sdk" $_)) })) { return $false }
-    $x86 = ${env:ProgramFiles(x86)}
-    if (-not $x86) { return $true }
-    $vw = Join-Path $x86 "Microsoft Visual Studio\Installer\vswhere.exe"
-    if (-not [IO.File]::Exists($vw) -or -not [IO.Directory]::Exists((Join-Path $x86 "Windows Kits\10\Include"))) { return $true }
-    # (2022 only: tools\port_paths.py says why)
-    $at = @(& $vw -latest -products * -version "[17.0,18.0)" -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath)[0]
-    -not ($at -and [IO.File]::Exists((Join-Path $at "VC\Auxiliary\Build\vcvars64.bat")))
+    $true
+}
+# v0.1.0 downloaded what compiles an engine into the port's folder. Nothing uses that any more. Only the folders that Setup made
+# itself (.ready is its mark) and that config.local.json does not name. -> the bytes that are free again
+function Remove-OldTools([string]$Root) {
+    $c = Get-Config $Root; $named = @("deps", "llvm", "cmake", "ninja", "msvc", "sdk", "vcvars", "dlss", "fidelityfx" | ForEach-Object { [string]$c.$_ } | Where-Object { $_ })
+    $was = Get-FreeBytes $Root
+    if (-not $named.Count) {
+        $cache = Join-Path $Root "tools-cache"
+        foreach ($d in "llvm", "cmake", "ninja", "msvc", "sdk", "python") {
+            $at = Join-Path $cache $d
+            if ([IO.File]::Exists((Join-Path $at ".ready")) -and -not (Test-Junction $at)) { try { [IO.Directory]::Delete($at, $true) } catch { Write-Log "$at stays: $($_.Exception.GetBaseException().Message)" } }
+        }
+        $at = Join-Path $Root "deps"
+        if ([IO.Directory]::Exists((Join-Path $at "glslang-src")) -and [IO.Directory]::Exists((Join-Path $at "Vulkan-Headers")) -and -not (Test-Junction $at)) { try { [IO.Directory]::Delete($at, $true) } catch { Write-Log "$at stays: $($_.Exception.GetBaseException().Message)" } }
+        # and what compiling the engine left beside it
+        $at = Join-Path $Root "work\port\build"
+        foreach ($d in "CMakeFiles", "ps3recomp_sdk", "engine_include") { try { if ([IO.Directory]::Exists((Join-Path $at $d))) { [IO.Directory]::Delete((Join-Path $at $d), $true) } } catch {} }
+        foreach ($f in "CMakeCache.txt", "build.ninja", ".ninja_deps", ".ninja_log", "cmake_install.cmake", "InfamousRecomp.pdb", "InfamousRecomp.lib", "ppu_hle_nids.cpp", "msvc.txt") { try { [IO.File]::Delete((Join-Path $at $f)) } catch {} }
+    }
+    [Math]::Max([long]0, (Get-FreeBytes $Root) - $was)
 }
 
 # ---------------------------------------------------------------- the player's game
@@ -304,19 +331,38 @@ function Invoke-Decrypt([string]$In, [string]$Out, [string]$Python, [string]$Too
     Move-Over $part $Out
 }
 
+# ---------------------------------------------------------------- what the log says about this PC
+
+# One fact a line; a question that Windows does not answer costs nothing but its line. No name of the user or the PC.
+function Get-PcFacts([string]$Root) {
+    $say = { param($What, $Get) $t = try { @(& $Get) -join "; " } catch { "" }; "${What}: $(if ($t) { $t } else { 'unknown' })" }
+    & $say "port" {
+        $v = try { [IO.File]::ReadAllLines((Join-Path $Root "port-version.txt"))[0] } catch { "a copy of the repository" }
+        $n = [regex]::Match([IO.File]::ReadAllText((Join-Path $Root "port\CMakeLists.txt")), '(?m)^project\(\w+ VERSION ([\d.]+)').Groups[1].Value
+        "$n ($v)"
+    }
+    & $say "Windows" { Get-CimInstance Win32_OperatingSystem -OperationTimeoutSec 5 | ForEach-Object { "$($_.Caption), $($_.Version), $($_.OSArchitecture), {0:N0} of {1:N0} GB memory free" -f ($_.FreePhysicalMemory / 1MB), ($_.TotalVisibleMemorySize / 1MB) } }
+    & $say "processor" { "$((Get-ItemProperty -LiteralPath 'HKLM:\HARDWARE\DESCRIPTION\System\CentralProcessor\0').ProcessorNameString.Trim()), $([Environment]::ProcessorCount) threads" }
+    & $say "graphics" { Get-CimInstance Win32_VideoController -OperationTimeoutSec 5 | ForEach-Object { "$($_.Name), driver $($_.DriverVersion)" } }
+    & $say "drive of the port" { $d = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($Root)); "$($d.DriveType), $($d.DriveFormat), {0:N0} of {1:N0} GB free" -f ($d.AvailableFreeSpace / 1GB), ($d.TotalSize / 1GB) }
+    & $say "folder of the port" { "$($Root.Length) characters$(if ($Root -match '[^ -~]') { ', some not English' })$(if ($Root -match ' ') { ', with a space' })" }
+    & $say "virus protection" { Get-CimInstance -Namespace root/SecurityCenter2 AntiVirusProduct -OperationTimeoutSec 5 | ForEach-Object { $_.displayName } }
+    & $say "long paths" { if ((Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Control\FileSystem").LongPathsEnabled) { "on" } else { "off" } }
+}
+
 # ---------------------------------------------------------------- space, and what is done already
 
 function Get-FreeBytes([string]$Path) { (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot([IO.Path]::GetFullPath($Path)))).AvailableFreeSpace }
 
 # What Setup still writes, in bytes, name by name. $Copy: the game's bytes that are not copied yet.
-function Get-SpaceNeeded([string]$Root, [string]$Id, [long]$Copy, [bool]$Installs = $false) {
+function Get-SpaceNeeded([string]$Root, [string]$Id, [long]$Copy, [bool]$Installs = $false, [bool]$FromSource = $false) {
     $o = [ordered]@{ "the game's files" = $Copy }
     # (only a linked game on another drive is copied in part, engine/runtime/ppu/ppu_fs_install.h)
     if ($Installs -and -not [IO.File]::Exists((Join-Path $Root "game\dev_hdd0\game\$Id\USRDIR\ne.bv"))) { $o["what the game installs"] = [long]1.3GB }
     # Sony's file, and what is in it, until the three modules are out of it
     if (@(Get-MissingModules $Root).Count) { $o["the PS3's system software (deleted again)"] = [long]0.5GB }
     # LLVM: the archive (0.8 GB) and what is taken from it; Microsoft's parts; CMake; the libraries
-    if (-not [IO.File]::Exists((Join-Path $Root "tools-cache\llvm\.ready")) -and -not (Get-Config $Root).llvm) { $o["the build tools"] = [long]3GB }
+    if ($FromSource -and -not [IO.File]::Exists((Join-Path $Root "tools-cache\llvm\.ready")) -and -not (Get-Config $Root).llvm) { $o["the build tools"] = [long]3GB }
     if (-not [IO.File]::Exists((Join-Path $Root "work\port\build\InfamousRecomp.exe"))) { $o["building the game"] = [long]2GB }
     $o
 }

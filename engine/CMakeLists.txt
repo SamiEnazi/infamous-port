@@ -308,10 +308,9 @@ if(PS3RECOMP_RSX_VULKAN)
     if(PS3RECOMP_DLSS_SDK AND EXISTS "${PS3RECOMP_DLSS_SDK}/include/nvsdk_ngx_vk.h" AND EXISTS "${_ps3_dlss_lib}")
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_dlss.cpp" APPEND PROPERTY COMPILE_DEFINITIONS PS3RECOMP_DLSS=1)
         set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_dlss.cpp" APPEND PROPERTY INCLUDE_DIRECTORIES "${PS3RECOMP_DLSS_SDK}/include")
-        # where nvngx_dlss.dll sits in the SDK: NGX's second search path after the exe's folder (the build copies it there too)
-        if(WIN32)
-            set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_dlss.cpp" APPEND PROPERTY COMPILE_DEFINITIONS "PS3RECOMP_DLSS_DLL_DIR=\"${PS3RECOMP_DLSS_SDK}/lib/win\"")
-        else()
+        # where the SDK has its library: NGX's second search path after the program's folder. Not on Windows: the build copies nvngx_dlss.dll
+        # beside the program, and a finished engine goes to other PCs, where a folder of this one means nothing
+        if(NOT WIN32)
             set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/libs/video/vk_dlss.cpp" APPEND PROPERTY COMPILE_DEFINITIONS "PS3RECOMP_DLSS_DLL_DIR=\"${PS3RECOMP_DLSS_SDK}/lib/linux\"")
         endif()
         target_link_libraries(ps3recomp_runtime PRIVATE "${_ps3_dlss_lib}")

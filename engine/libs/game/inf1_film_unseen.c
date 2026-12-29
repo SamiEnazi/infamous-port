@@ -12,6 +12,7 @@
  *   the decoder:  +0x0C the picture it is at, +0xE0 tracks of sound
  *   the buffers:  +0x08 lines of the brightness, +0x10 lines of the colours; two pictures from +0x1C, 0x30 apart, each three planes 12
  *                 bytes apart: {address, bytes a line} */
+#include "../../include/ps3emu/ps3_edition.h"
 #include <stdint.h>
 #include <stdio.h>
 #include "../../runtime/ppu/ppu_context.h"
@@ -22,12 +23,13 @@ extern void ps3_indirect_call_to(ppu_context* ctx, uint32_t addr);
 extern void (*g_inf1_film_step)(ppu_context* c, uint32_t manager);
 unsigned long long ilp_now_us(void);
 
+#define PAUSE        EA(0x00187E58)
+#define GO_ON        EA(0x00182E28)
 enum {
     FILMS = 0x40, FILM_COUNT = 0x44,
     KIND = 0x28, BY_CLOCK = 0x34, PAUSED = 0x38, DECODER = 0x40, BUFFERS = 0x44, STOPS = 0x54,
     AT_PICTURE = 0x0C, TRACKS = 0xE0,
     LINES_Y = 0x08, LINES_C = 0x10, FIRST_PLANE = 0x1C, PICTURE_STEP = 0x30, PLANE_STEP = 0x0C,
-    PAUSE = 0x00187E58, GO_ON = 0x00182E28,
     MOST = 64, HOLD_AFTER_US = 1000000
 };
 static struct { uint32_t film, decoder, picture, held; uint64_t since, held_at, moved; } s_film[MOST];
@@ -40,9 +42,9 @@ static int as_expected(const ppu_context* c)
 {
     const uint32_t cond = (uint32_t)c->gpr[3], toc = (uint32_t)c->gpr[2];
     if (toc < 0x10000u) return 0;
-    const uint32_t a = load(toc - (0x0078BFC0u - 0x00784264u));
+    const uint32_t a = load(toc - (EA(0x0078BFC0) - EA(0x00784264)));
     if (a < 0x10000u) return 0;
-    const uint32_t globals = load(a - (0x0076DBC4u - 0x00765BE0u));
+    const uint32_t globals = load(a - (EA(0x0076DBC4) - EA(0x00765BE0)));
     return globals >= 0x10000u && (cond == globals + 312u || cond == globals + 320u);
 }
 /* The caller's registers come back as they were; its stack is used below what a function may still keep under its pointer. */

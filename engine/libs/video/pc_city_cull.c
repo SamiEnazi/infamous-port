@@ -12,6 +12,7 @@
 #endif
 #include "../../include/ps3emu/ps3_title.h"
 #include "../../include/ps3emu/title_camera.h"
+#include "../../include/ps3emu/ps3_problems.h"
 #include "pc_city_cull.h"
 #include "pc_city_core.h"
 #include "pc_backing.h"
@@ -738,6 +739,7 @@ static VkPipeline pipe_make(const char* glsl, const char* name)
     log[0] = 0;
     if (rsx_glsl_to_spirv(glsl, RSX_SHADER_STAGE_COMPUTE, words, sizeof words / 4u, &n, log, sizeof log) != 0 || !n) {
         CLOG("shader %s: %s\n", name, log);
+        ps3_problem("shader", "city, %s: does not compile", name);
         return VK_NULL_HANDLE;
     }
     VkShaderModuleCreateInfo mi = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO, .codeSize = (size_t)n * 4u, .pCode = words };
@@ -749,7 +751,7 @@ static VkPipeline pipe_make(const char* glsl, const char* name)
     VkPipeline p = VK_NULL_HANDLE;
     if (qvkCreateComputePipelines(C.d.dev, C.d.cache, 1, &ci, NULL, &p) != VK_SUCCESS) p = VK_NULL_HANDLE;
     qvkDestroyShaderModule(C.d.dev, m, NULL);
-    if (!p) CLOG("shader %s: no pipeline\n", name);
+    if (!p) ps3_problem("pipeline", "city, %s: refused", name);
     return p;
 }
 

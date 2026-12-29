@@ -36,6 +36,7 @@
 #include <string>
 #include <vector>
 
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/ppu_hooks.h"
 #include "player_options.h"
@@ -48,20 +49,20 @@ extern "C" int inf2_movie_playing(void);                 /* inf2_movie_skip.c: a
 
 namespace {
 
-constexpr uint32_t kStep = 0x0010DBE8;                          /* the save manager's step: once a frame on the main thread, in menus too */
-constexpr uint32_t kSaves = 0x007D5F80, kBusy = kSaves + 0x8AB0, kPlayTimes = kSaves + 0xFC;
-constexpr uint32_t kWorld = 0x00909600, kChanges = kWorld + 0x40, kLevelName = kWorld + 0xB69C;      /* kChanges: warps and starts that wait or run */
+const uint32_t kStep = EA(0x0010DBE8);                          /* the save manager's step: once a frame on the main thread, in menus too */
+const uint32_t kSaves = EA(0x007D5F80), kBusy = kSaves + 0x8AB0, kPlayTimes = kSaves + 0xFC;
+const uint32_t kWorld = EA(0x00909600), kChanges = kWorld + 0x40, kLevelName = kWorld + 0xB69C;      /* kChanges: warps and starts that wait or run */
 /* the story: tasks +8 (pointers), how many +0xC (16 bits), the mission that runs +0x64, it is being given up +0x6C */
-constexpr uint32_t kStory = 0x00915DB0;
+const uint32_t kStory = EA(0x00915DB0);
 /* a task: number +0, kind +4 (3 a mission or an event, 4 a checkpoint), the task it belongs to +6 (16 bits, -1 none), state +8 (0 not yet,
  * 1 can be played, 2 lost, 3 done), its place in the list +0xA, before it +0x14 and after it +0xC (16 bits each, then how many), what
  * hangs on it +0x1C (next +0, kind +4), a mission of the story +0x28 */
 enum { MISSION = 3, CHECKPOINT = 4 };
 /* the clock: +4 the world's ticks (1440 a second), +0x10 its pace, the product of 16 numbers from +0x34 on (0 a menu or a film, 2 the
  * display, 3 loading, 4 the change of the world, 10 what a script sets, 13 to 15 the hero) */
-constexpr uint32_t kClock = 0x007BC650, kNewestScript = 0x007D1E00, kViewAt = 0x00914DBC;  /* the number the next script gets; the camera, its eye +0xA0 */
+const uint32_t kClock = EA(0x007BC650), kNewestScript = EA(0x007D1E00), kViewAt = EA(0x00914DBC);  /* the number the next script gets; the camera, its eye +0xA0 */
 constexpr uint32_t kCallerWaits = 0x10;
-constexpr uint32_t kWarpToCheckpoint = 0x000508E0, kHero = 0x00126C30, kWhere = 0x00355188, kStartPoint = 0x0033CCC0, kChangeWorld = 0x002C8B70;
+const uint32_t kWarpToCheckpoint = EA(0x000508E0), kHero = EA(0x00126C30), kWhere = EA(0x00355188), kStartPoint = EA(0x0033CCC0), kChangeWorld = EA(0x002C8B70);
 
 struct Task { uint32_t at, number; int kind, parent, state; };
 struct Wish { std::string mission, checkpoint, place; bool any() const { return !mission.empty() || !place.empty(); } };

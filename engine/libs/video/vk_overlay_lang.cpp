@@ -12,6 +12,7 @@
 #include <string.h>
 #include <algorithm>
 #include <atomic>
+#include <initializer_list>
 #include <string>
 #include <unordered_map>
 #include <vector>

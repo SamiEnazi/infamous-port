@@ -1,5 +1,30 @@
 # What is new
 
+## v0.1.1: installs on more PCs, more copies, better logs
+
+**Installs on more PCs**
+- **The Windows download brings the finished engine.** Setup compiled it on your PC before, and that stopped on PCs with a newer Visual Studio 2022
+  (`std::initializer_list was not found`). Now only your own game is compiled, with a small compiler that is in the download. No Visual Studio, no build tools, no
+  license of Microsoft to accept.
+- Setup downloads about 200 MB instead of 1.1 to 1.6 GB, all of it from Sony, and is done sooner.
+- NVIDIA DLSS and AMD FSR 3.1 are always there. Before, you had to tick them before the install.
+- After an update from v0.1.0 the old build tools are deleted. Nothing needs them any more.
+- Setup had stopped? Unpack the new version over the old folder and press INSTALL.
+
+**More copies of the game**
+- The PlayStation Store version (NPUA80480) was refused at step 3 ("the port did not find everything in the program that it needs"). Setup is much less strict now: where another
+  edition's program differs, only the part of the port that depends on that place is left out and the game's own code runs there. Before, any one of 152 places could
+  stop everything, now 12 can. We do not have a Store copy, so please tell us how yours goes.
+- A Store copy finds its files where it looks for them, in its own folder of the PS3's hard disk.
+
+**Logs that say what is wrong**
+- Setup's log names the PC, the version of the port, and every place in the game's program that did not fit.
+- The game's log begins with the version, the edition of the game, the system, the processor, the memory, all graphics cards with their drivers, the screen and the settings
+  that were changed. No names and no folders are in these lines.
+- What goes wrong while you play (a shader that fails, memory that runs out, a picture that takes too long, sound that stops, files that cannot be read) gets a line of its
+  own, and the log ends with a list of it, or with "[problems] none".
+- Once a minute the log says how fast the game ran: average, 1 % low, the slowest picture.
+
 ## v0.1.0: the first version
 
 The first inFAMOUS as a PC game, built on your PC from your own copy of the PS3 game.

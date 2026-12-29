@@ -129,7 +129,7 @@ def this_pc():
                 out.append(text)
         nv = first("/sys/module/nvidia/version")
         log = first(os.path.join(start_linux.folders()[1], "logs", "game.log"))
-        used = re.search(r"using device \d+: (.*)", log)
+        used = re.search(r"\[port\] graphics card \d+ \(in use\): (.*)", log)
         return "; ".join(out + ([f"NVIDIA's driver {nv}"] if nv else []) + ([f"the game took: {used[1]}"] if used else []))
 
     def drive():

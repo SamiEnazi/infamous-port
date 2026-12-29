@@ -9,6 +9,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <filesystem>
+#include <initializer_list>
 #include <string>
 #include <vector>
 #ifdef _WIN32
@@ -134,6 +135,22 @@ int main(int argc, char** argv)
         put(hdd + "ne.bv", 110, 'n'); put(hdd + a1, 2 << 20, 'h');
         CHECK(asked(game + "ne.bv") == hdd + "ne.bv");
         CHECK(asked(game + a1) == hdd + a1);
+    }
+    {   /* a copy from the PlayStation Store: its folder of the hard disk is the copy, but for what the game wrote there */
+        const std::string copy = s_root + "/disc/PS3_GAME/", hdd = s_root + "/hdd0/game/NPUA80480/", game = "/dev_hdd0/game/NPUA80480/";
+        std::filesystem::remove_all(s_root);
+        put(copy + "PARAM.SFO", 100, 'd'); put(copy + "USRDIR/ne.bv", 100, 'd'); put(copy + "USRDIR/data/a.bin", 0, 'd'); put(copy + "USRDIR/b.bin", 10, 'd');
+        put(hdd + "USRDIR/b.bin", 10, 'h');
+        CHECK(!on_disc(asked(game + "USRDIR/data/a.bin")));         /* (a disc's copy: nothing changes) */
+        fsinst::store_copy("BCUS98119"); CHECK(!on_disc(asked(game + "USRDIR/data/a.bin")));
+        fsinst::store_copy("NPUA80480");
+        CHECK(asked(game + "USRDIR/data/a.bin") == copy + "USRDIR/data/a.bin" && asked(game + "PARAM.SFO") == copy + "PARAM.SFO");
+        CHECK(asked(game + "USRDIR/ne.bv") == copy + "USRDIR/ne.bv");
+        CHECK(asked(game + "USRDIR/b.bin") == hdd + "USRDIR/b.bin");
+        CHECK(asked(game + "USRDIR") == copy + "USRDIR" && asked("/dev_hdd0/game/NPUA80480") == s_root + "/disc/PS3_GAME");
+        CHECK(!on_disc(asked(game + "USRDIR/none.bin")) && !on_disc(asked(game + "USRDIR/../PARAM.SFO")));
+        CHECK(!on_disc(asked("/dev_hdd0/game/NPUA804801/PARAM.SFO")) && !on_disc(asked("/dev_hdd0/game/NPUA80481/PARAM.SFO")));
+        fsinst::store_copy("");
     }
     if (argc > 2) CHECK(sixth(get(argv[2])) == sixth(fsinst::mark_of(fsinst::kTitles[1])));
     printf("%d checks, %d failed\n", s_done, s_bad);

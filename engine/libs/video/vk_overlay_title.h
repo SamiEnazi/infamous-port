@@ -34,16 +34,28 @@ struct MenuTitle {
     const char* level[6];               /* Low, Medium, High, Ultra, Custom, Auto */
 };
 
+#ifdef PS3_EDITION_TABLE
+extern "C" const MenuLang* ps3_edition_languages(void);
+#endif
 #if PS3_TITLE_INF2
 #include "inf2_menu.h"
 #else
 #include "inf1_menu.h"
 #endif
 
+/* Is this edition one whose languages are written down here? */
+static inline bool menu_listed(const char* title_id)
+{
+    for (const MenuEdition* e = kMenuTitle.editions; e && e->id; e++) if (!strcmp(e->id, title_id)) return true;
+    return false;
+}
 /* The languages of the player's edition */
 static inline const MenuLang* menu_text(const char* title_id)
 {
     for (const MenuEdition* e = kMenuTitle.editions; e && e->id; e++) if (!strcmp(e->id, title_id)) return e->text;
+#ifdef PS3_EDITION_TABLE                /* an edition that is not in that list: what Setup found in its program (port/edition.cpp) */
+    if (const MenuLang* its = ps3_edition_languages()) return its;
+#endif
     return kMenuTitle.text;
 }
 /* Is this row (or, with "*", this whole page) not there? */

@@ -256,7 +256,7 @@ static int fsr2_pipeline(int pass)
                    .module = m, .pName = "main" }, .layout = F2.pl[pass] };
     const VkResult pr = qvkCreateComputePipelines(P.dev, P.cache, 1, &cci, NULL, &F2.pipe[pass]);
     qvkDestroyShaderModule(P.dev, m, NULL);
-    if (pr != VK_SUCCESS) { PFX_LOG("[up] %s: pipeline failed (%d)\n", kFsr2Pass[pass].what, (int)pr); return -1; }
+    if (pr != VK_SUCCESS) { ps3_problem("pipeline", "%s: refused (VkResult %d)", kFsr2Pass[pass].what, (int)pr); return -1; }
     PFX_LOG("[up] %s: %u bindings, %u words, %.0f ms\n", kFsr2Pass[pass].what, F2.nrefl[pass], n,
             (double)(clock() - t0) * 1000.0 / (double)CLOCKS_PER_SEC);
     return 0;

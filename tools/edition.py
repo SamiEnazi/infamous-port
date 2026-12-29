@@ -9,8 +9,11 @@ and constant may lie a little further on, and a few functions are really differe
 
 Writes <out>/title.json (the keys of titles/BCUS98119.json) and <out>/report.txt, and for a program whose addresses moved the lists
 that belong to it. tools/rebuild.py --title-file <out>/title.json does the rest: it calls mirror(), which copies engine/, natives/ and
-port/ to <out>/src with the addresses in them changed, and builds from there. So the American program is built from the sources as they
-are, and no address costs anything while the game runs. A program with the same bytes under another title ID is the American one.
+port/ to <out>/src with the addresses in them changed, and builds the game's library from there. So the American program is built from the
+sources as they are, and no address costs anything while the game runs. A program with the same bytes under another title ID is the American one.
+
+The engine is one finished program for every edition. It looks its few hundred addresses up in a table, and <out>/edition.txt, which goes
+beside it, says where this program has them (engine/include/ps3emu/ps3_edition.h, port/edition.cpp).
 
 Exit 0 = this program can be used, 3 = it cannot (the last line says why, for the player), 1 = a fault of the port.
 
@@ -27,8 +30,9 @@ How an address is found
 
 What is used of the port
   A PC function runs only where the game's own function, and every one whose work it does too, has the same hash (or does the
-  same in another order: meaning(), titles/reviewed.txt). Else the translated function runs. A part of the port in PARTS is left out
-  when an address of it is missing. Everything else has to be there.
+  same in another order: meaning(), titles/reviewed.txt), and where every variable it uses was found (uses_of()). Else the translated
+  function runs. A part of the port in PARTS is left out when an address of it is missing. Everything else has to be there; what is not is
+  in report.txt, and in Setup's log.
 
 In the sources (natives/, port/, the engine's files with inf1 in their names) an address is written with all eight digits, 0x00286658,
 or as the function's name, func_00286658. A number that looks like one but is none has to stand in titles/numbers.txt. --check looks for
@@ -537,43 +541,172 @@ ROW = re.compile(r'^    \{0x(00[0-9A-F]{6}), \w+, "(\w+)", .*\},[^\n]*\n', re.M)
 TREES = ("engine", "natives", "port")
 NOWHERE = 0xFF000000                                 # + an American address: one that this program does not have. A hook there never runs
 
-# What can be left out: (what it is; where its addresses are: files, or addresses in NEEDED's files; the calls that start it)
+# What can be left out: (its name in the engine, which asks ps3_edition_has("name"); what it is; where its addresses are: files, or addresses
+# in CALLERS)
 PARTS = (
-    ("the PC's way to read the archives", ("engine/libs/game/inf1_archive.c",), ("inf1_archive_install",)),
-    ("fewer wake-ups for the films on TV screens", ("engine/libs/game/inf1_film_threads.c", "engine/libs/game/inf1_film_unseen.c"), ()),
-    ("saves: play time, pictures, more slots", ("engine/libs/game/inf1_savestate.c", "port/saves.cpp"), ("saves_init", "saves_frame")),
-    ("shadows that are kept between pictures", ("engine/libs/game/inf1_shadowcache.c", "engine/libs/game/inf1_shadowstill.c", "engine/libs/game/inf1_shadow_hold.h"),
-     ("inf1_shadowcache_install", "inf1_shadowstill_install")),
-    ("the city kept on the graphics card", ("engine/libs/game/pc_city_game_inf1.c", "engine/libs/video/pc_city_src_inf1.c", "engine/include/ps3emu/pc_city_inf1.h"),
-     ("pc_city_game_install",)),
-    ("motion vectors for DLSS and FSR", ("port/camera_view.cpp",), ("camera_view_init", "camera_view_announce")),
-    ("counting what is on the map", ("port/census.cpp",), ("census_init",)),
-    ("cheats", ("port/cheats.cpp",), ("cheats_init", "cheats_frame")),
-    ("subtitles and camera speed in the menu", ("port/game_options.cpp",), ("game_options_init", "game_options_frame")),
-    ("the mouse turns the camera itself", ("port/mouse_camera.cpp",), ("mouse_camera_init",)),
-    ("volumes of music, voices and effects in the menu", ("port/sound_volumes.cpp",), ("sound_volumes_init", "sound_volumes_frame")),
-    ("tests of the game's limits", ("port/spoons_probe.cpp",), ("spoons_probe_init",)),
-    ("fuller streets", ("port/streets.cpp",), ("streets_init",)),
-    ("tests that play by themselves", ("port/test_play.cpp", "port/test_story.cpp"), ("test_play_init",)),
-    ("textures loaded ahead", ("port/texture_ahead.cpp",), ("texture_ahead_init",)),
-    ("pictures of another shape than 16:9", ("port/wide_view.cpp",), ("wide_view_init", "wide_view_frame", "wide_view_announce")),
-    ("shadows further away", (0x00568338,), ("inf2_shadowdist_install_at",)),
-    ("loading that does not wait for the clock", (0x0009C9C0, 0x0009CA58, 0x0009D27C), ("inf2_iowait_install_at",)),
-    ("films without waiting", (0x00760C84, 0x00762480), ("inf2_movie_install_at",)),
-    ("a shorter loading screen", (0x0023F6A0, 0x007687C8), ()),
-    ("the sound's end without waiting", (0x00558AE0,), ()),
-    ("notes in the log", (0x002C31F0, 0x002C7930, 0x0041FC38, 0x00287058), ()),
+    ("archive", "the PC's way to read the archives", ("engine/libs/game/inf1_archive.c",)),
+    ("film-threads", "fewer wake-ups for the films on TV screens", ("engine/libs/game/inf1_film_threads.c", "engine/libs/game/inf1_film_unseen.c")),
+    ("saves", "saves: play time, pictures, more slots", ("engine/libs/game/inf1_savestate.c", "port/saves.cpp")),
+    ("shadows-kept", "shadows that are kept between pictures", ("engine/libs/game/inf1_shadowcache.c", "engine/libs/game/inf1_shadowstill.c", "engine/libs/game/inf1_shadow_hold.h")),
+    ("city", "the city kept on the graphics card", ("engine/libs/game/pc_city_game_inf1.c", "engine/libs/video/pc_city_src_inf1.c", "engine/include/ps3emu/pc_city_inf1.h")),
+    ("motion", "motion vectors for DLSS and FSR", ("port/camera_view.cpp",)),
+    ("census", "counting what is on the map", ("port/census.cpp",)),
+    ("cheats", "cheats", ("port/cheats.cpp",)),
+    ("options", "subtitles and camera speed in the menu", ("port/game_options.cpp",)),
+    ("mouse", "the mouse turns the camera itself", ("port/mouse_camera.cpp",)),
+    ("volumes", "volumes of music, voices and effects in the menu", ("port/sound_volumes.cpp",)),
+    ("probe", "tests of the game's limits", ("port/spoons_probe.cpp",)),
+    ("streets", "fuller streets", ("port/streets.cpp",)),
+    ("test-play", "tests that play by themselves", ("port/test_play.cpp", "port/test_story.cpp")),
+    ("films", "films that play by themselves", ("port/film_player.cpp",)),
+    ("textures-ahead", "textures loaded ahead", ("port/texture_ahead.cpp",)),
+    ("shape", "pictures of another shape than 16:9", ("port/wide_view.cpp",)),
+    ("shadows-far", "shadows further away", (0x00568338,)),
+    ("loading", "loading that does not wait for the clock", (0x0009C9C0, 0x0009CA58, 0x0009D27C)),
+    ("films-ahead", "films without waiting", (0x00760C84, 0x00762480)),
+    ("load-screen", "a shorter loading screen", (0x0023F6A0, 0x007687C8)),
+    ("sound-end", "the sound's end without waiting", (0x00558AE0,)),
+    ("notes", "notes in the log", (0x002C31F0, 0x002C7930, 0x0041FC38, 0x00287058)),
 )
 MAIN_THREAD = "natives/main/main_thread.cpp"
-CALLERS = ("port/title_hooks.cpp", "port/main.cpp")   # where those calls stand
-CALL = r"(?<=[;{}/\n])([ \t]*)%s\((?:[^()\n]|\([^()\n]*\))*\);"
+CALLERS = ("port/title_hooks.cpp", "port/main.cpp")   # where the parts are started
 
 # The game's languages: it has seven title IDs in a list and looks up which it is (none of them: the first), and beside it for each the
 # languages of that disc. The menu (F2) offers those. The game takes English for British and the other way round.
-TITLE_IDS, LANGUAGES, MENU = 0x007208A0, 0x00720868, "engine/libs/video/inf1_menu.h"
+TITLE_IDS, LANGUAGES = 0x007208A0, 0x00720868
 LANGUAGE = {1: ("english", "English"), 2: ("french", "French"), 3: ("spanish", "Spanish"), 4: ("german", "German"), 5: ("italian", "Italian"), 6: ("dutch", "Dutch"),
             7: ("portuguese", "Portuguese"), 8: ("russian", "Russian"), 9: ("korean", "Korean"), 10: ("chinese", "Chinese (traditional)"),
             11: ("chinese_s", "Chinese (simplified)"), 16: ("polish", "Polish"), 17: ("english", "English")}
+
+
+# Where the only call of a function returns to, and that function. The one that calls may be another one here: the call is found all the same.
+ONLY_CALLS = {0x00192E30: 0x00078AA0}
+
+# ---- which PC functions use a variable -------------------------------------------------------------------------------------------
+PIECE = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""", re.S)
+ATTRIBUTE = re.compile(r"__attribute__\s*\(\((?:[^()]|\([^()]*\))*\)\)|\balignas\s*\([^()]*\)|\btemplate\s*<[^{};]*?>(?=\s*[A-Za-z_])")
+SPACE = re.compile(r'\s*(?:inline\s+)?(?:namespace\b\s*([\w:]*)|extern\s*"")\s*\{')
+HOOK = re.compile(r"\bppu_hook_set\(0x(00[0-9A-F]{6}), (\w+)\)")
+WORD = re.compile(r"\b[A-Za-z_]\w*")
+KEYWORDS = {"if", "while", "for", "switch", "return", "void", "operator", "__attribute__", "static", "const"}
+ONLY_CHECKS = "checked"                               # main_thread.cpp: from here on it is PS3_PC_MAIN1_CHECK's, which is for the port's makers
+
+
+def apart(text, at="", till=""):
+    """text up to the first of these signs that stands in no brackets, and where that is"""
+    deep = 0
+    for i, c in enumerate(text):
+        if not deep and c in till:
+            return text[:i], i
+        deep += (c in "([{") - (c in ")]}")
+        if not deep and c == "}" and at:
+            return text[:i + 1], i
+    return text, len(text)
+
+
+def definitions(text, header=False):
+    """What a C++ file defines at its top: [(names, words in it, addresses in it, who sees it, runs by itself?)].
+    Who: 0 = this file, 1 = files that use this namespace, 2 = everybody. Runs: "object" = when its class does something for a new one ("name()"
+    stands beside such a class's name). None: it cannot be told."""
+    text = PIECE.sub(lambda x: " " if x[0][0] == "/" else '""' if x[0][0] == '"' else "0", text)
+    found = []
+
+    def add(names, body, open_, starts=False):
+        found.append((names, set(WORD.findall(body)), {int(x["n"], 16) for x in TOKEN.finditer(body) if x["n"]}, seen if open_ or header else 0, starts))
+
+    seen = 2
+
+    for x in re.finditer(r"^[ \t]*#[ \t]*define[ \t]+(\w+)((?:\\\n|[^\n])*)", text, re.M):
+        add({x[1]}, x[2], False)
+    text = re.sub(r"^[ \t]*#(?:\\\n|[^\n])*", "", text, flags=re.M)
+    spaces = []
+    while text.strip():
+        text = text.lstrip()
+        if text[0] in "};":
+            if text[0] == "}":
+                if not spaces:
+                    return None
+                spaces.pop()
+            text = text[1:]
+            continue
+        x = SPACE.match(text)
+        if x:
+            spaces.append(x[1])                                                # "" = without a name, None = extern "C"
+            text = text[x.end():]
+            continue
+        starts = "constructor" in text[:apart(text, till="{;")[1]]
+        head = ATTRIBUTE.sub(" ", apart(text, till="{;=")[0])
+        function = "(" in head and text[apart(text, till="{;=")[1]:][:1] != "="
+        whole, n = apart(text, function, ";")
+        text = text[n + 1:]
+        seen = 1 if any(spaces) and None not in spaces and 'extern ""' not in head else 2
+        inside = "" in spaces or bool(re.match(r"\s*(?:static|const|constexpr|enum|struct|class|union|typedef|using)\b", head))
+        if function:
+            names = re.findall(r"\(\s*\*\s*(\w+)", head)[:1] or WORD.findall(head[:head.index("(")])[-1:]        # (a pointer to a function; a function)
+            if not names or names[0] in KEYWORDS or names[0].isupper() and len(names[0]) > 2:
+                return None
+            add({names[0]}, whole, not inside, starts)
+        elif re.match(r"\s*(?:static\s+)?enum\b", head):
+            begin = whole.find("{") + 1
+            if not begin:
+                continue
+            body, end = apart(whole[begin:], till="}")
+            before = ""
+            while body.strip():
+                one, n = apart(body, till=",")
+                body = body[n + 1:]
+                name = WORD.findall(one)[:1]
+                add(set(name), one if "=" in one else one + " " + before, not inside)      # (one without a value counts on from the one before)
+                before = name[0] if name else ""
+            add(set(re.findall(r"\benum\s+(?:class\s+|struct\s+)?(\w+)", head)) | set(WORD.findall(whole[begin + end + 1:])), whole[begin + end + 1:], not inside)
+        elif re.match(r"\s*(?:static\s+|const\s+|constexpr\s+)*(?:struct|class|union)\b", head) and "{" in whole:
+            begin = whole.index("{")
+            body, end = apart(whole[begin + 1:], till="}")
+            names = set(WORD.findall(re.sub(r".*\b(?:struct|class|union)\b", "", head))[:1]) | set(WORD.findall(apart(whole[begin + end + 2:], till="={")[0]))
+            # (not its functions' names: whoever calls one has the class's name, or an object that was defined with it)
+            made = {n + "()" for n in names if re.search(r"(?<!~)\b%s\s*\(" % n, body)}
+            add(names | made, whole, not inside)
+        else:                                                                  # variables, constants: one or more in a row
+            while whole.strip():
+                one, n = apart(whole, till=",")
+                whole = whole[n + 1:]
+                names = WORD.findall(apart(re.sub(r"<[^<>;]*>", " ", one), till="=[{(")[0])[-1:]
+                add(set(names), one, not inside, starts="(" in one and "const" not in one.split("=")[0] or "object")
+    return None if spaces else found
+
+
+def uses_of(lost, texts):
+    """Which PC functions use one of these variables, themselves or through what they call: ({row's name}, {(file, address, name) of a hook}).
+    None: something that is no function for one of the game's does, too, so it cannot be left out."""
+    files, hooks = {}, []
+    for f, text in texts.items():
+        if f.startswith("natives/main/"):
+            hooks += [(f, int(x[1], 16), x[2]) for x in HOOK.finditer(text)]
+            files[f] = definitions(HOOK.sub(" ", ROW.sub("", text)), f.endswith(".h"))
+            if files[f] is None:
+                return None
+    made = {n[:-2] for found in files.values() for x in found for n in x[0] if n.endswith("()")}       # classes that do something when one is made
+    everywhere, here, outside, more = set(), {f: set() for f in files}, set(), True
+    while more:
+        more = False
+        for f, found in files.items():
+            for names, words, addresses, open_, starts in found:
+                starts = bool(words & made) if starts == "object" else starts
+                if names <= everywhere | here[f] and not starts:
+                    continue
+                if addresses & lost or (words - {ONLY_CHECKS}) & (everywhere | here[f]) - names:
+                    if starts or not names:
+                        return None
+                    (everywhere if open_ else here[f]).update(names)
+                    outside |= names if open_ == 2 else set()
+                    more = True
+    others = [PIECE.sub(" ", text) for f, text in texts.items() if not f.startswith("natives/")]        # does anything else know one of them?
+    if any(re.search(r"\b(?:namespace\s+game\b|game::)", text) for text in others):
+        outside |= everywhere
+    if outside and any(re.search(r"\b(?:%s)\b" % "|".join(sorted(n for n in outside if n[-1] != ")")), text) for text in others):
+        return None
+    rows = {x[2] for x in ROW.finditer(texts[MAIN_THREAD]) if x[2] in everywhere}
+    return rows, {x for x in hooks if x[2] in everywhere | here[x[0]]}
 
 
 def numbers():
@@ -605,6 +738,19 @@ def read(root, path):
         return f.read()
 
 
+TOKEN_OR_EA = re.compile(PIECE.pattern + r"|\bEA\(0x(00[0-9A-F]{6})\)", re.S)
+
+
+def of_engine(path):
+    """Is this one of the files that are in the engine's program? It is built once, for every edition: an address in it stands in EA()."""
+    return has_addresses(path) and not path.startswith("natives/")
+
+
+def engine_addresses(root):
+    """[every address that the engine asks edition.txt for], in order"""
+    return sorted({int(x[1], 16) for path in source_files(root) if of_engine(path) for x in TOKEN_OR_EA.finditer(read(root, path)) if x[1]})
+
+
 class Edition:
     """One program, and what the port has to be like for it. plain: the sources fit as they are."""
 
@@ -616,6 +762,7 @@ class Edition:
         with open(os.path.join(TITLES, US + ".json"), encoding="utf-8") as f:
             self.title = json.load(f)
         self.off, self.natives_off, self.spu, self.spu_off, self.lost = [], {}, {}, [], set()
+        self.used, self.sites, self.nothing, self.hooks_off, self.missing, self.languages = collections.defaultdict(set), {}, {}, set(), [], []
         self.plain = self.sha == self.title["eboot_elf_sha256"]
         if self.plain:
             return
@@ -624,6 +771,13 @@ class Edition:
         except struct.error:
             raise Unusable("The game's program is damaged: a part of it is missing.") from None
         self.m = Match(self.us, self.p)
+        try:
+            self._fit()
+        except Unusable as x:
+            x.report = self.report()                                           # what was found and what was not, for whoever adds this edition
+            raise
+
+    def _fit(self):
         self.wrong = self.m.other | self.m.unsure
         if len(self.m.good) < 0.8 * len(self.us.starts):
             raise Unusable("This is not the program of the first inFAMOUS, or one that is too different from the ones this port knows.")
@@ -646,7 +800,15 @@ class Edition:
         return i in self.m.good and not any(a in wrong or self.us.tables.get(a) in wrong for _, a in self.us.functions[i][3])
 
     def where(self, x):
-        return self.blobs.get(x) or self.m.address(x)
+        return self.blobs.get(x) or self.sites.get(x) or self.m.address(x)
+
+    def _only_calls(self):
+        """{American address where the only call of a function returns to: the same here}"""
+        for back, callee in ONLY_CALLS.items():
+            to = self.m.called(callee)
+            here = [f + 4 * i for f, _, _, refs in self.m.new for i, a in refs if a == to and self.p.u32(f + 4 * i) & 0xFC000003 == 0x48000001]
+            if to and len(here) == 1:
+                self.sites[back] = here[0] + 4
 
     def _spu(self):
         """The SPU programs keep their American names, by content: natives/spu and the title file speak of them by name."""
@@ -690,8 +852,7 @@ class Edition:
 
     def _sources(self):
         """Every address in the sources: found, or what needs it is left out, or the program cannot be used."""
-        us, calls, texts = self.us, set(), {}
-        self.used = collections.defaultdict(set)                               # address: the files it stands in
+        us, calls, texts = self.us, set(), {}                                  # used: {address: the files it stands in}
         for path in source_files(self.root):
             if has_addresses(path):
                 texts[path] = read(self.root, path)
@@ -701,22 +862,31 @@ class Edition:
                         calls.add(a)
                     elif a and self.address_in(path, a):
                         self.used[a].add(path)
+        self._only_calls()
         code = {a for a in self.used if us.lo <= a < us.code_end}
-        self.lost = {a for a in self.used if self.where(a) is None or a in code and not self.fits(a)}
+        self.lost = {a for a in self.used if self.where(a) is None or a in code and a not in self.sites and not self.fits(a)}
         self.lost_calls = {a for a in calls if self.m.called(a) is None}
         for part in PARTS:
-            if any(a in self.lost if isinstance(a, int) else any(a in self.used[b] for b in self.lost) for a in part[1]):
+            if any(a in self.lost if isinstance(a, int) else any(a in self.used[b] for b in self.lost) for a in part[2]):
                 self.off.append(part)
-        self.off_files = {a for part in self.off for a in part[1] if isinstance(a, str)}
-        self.off_here = {a for part in self.off for a in part[1] if isinstance(a, int)}
-        # a PC function that contains the work of a changed one is off (below): only the game's variables have to be there for the others
-        self.missing = sorted(a for a in self.lost for f in self.used[a] if not (
-            f in self.off_files or f in CALLERS and a in self.off_here or f.startswith("natives/spu/") or f.startswith("natives/main/") and a in code))
+        self.off_files = {a for part in self.off for a in part[2] if isinstance(a, str)}
+        self.off_here = {a for part in self.off for a in part[2] if isinstance(a, int)}
+        # a PC function that contains the work of a changed one is off (below), and so is one that uses a variable that was not found
+        data = {a for a in self.lost - code if any(f.startswith("natives/main/") for f in self.used[a])}
+        users = uses_of(data, texts) if data else (set(), set())
+        if users:
+            self.nothing = {a: 0x1000 + 16 * i | a & 15 for i, a in enumerate(sorted(data))}      # (in functions that never run; small: it has to compile)
+        self.missing = sorted({a for a in self.lost for f in self.used[a] if not (f in self.off_files or f in CALLERS and a in self.off_here or f.startswith("natives/spu/")
+                                                                                 or f.startswith("natives/main/") and (a in code or users))})
         if self.missing:
             raise Unusable(self.sorry("the port did not find everything in the program that it needs"))
         named = {int(x, 16) for f, text in texts.items() if f.startswith("natives/") for x in re.findall(r"\b(?:0x)?(00[0-9A-Fa-f]{6})\b", text)}
         self.rows = {int(x[1], 16): x[2] for x in ROW.finditer(texts[MAIN_THREAD])}
+        self.hooks_off = users[1]
         for a, name in self.rows.items():
+            if name in users[0]:
+                self.natives_off[a] = (name, None)
+                continue
             why = next((x for x in sorted(self.work_of(a, calls - named)) if not self.fits(x)), None)
             if why is not None:
                 self.natives_off[a] = (name, why)
@@ -732,6 +902,17 @@ class Edition:
                     todo.append(y)
         return seen
 
+    def engine_address(self, a):
+        return NOWHERE | a if a in self.lost else self.where(a)
+
+    def engine_file(self):
+        """edition.txt for the engine, which is the same program for every edition (port/edition.cpp says what the lines mean)"""
+        said = ["title %s" % self.title_id, "edition %s" % (self.region() if self.title_id != US else self.title["edition"])]
+        if self.sha != self.title["eboot_elf_sha256"]:
+            said += ["program %s" % ppu_hash(self.p)] + ["at %08X %08X" % (a, self.engine_address(a)) for a in engine_addresses(self.root)]
+            said += ["off %s" % part[0] for part in self.off] + ["language %s %s" % n for n in self.languages]
+        return "\n".join(said) + "\n"
+
     # ---- the sources with this program's addresses
     def rewritten(self, path, text):
         def one(x):
@@ -742,23 +923,19 @@ class Edition:
                 return "func_%08X" % (NOWHERE | a if a in self.lost_calls else self.m.called(a))
             if not self.address_in(path, a):
                 return x[0]
-            if a in self.lost or path in self.off_files and self.us.lo <= a < self.us.code_end or path in CALLERS and a in self.off_here:
-                return "0x%08X" % (NOWHERE | a)
-            return "0x%08X" % self.where(a)
+            if a in self.nothing and path.startswith("natives/main/"):
+                return "0x%08X" % self.nothing[a]
+            return "0x%08X" % self.engine_address(a)
 
+        for f, a, name in self.hooks_off:
+            if f == path:
+                text = text.replace("ppu_hook_set(0x%08X, %s)" % (a, name), "ppu_hook_set(0x%08X, %s)" % (NOWHERE | a, name))
         if path == MAIN_THREAD:
             text = ROW.sub(lambda x: "" if int(x[1], 16) in self.natives_off else x[0], text)
             text += "".join("void func_%08X(ppu_context*) { __builtin_trap(); }   /* only functions that are off call it */\n" % (NOWHERE | a) for a in sorted(self.lost_calls))
         if path.startswith("natives/spu/") and self.spu_off:
             gone = "|".join(self.spu_off), "|".join(n.split("_")[-1] for n in self.spu_off)
             text = re.sub(r"^(?:SPU_NATIVE\((?:%s)\b|ANIM_MODULE\(0x(?:%s)\b).*\n" % gone, "", text, flags=re.M | re.I)
-        if path == MENU and self.languages:
-            text = re.sub(r"(kMenuText\[\]\s*=\s*\{).*?(\{ NULL, NULL \})", lambda x: x[1] + "".join(' { "%s", "%s" },' % n for n in self.languages) + " " + x[2], text)
-        if path in CALLERS:
-            for what, _, calls in self.off:
-                for call in calls:
-                    said = "" if call.endswith("_frame") else ' fprintf(stderr, "[edition] not with this edition of the game: %s\\n");' % what
-                    text = re.sub(CALL % call, lambda x: x[1] + "{" + said + " }", text)
         return TOKEN.sub(one, text)
 
     def mirror(self, to):
@@ -770,7 +947,7 @@ class Edition:
         except (OSError, ValueError):
             old = {}
         with open(os.path.abspath(__file__), "rb") as f:                       # what the files are made with
-            key = hashlib.sha1(f.read() + json.dumps([self.sha, self.title_id, sorted(self.numbers), sorted(self.lost), sorted(self.natives_off), self.spu_off]).encode()).hexdigest()
+            key = hashlib.sha1(f.read() + json.dumps([self.sha, self.title_id, sorted(self.numbers), sorted(self.lost), sorted(self.natives_off), sorted(self.hooks_off), self.spu_off]).encode()).hexdigest()
         had, new, changed = old.get("files", {}) if old.get("key") == key else {}, {}, 0
         for path in source_files(self.root):
             here, there = os.path.join(self.root, *path.split("/")), os.path.join(to, *path.split("/"))
@@ -832,6 +1009,7 @@ class Edition:
                 for name in ("hooks.txt", "heat.txt"):
                     if os.path.isfile(os.path.join(TITLES, US + "." + name)):  # (the port may come without the second)
                         save(os.path.join(out, name), self.lines("." + name))
+        save(os.path.join(out, "edition.txt"), self.engine_file())
         save(os.path.join(out, "title.json"), json.dumps(t, indent=1, ensure_ascii=False) + "\n")
         save(os.path.join(out, "report.txt"), self.report())
         return t
@@ -840,6 +1018,17 @@ class Edition:
         where = {"U": "US", "E": "European", "A": "Asian", "J": "Japanese", "H": "Asian", "K": "Korean"}.get(self.title_id[2:3], "other")
         return where + (" disc" if self.title_id[:1] == "B" else " download")
 
+    def about(self, a):
+        """why an address was not found: numbers only, nothing of the program"""
+        us, m = self.us, self.m
+        if us.lo <= a < us.code_end:
+            i = us.around(a)
+            what = "changed, here %08X" % m.new[m.changed[i]][0] if i in m.changed else "not found" if i not in m.good else "what it reads is not the same"
+            return " (in the function %08X: %s)" % (us.starts[i], what)
+        said = m.asked.get(a, {})
+        by = sorted({s for s, _, _, refs in us.functions for _, x in refs if x == a or us.tables.get(x) == a})
+        return " (%s; %d functions name it: %s)" % (", ".join("%08X %d times" % x for x in sorted(said.items())[:4]) or "nobody says where", len(by), " ".join("%08X" % x for x in by[:4]))
+
     def report(self):
         """What was found: for the log of Setup, and for a report about an edition nobody has tried."""
         if self.sha == self.title["eboot_elf_sha256"]:
@@ -847,14 +1036,19 @@ class Edition:
         m, us = self.m, self.us
         count = collections.Counter(x[2] for x in us.functions)
         moved = collections.Counter(self.where(a) - a for a in self.used if a not in self.lost)
+        paths = sorted({x.decode() for x in re.findall(rb"/dev_[a-z0-9]+(?:/[ -~]{0,60})?(?=\0)", self.p.d)})
         said = ["%s, program %s" % (self.title_id, self.sha),
+                "the program: %d functions, code %08X-%08X, data to %08X; folders it names: %s" % (len(self.p.functions()), self.p.lo, self.p.code_end, self.p.end, ", ".join(paths[:16]) or "none"),
                 "functions: %d; the same: %d (of them %d that others look like, too); in another order: %d; changed: %d; not found: %d"
                 % (len(us.starts), len(m.same), sum(count[us.functions[i][2]] > 1 for i in m.same), len(m.like), len(m.changed), len(us.starts) - len(m.good) - len(m.changed)),
                 "addresses the port uses: %d; moved by: %s" % (len(self.used), ", ".join("%d: %d" % x for x in sorted(moved.items())))]
-        said += ["not found: %08X, for %s" % (a, ", ".join(sorted(self.used[a]))) for a in sorted(self.lost)]
+        said += ["not found, and the port cannot do without: %08X, for %s%s" % (a, ", ".join(sorted(self.used[a])), self.about(a)) for a in self.missing]
+        said += ["not found: %08X, for %s%s" % (a, ", ".join(sorted(self.used[a])), self.about(a)) for a in sorted(self.lost - set(self.missing))]
         said += ["the disc's languages: %s" % (", ".join(n[1] for n in self.languages) or "not found, the menu offers the American disc's")]
-        said += ["off: %s" % part[0] for part in self.off]
-        said += ["off: the PC function %s (%08X), because %08X is another one here" % (n, a, why) for a, (n, why) in sorted(self.natives_off.items())]
+        said += ["off: %s" % part[1] for part in self.off]
+        said += ["off: the PC function %s (%08X), because %s" % (n, a, "%08X is another one here" % why if why else "a variable of it was not found")
+                 for a, (n, why) in sorted(self.natives_off.items())]
+        said += ["off: %s's own %s (%08X), because a variable of it was not found" % (f, n, a) for f, a, n in sorted(self.hooks_off)]
         said += ["off: the PC code for the SPU program %s" % n for n in self.spu_off]
         said += ["changed function: %08X, here %08X" % (us.starts[i], m.new[j][0]) for i, j in sorted(m.changed.items())]
         return "\n".join(said) + "\n"
@@ -867,10 +1061,11 @@ def check(root=ROOT):
     back |= {s + 4 * i + 4 for s, places in zip(us.starts, us.indirect) for i in places}
     begins = {*us.starts, *back, *us.tables, *us.constants, us.toc, us.first_end, us.data}
     callers = "".join(read(root, f) for f in CALLERS)
-    for what, places, calls in PARTS:
+    asked = {n for path in source_files(root) if of_engine(path) for n in re.findall(r'\bps3_edition_has\("([^"]+)"\)', read(root, path))}
+    for name, _, places in PARTS:
         gone = [a for a in places if not (os.path.isfile(os.path.join(root, a)) if isinstance(a, str) else "0x%08X" % a in callers)]
-        gone += [c for c in calls if not re.search(CALL % c, callers) or len(re.findall(r"(?<!void )\b%s\(.*?\);" % c, callers)) != len(re.findall(CALL % c, callers))]
-        said += ["tools/edition.py: PARTS, %s: not found: %s" % (what, a if isinstance(a, str) else "0x%08X" % a) for a in gone]
+        said += ["tools/edition.py: PARTS, %s: not found: %s" % (name, a if isinstance(a, str) else "0x%08X" % a) for a in gone]
+    said += ["PARTS and what the engine asks for (ps3_edition_has) are not the same: %s" % n for n in sorted(asked ^ {p[0] for p in PARTS})]
     for path in source_files(root):
         if not has_addresses(path):
             continue
@@ -879,6 +1074,8 @@ def check(root=ROOT):
             a = int(x[x.lastgroup], 16) if x.lastgroup else 0
             if x.lastgroup == "f" and a in plain:
                 wrong = "is in titles/numbers.txt as a number, but it is a function here"
+            elif x.lastgroup == "n" and of_engine(path) and us.lo <= a < us.end + 0x1000 and a not in plain and text[x.start() - 3:x.start()] != "EA(":
+                wrong = "in the engine an address of the game stands in EA(), without a u (engine/include/ps3emu/ps3_edition.h)"
             elif x.lastgroup == "n" and not path.startswith("natives/spu/") and us.lo <= a < us.end + 0x1000 and a not in begins and a not in plain and a not in known:
                 wrong = "nothing in the program begins here: say in titles/numbers.txt whether it is an address"
             else:
@@ -940,6 +1137,9 @@ def main():
         e = Edition(a.elf, a.title_id)
         e.write(a.out)
     except Unusable as x:
+        if getattr(x, "report", ""):
+            os.makedirs(a.out, exist_ok=True)
+            save(os.path.join(a.out, "report.txt"), x.report)
         print(x)
         return 3
     print(e.report().strip())

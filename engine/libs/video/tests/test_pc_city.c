@@ -14,6 +14,8 @@
 #include <string.h>
 #include <windows.h>
 
+void ps3_problem(const char* kind, const char* fmt, ...) { (void)kind; (void)fmt; }
+
 uint8_t* vm_base; uint8_t g_vm_page_bitmap[65536 / 8]; volatile uint32_t g_wws_draw_learn_scale;
 uint32_t cellGcmResolveLocated(int local, uint32_t offset) { (void)local; return offset; }
 /* the draw engine's word on a texture: here its 64 bytes; the cheap check sees the first eight */

@@ -10,6 +10,7 @@
  */
 #include "../vk_postfx.c"
 
+void ps3_problem(const char* kind, const char* fmt, ...) { (void)kind; (void)fmt; }
 int  vk_image_ahead_take(VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags u, VkImage* i, VkDeviceMemory* m, VkImageView* v)
 { (void)f; (void)w; (void)h; (void)u; (void)i; (void)m; (void)v; return 0; }
 void vk_image_ahead_note(VkFormat f, uint32_t w, uint32_t h, VkImageUsageFlags u, int made) { (void)f; (void)w; (void)h; (void)u; (void)made; }

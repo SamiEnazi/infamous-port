@@ -4,7 +4,7 @@ build the port; tools/port_paths.py finds every tool).
   - The portable MSVC + Windows SDK in tools-cache (tools/fetch_tools.ps1), when they are there:
     INCLUDE, LIB and PATH set here, the way portable-msvc's setup script does. No vcvars64.bat.
     With PORT_ONLY_CACHE=1, PATH holds only the tools-cache tools and Windows' own folders.
-  - Else Visual Studio's vcvars64.bat (cached in build/vsenv.json).
+  - Else the vcvars64.bat of a Visual Studio that was set on purpose (tools/port_paths.py; cached in build/vsenv.json).
 
     from vsenv import vs_env; subprocess.run([...], env=vs_env())
     python tools/vsenv.py run <program> [args...]     runs one program in that environment
@@ -159,6 +159,37 @@ def cmake_cache_fits(build):
     print(f"  {os.path.basename(build)}: its build files were made in {made}: configured again here", flush=True)
     forget_cmake(build)
     return False
+
+
+def toolset_fits(build, env):
+    """False when what lies in build/ was compiled with the C++ headers of another MSVC than env's: linked with this one's libraries it may
+    not fit together (Microsoft promises it only for libraries at least as new as the headers). CMake's and ninja's files are deleted
+    then, so everything compiles again once. msvc.txt in the folder says which one it was. A folder from before there was that file
+    says it in CMake's words: "19.44" is the compiler of MSVC 14.44; without a cl.exe clang calls itself 19.33."""
+    import re
+    now = next((v for k, v in env.items() if k.upper() == "VCTOOLSVERSION"), "").strip("\\ ")
+    if not now:
+        return True
+    mark, was, fits = os.path.join(build, "msvc.txt"), "", True
+    if os.path.isfile(os.path.join(build, "CMakeCache.txt")):
+        if os.path.isfile(mark):
+            with open(mark, encoding="utf-8", errors="replace") as f:
+                was = f.read().strip()
+            fits = was == now
+        else:
+            import glob
+            for p in glob.glob(os.path.join(glob.escape(build), "CMakeFiles", "*", "CMakeCXXCompiler.cmake")):
+                with open(p, encoding="utf-8", errors="replace") as f:
+                    m = re.search(r'CMAKE_CXX_SIMULATE_VERSION "19\.(\d+)', f.read())
+                if m and int(m.group(1)) > int((now.split(".") + ["0"])[1]):
+                    was, fits = "14." + m.group(1), False
+    if not fits:
+        print(f"  {os.path.basename(build)}: it was made with the C++ files of MSVC {was}, now it is {now}: compiled again", flush=True)
+        forget_cmake(build)
+    os.makedirs(build, exist_ok=True)
+    with open(mark, "w", encoding="utf-8") as f:
+        f.write(now + "\n")
+    return fits
 
 
 def forget_cmake(build):

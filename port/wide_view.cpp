@@ -49,7 +49,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 
+#include "ps3emu/ps3_edition.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_settings.h"
 #include "wide_view.h"
@@ -64,18 +66,17 @@ extern "C" void ps3_hud_world_ticked(void);                             /* rsx_d
 
 namespace {
 
-enum : uint32_t {
-    kTangent = 0x00445270, kPlaceOnScreen = 0x0031DE98,
-    kWidthAt = 0x0076C160, kHeightAt = 0x0076C164, kWidth = 0x00786C40, kHeight = 0x00786C3C,
-    kOurWidth = 0x0071FFF0,                 /* between the program's two segments: nobody's */
-    kHudWish = 0x0071FFE0, kMarkers = 0x0071FF80,       /* there, too: natives/main/hud_places.h */
-    kView = 0x007CD080, kPlayersView = 0x00914DB4,      /* -> views */
-};
+const uint32_t
+    kTangent = EA(0x00445270), kPlaceOnScreen = EA(0x0031DE98),
+    kWidthAt = EA(0x0076C160), kHeightAt = EA(0x0076C164), kWidth = EA(0x00786C40), kHeight = EA(0x00786C3C),
+    kOurWidth = EA(0x0071FFF0),                 /* between the program's two segments: nobody's */
+    kHudWish = EA(0x0071FFE0), kMarkers = EA(0x0071FF80),       /* there, too: natives/main/hud_places.h */
+    kView = EA(0x007CD080), kPlayersView = EA(0x00914DB4);      /* -> views */
 enum : uint32_t { V_ANGLE = 0x294, V_SHAPE = 0x29C };
-enum : uint32_t { kSetFieldOfView = 0x00332740, kToc = 0x0078BFC0 };
-constexpr uint32_t kViewClasses[] = { 0x00730188, 0x0072BDF8, 0x0072BD78 };     /* their tables of methods */
+const uint32_t kSetFieldOfView = EA(0x00332740), kToc = EA(0x0078BFC0);
+const uint32_t kViewClasses[] = { EA(0x00730188), EA(0x0072BDF8), EA(0x0072BD78) };     /* their tables of methods */
 /* return addresses of the calls named above */
-enum : uint32_t { kSetAngle = 0x00332780, kPeopleAngle = 0x002E52EC, kShadowAngle = 0x00256308, kPeoplePlane = 0x002E443C, kCarPlane = 0x002F5964 };
+const uint32_t kSetAngle = EA(0x00332780), kPeopleAngle = EA(0x002E52EC), kShadowAngle = EA(0x00256308), kPeoplePlane = EA(0x002E443C), kCarPlane = EA(0x002F5964);
 constexpr float kHudReach = 1.35f;          /* the pieces at the HUD's sides stand as on a screen this much wider than 16:9 at most: 21:9 with all its variants */
 constexpr float kMargin = 0.1f;             /* 0x0076ACE0 for people, 0x0076AFF8 for cars */
 
@@ -125,12 +126,11 @@ void note_view(uint32_t view, float half)
 void tangent(ppu_context* ctx, ppu_hook_body body)
 {
     const float angle = (float)ctx->fpr[1];
-    switch ((uint32_t)ctx->lr) {
-    case kSetAngle: if (s_follows) note_view((uint32_t)ctx->gpr[3], angle); [[fallthrough]];
-    case kPeopleAngle: case kShadowAngle: ctx->fpr[1] = (double)(tanf(half_angle(angle)) * s_taller); return;
-    case kPeoplePlane: case kCarPlane: ctx->fpr[1] = (double)plane(angle); return;
-    default: ppu_hook_call(ctx, body);
-    }
+    const uint32_t from = (uint32_t)ctx->lr;
+    if (from == kSetAngle && s_follows) note_view((uint32_t)ctx->gpr[3], angle);
+    if (from == kSetAngle || from == kPeopleAngle || from == kShadowAngle) ctx->fpr[1] = (double)(tanf(half_angle(angle)) * s_taller);
+    else if (from == kPeoplePlane || from == kCarPlane) ctx->fpr[1] = (double)plane(angle);
+    else ppu_hook_call(ctx, body);
 }
 
 /* the pieces that stand on something in the world (sixteen words): the HUD's move must never take one along */

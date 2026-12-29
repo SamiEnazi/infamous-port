@@ -101,8 +101,7 @@ static BOOL CALLBACK budget_init(PINIT_ONCE once, PVOID p, PVOID* ctx)
     s_bud_few = host_budget_few(s_bud_logical, s_bud_physical - slow, slow);
     { const char* e = getenv("PS3_FEW_CPUS"); if (e && *e) s_bud_few = atoi(e) != 0; }
     { const char* e = getenv("PS3_CORE_SCARCE"); if (e && *e) s_bud_scarce = atoi(e) != 0; }
-    fprintf(stderr, "[place] core budget: %d logical / %d physical CPUs for this process, %d of them small -> %s%s\n",
-            s_bud_logical, s_bud_physical, slow, s_bud_scarce ? "scarce (waits block)" : "plenty", s_bud_few ? ", waits sleep soon" : "");
+    /* (said in the log by the start block, runtime/diag/ps3_start_block.c, and by the "[specs]" line) */
     return TRUE;
 }
 
@@ -932,8 +931,8 @@ int ps3_host_small_cpu(void)
  *   5. 3000 ticks/us, said as "assumed".
  * PS3_TSC_CALIB=1: the old timed 2 ms instead (comparison only).
  *
- * ps3_host_specs_line: one "[specs]" line on stderr (the session's stderr.log): what was read and what follows from
- * it. The Vulkan backend calls it once the GPU is known. */
+ * ps3_host_specs_line: one "[specs]" line on stderr (the session's stderr.log): what follows from the machine. Which machine it is
+ * stands in the "[port]" lines (runtime/diag/ps3_start_block.c). The Vulkan backend calls it once the GPU is known. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -960,7 +959,6 @@ static unsigned long long hs_rdtsc(void) { return __rdtsc(); }
 #  include <unistd.h>
 #  include <sys/stat.h>
 #  ifdef __linux__
-#    include <sys/sysinfo.h>
 #    include <sys/sysmacros.h>
 #  endif
 #endif
@@ -1096,36 +1094,6 @@ static int hs_disk_class(const char* dir)
 #endif
 }
 
-static void hs_ram_mb(unsigned long long* total, unsigned long long* avail)
-{
-    *total = *avail = 0;
-#ifdef _WIN32
-    MEMORYSTATUSEX ms; ms.dwLength = sizeof ms;
-    if (GlobalMemoryStatusEx(&ms)) { *total = ms.ullTotalPhys >> 20; *avail = ms.ullAvailPhys >> 20; }
-#elif defined(__linux__)
-    struct sysinfo si;
-    if (sysinfo(&si) == 0) { *total = ((unsigned long long)si.totalram * si.mem_unit) >> 20; *avail = ((unsigned long long)si.freeram * si.mem_unit) >> 20; }
-    FILE* const f = fopen("/proc/meminfo", "r");        /* "free" leaves out what the system only keeps files in: a PC that has run for a day has next to none */
-    char line[128];
-    unsigned long long kb;
-    while (f && fgets(line, sizeof line, f)) if (sscanf(line, "MemAvailable: %llu", &kb) == 1) { *avail = kb >> 10; break; }
-    if (f) fclose(f);
-#endif
-}
-
-static const char* hs_vendor_name(unsigned id)
-{
-    switch (id) {
-    case 0x10DE: return "NVIDIA";
-    case 0x1002: case 0x1022: return "AMD";
-    case 0x8086: return "Intel";
-    case 0x5143: return "Qualcomm";
-    case 0x106B: return "Apple";
-    case 0x13B5: return "ARM";
-    default: return "other vendor";
-    }
-}
-
 int ps3_host_avx2(void)
 {
 #ifdef HS_X86
@@ -1139,35 +1107,18 @@ int ps3_host_avx2(void)
 #endif
 }
 
-void ps3_host_specs_line(const char* gpu, unsigned vendor_id, int integrated, unsigned vram_mb, int budget_ok, int lowend)
+void ps3_host_specs_line(int lowend)
 {
     static int s_done;
     if (__atomic_exchange_n(&s_done, 1, __ATOMIC_ACQ_REL)) return;
-    char cpu[49] = "", isa[64] = "";
-#ifdef HS_X86
-    hs_brand(cpu);
-    { unsigned r[4], r7[4] = { 0, 0, 0, 0 };
-      hs_cpuid(1, 0, r);
-      if (hs_max_leaf(0) >= 7) hs_cpuid(7, 0, r7);
-      snprintf(isa, sizeof isa, "SSE4.2 %s, AVX2 %s, AVX-512 %s", (r[2] >> 20) & 1 ? "yes" : "no",
-               (r7[1] >> 5) & 1 ? "yes" : "no", (r7[1] >> 16) & 1 ? "yes" : "no"); }
-#else
-    snprintf(isa, sizeof isa, "not x86");
-#endif
-    const int lg = ps3_host_cpus(), ph = ps3_host_cores(), fc = ps3_host_fast_cores(), sc = ps3_host_slow_cores();
-    const int scarce = ps3_host_core_scarce(), small = ps3_host_small_cpu();
-    unsigned long long ram = 0, ramfree = 0; hs_ram_mb(&ram, &ramfree);
+    const int scarce = ps3_host_core_scarce(), few = ps3_host_few_cpus(), small = ps3_host_small_cpu();
     const int disk = hs_disk_class(getenv("PS3_VFS_ROOT"));
     const double tpu = ps3_host_tsc_per_us();
     fprintf(stderr,
-            "[specs] CPU \"%s\" (%s), %d logical / %d cores in the mask (%d fast + %d efficiency); RAM %.1f GB (%.1f GB free); "
-            "GPU \"%s\" (%s, %s), %u MB own memory%s; game disk %s; TSC %.1f ticks/us (%s%s) -> cores %s, small CPU %s "
-            "(far-work cuts %s), low-end GPU defaults %s, spin waits counted at that TSC rate. All read from the OS / CPU, no timing.\n",
-            cpu[0] ? cpu : "?", isa, lg, ph, fc, sc, ram / 1024.0, ramfree / 1024.0,
-            gpu && *gpu ? gpu : "?", hs_vendor_name(vendor_id), integrated ? "integrated" : "discrete", vram_mb,
-            budget_ok ? ", budget numbers on" : "",
+            "[specs] game disk %s; TSC %.1f ticks/us (%s%s) -> cores %s%s, small CPU %s (far-work cuts %s), low-end GPU defaults %s. "
+            "All read from the OS / CPU, no timing.\n",
             disk == 1 ? "solid state" : disk == 2 ? "hard disk" : "unknown", tpu, s_hs_tsc_src,
             s_hs_tsc_inv == 1 ? ", invariant" : s_hs_tsc_inv == 0 ? ", NOT invariant" : "",
-            scarce ? "scarce (waits block, high QoS + priority)" : "plenty (waits spin first)", small ? "yes" : "no",
+            scarce ? "scarce (waits block, high QoS + priority)" : "plenty (waits spin first)", few ? ", waits sleep soon" : "", small ? "yes" : "no",
             small ? "on" : "off", lowend < 0 ? "not asked (headless)" : lowend ? "yes" : "no");
 }

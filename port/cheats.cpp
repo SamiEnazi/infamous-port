@@ -21,8 +21,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <mutex>
 
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_cheats.h"
@@ -36,12 +38,12 @@ volatile unsigned g_cheats_each_frame;
 namespace {
 
 /* what the save holds, and whether a game is loaded (as in game_options.cpp) */
-constexpr uint32_t kState = 0x007D5F80, kPlayTimes = kState + 0xFC, kScenario = 0x00915DB0;
-constexpr uint32_t kWorldChanges = 0x00909600 + 0x40;           /* not 0: the world is on its way to another place, or begins again */
-constexpr uint32_t kClock = 0x007BC650;                         /* +4 the world's ticks, 1440 a second */
+const uint32_t kState = EA(0x007D5F80), kPlayTimes = kState + 0xFC, kScenario = EA(0x00915DB0);
+const uint32_t kWorldChanges = EA(0x00909600) + 0x40;           /* not 0: the world is on its way to another place, or begins again */
+const uint32_t kClock = EA(0x007BC650);                         /* +4 the world's ticks, 1440 a second */
 constexpr uint32_t TICKS = 1440;
-constexpr uint32_t kHero = 0x00126C30;                          /* -> the hero, or 0 */
-constexpr uint32_t kWhoDidIt = 0x000B3238;                      /* r3 a damage record -> the character behind it, or 0 */
+const uint32_t kHero = EA(0x00126C30);                          /* -> the hero, or 0 */
+const uint32_t kWhoDidIt = EA(0x000B3238);                      /* r3 a damage record -> the character behind it, or 0 */
 
 float asFloat(uint32_t u) { float f; memcpy(&f, &u, 4); return f; }
 uint32_t asWord(float f) { uint32_t u; memcpy(&u, &f, 4); return u; }
@@ -119,7 +121,7 @@ bool inGame() { return s_runs.load(std::memory_order_acquire) && loaded(); }
  *   - water: there is no other end to it than his death or the shore;
  *   - what a script takes at one blow from somebody with full health, and what it goes on taking for more than 5 s;
  *   - health a script sets without a hit (0039D560, 004E1A88): that way does not come through 00127CB0. */
-constexpr uint32_t kHealthSet = 0x002AED80, kHeroHurt = 0x00127CB0, kScriptHurts = 0x0039DAF8;
+const uint32_t kHealthSet = EA(0x002AED80), kHeroHurt = EA(0x00127CB0), kScriptHurts = EA(0x0039DAF8);
 constexpr uint32_t MOST = 0x750, HEALTH = 0x754, DEAD_BELOW = 0x760, IN_WATER = 0x1000;
 constexpr uint32_t KIND = 0x84, AMOUNT = 0x88, KILLS = 0x8C, STEADY = 0x200;
 
@@ -193,7 +195,7 @@ void healthSet(ppu_context* c, ppu_hook_body body)
 /* ---- Enemies hold fire ----
  * 001210E8 (r3 a gun): one shot of any gun, whoever holds it; the hero has none. +0x2B0 how many are left of the burst: they are taken off,
  * so that the one who shoots goes on as after a shot, with his pauses and his reloading. */
-constexpr uint32_t kGunFires = 0x001210E8, ROUNDS = 0x2B0;
+const uint32_t kGunFires = EA(0x001210E8), ROUNDS = 0x2B0;
 void gunFires(ppu_context* c, ppu_hook_body body);
 Around s_gunFires = { kGunFires, gunFires, nullptr, false };
 void gunFires(ppu_context* c, ppu_hook_body body)
@@ -225,7 +227,7 @@ void fillEnergy(uint32_t hero)
  * and that pull, so both can be changed once: the speed upwards when a jump begins (a height k times as great takes sqrt(k) times the
  * speed), the pull when a glide begins. The game sets the pull of a glide from its own numbers (+0x20C of them) each time one begins.
  * None of its functions is replaced: he is looked at once a frame. */
-constexpr uint32_t kFlight = 0x00728278, kFlightNumbers = 0x00566708, kSpeedOf = 0x00355280;     /* r3 a node -> v2 its speed, cm/s */
+const uint32_t kFlight = EA(0x00728278), kFlightNumbers = EA(0x00566708), kSpeedOf = EA(0x00355280);     /* r3 a node -> v2 its speed, cm/s */
 constexpr uint32_t PARTS = 0x350, FIRST_PART = 0x80, NEXT_PART = 0x24, PULL = 0x68, FLIES = 0xD4, FLIES_SINCE = 0xD8, FALLS = 0xDC, JUMP_KIND = 0x114, SET_SPEED = 0x54;
 enum { AIRBORNE = 1, CAUGHT = 2, GLIDES = 2, FELL = 0x40000 };
 std::atomic<float> s_jump{ 1.0f }, s_glide{ 1.0f };
@@ -289,7 +291,7 @@ void air(ppu_context* c, uint32_t hero)
  * Both are part of what the save holds. The game's own functions change them, on its own thread, so that it shows and notes everything
  * as if he had earned it. Karma: +0x18, -800 (evil) to 800 (good); 0010D568 (r3 the state, f1 what it is from now on, r5 why, -1 = without
  * a reason) sets it, also when a checkpoint is gone back to; 0010D5B0 (f1 what is added) is what he does in the streets and in the story. */
-constexpr uint32_t kAddXp = 0x00161530, kSetKarma = 0x0010D568, kAddKarma = 0x0010D5B0, KARMA = 0x18, XP = 0x1C;
+const uint32_t kAddXp = EA(0x00161530), kSetKarma = EA(0x0010D568), kAddKarma = EA(0x0010D5B0), KARMA = 0x18, XP = 0x1C;
 std::atomic<int> s_xpAsked, s_rankAsked;
 enum { BOTH_WAYS, HERO_ONLY, INFAMOUS_ONLY };
 std::atomic<int> s_lockSide;
@@ -311,7 +313,7 @@ const char* rankName(float k) { return k < -500 ? "Infamous" : k < -200 ? "Outla
 
 /* Powers of both sides: this byte of the program is 1 and makes 00125348 answer "he does not have it" for what belongs to the other side or
  * to a higher rank. 0 lets him use all he owns. Only the answer changes, not what he owns or what is saved. */
-constexpr uint32_t kSideCounts = 0x00786C94;
+const uint32_t kSideCounts = EA(0x00786C94);
 std::atomic<bool> s_bothSides;
 bool s_sideWas;
 void sides()
@@ -327,7 +329,7 @@ void sides()
  * +0x24 of what the save holds: a number for each of 20 powers, bit 0 he has it, the others what was bought for it; the game counts ten bits
  * of each. These are the bits that saves of a finished story have between them. 0010D898 (r3 the state, r4 which power, r5 bits, r6 the
  * hero) gives those that are missing and tells the rest of the game, once for each: one power a frame. */
-constexpr uint32_t kGivePower = 0x0010D898, POWER_BITS = 0x24;
+const uint32_t kGivePower = EA(0x0010D898), POWER_BITS = 0x24;
 constexpr uint32_t POWERS_ALL = 20;
 constexpr uint16_t kAllBits[POWERS_ALL] = { 0x7F, 0x2FF, 0x3FF, 0x2FF, 0xB, 0xB, 0xF, 0x7, 0x7B, 0x1, 0x1, 0xB, 0xF, 0x1, 0xF, 0x1, 0xF, 0x3, 0xF, 0xF };
 std::atomic<uint32_t> s_nextPower{ POWERS_ALL };
@@ -355,7 +357,7 @@ void givePowers(ppu_context* c, uint32_t hero)
  * +0xED0 of the hero is the most energy, +0xED8 the part of it that the blast shards gave: 00125A30 works it out from their number when he picks
  * one up and when he comes into the world: 15 for each of 12 steps, 60 from the story, and what always is (+0xEDC). It is not saved. Here he
  * gets the whole of it; switched off, that function works it out again. */
-constexpr uint32_t kWorksOutBattery = 0x00125A30, BATTERY_AT = 0xECC;
+const uint32_t kWorksOutBattery = EA(0x00125A30), BATTERY_AT = 0xECC;
 constexpr float SHARDS_GIVE = 12 * 15.0f + 60.0f;
 std::atomic<bool> s_maxBattery;
 void battery(ppu_context* c, uint32_t hero)
@@ -381,8 +383,8 @@ void battery(ppu_context* c, uint32_t hero)
  * length of the frame, +8 of the clock. For everybody but the hero that is another length while the function runs. Walks, blows and shots
  * hang on their animations; how they choose what to do goes by the world's time as before. Not in a scene of the story, whose camera is not
  * one of the player's two (as in frame_time.cpp). */
-constexpr uint32_t kAnimationGoesOn = 0x00024A10, WHOM = 0x614, kView = 0x00914DBC, VIEW_CAMERA = 0x308;
-constexpr uint32_t kFreeCamera = 0x00723F68, kAimCamera = 0x007248E8;
+const uint32_t kAnimationGoesOn = EA(0x00024A10), WHOM = 0x614, kView = EA(0x00914DBC), VIEW_CAMERA = 0x308;
+const uint32_t kFreeCamera = EA(0x00723F68), kAimCamera = EA(0x007248E8);
 constexpr uint32_t FIRST_PERSON = 7, LAST_PERSON = 12, THE_HERO = 10;              /* the classes of those who walk */
 std::atomic<float> s_pace{ 1.0f };
 std::atomic<uint32_t> s_paced;
@@ -424,7 +426,7 @@ void animationGoesOn(ppu_context* c, ppu_hook_body body)
  * The game's lightning exists twice, blue and red: 00219C78 (r3 an effect, r4 whose: 0 the hero's, -1 his if the effect does not say otherwise)
  * -> may this part of an effect begin? +0x118 of its form says for which side it is (-1 both, 0 evil, else good); and a table by rank says how what
  * flies off is coloured (three evil ranks, then four). Both are answered for the side that was chosen; karma itself stays what it is. */
-constexpr uint32_t kPartBegins = 0x00219C78, FORM = 0x14, FOR_SIDE = 0x118, SAYS_OTHERWISE = 0x64, kSparksByRank = 0x007879C9;
+const uint32_t kPartBegins = EA(0x00219C78), FORM = 0x14, FOR_SIDE = 0x118, SAYS_OTHERWISE = 0x64, kSparksByRank = EA(0x007879C9);
 enum { AS_KARMA, BLUE, RED };
 std::atomic<int> s_colour;
 void partBegins(ppu_context* c, ppu_hook_body body);
@@ -455,8 +457,8 @@ void sparks()
  * comes back upright, also when he hung on a wall. Going back is the game's own change of place, as when a mission is given up and he is put back to its sign: a start point (276 bytes: the matrix twice, then names and
  * numbers, +0x94 the world) and how to change over (32 bytes). The world loads around him. Not while a mission runs, for its scripts wait
  * for him where they left him, and not in a scene or while he is dead. */
-constexpr uint32_t kWorld = 0x00909600, kLevelName = kWorld + 0xB69C, kStartPoint = 0x0033CCC0, kChangeWorld = 0x002C8B70;
-constexpr uint32_t kMissionRuns = kScenario + 0x64, kMissionEnds = kScenario + 0x6C, kSaveBusy = kState + 0x8AB0, MATRIX = 0xB0, kPlaceOf = 0x00355188;     /* r3 a node -> v2 */
+const uint32_t kWorld = EA(0x00909600), kLevelName = kWorld + 0xB69C, kStartPoint = EA(0x0033CCC0), kChangeWorld = EA(0x002C8B70);
+const uint32_t kMissionRuns = kScenario + 0x64, kMissionEnds = kScenario + 0x6C, kSaveBusy = kState + 0x8AB0, MATRIX = 0xB0, kPlaceOf = EA(0x00355188);     /* r3 a node -> v2 */
 enum { SPOT_NONE, SPOT_SAVE, SPOT_GO };
 std::atomic<int> s_spotAsked;
 struct Spot { uint32_t level; float place[4], turn; bool any; } s_spot;   /* the main thread's */

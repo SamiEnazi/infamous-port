@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_settings.h"
@@ -26,7 +27,7 @@
 
 namespace {
 
-constexpr uint32_t kGroupVolume = 0x00501C80;
+const uint32_t kGroupVolume = EA(0x00501C80);
 enum { GROUPS = 31 };
 enum { MUSIC, VOICE, EFFECTS, PARTS };
 

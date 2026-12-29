@@ -8,7 +8,11 @@
  * PS3_VK_LOST=0: only the log lines (the run goes on without a picture, as before). PS3_NO_MSGBOX=1: no box.
  * PS3_TEST_GPU_LOST=<s> (test): from then on, <s> seconds after the first submit, every one of these calls is taken for one that said
  * "device lost". The card itself goes on, so nothing outside this program notices. */
-static struct { volatile int told; volatile u32 bad; char gpu[256]; char drv[600]; } s_lost;
+static struct {
+    volatile int told; volatile u32 bad;
+    char gpu[256], drv[600];                            /* vk_start_lines.inc fills in these four */
+    VkPhysicalDeviceDriverPropertiesKHR props; int have_props;
+} s_lost;
 
 extern void ps3_host_quit(const char* why);     /* libs/system/cellSysutil.c */
 
@@ -52,6 +56,7 @@ static void* vk_lost_main(void* unused)
 static void vk_lost(VkResult r, const char* what)
 {
     if (__atomic_exchange_n(&s_lost.told, 1, __ATOMIC_ACQ_REL)) return;
+    ps3_problem("graphics driver", "it stopped: %s returned VkResult %d%s", what, (int)r, r == VK_ERROR_DEVICE_LOST ? " (device lost)" : "");
     fprintf(stderr, "[RSX vulkan] GRAPHICS DRIVER STOPPED: %s returned VkResult %d%s; nothing can be drawn any more "
                     "(graphics: %s; driver: %s)\n",
             what, (int)r, r == VK_ERROR_DEVICE_LOST ? " (device lost)" : "",
@@ -103,6 +108,7 @@ static VkResult vk_dev_submit(VkResult r, const char* what)
         return r;
     }
     const u32 n = __atomic_add_fetch(&s_lost.bad, 1u, __ATOMIC_RELAXED);
+    ps3_problem("vulkan", "%s failed (VkResult %d)", what, (int)r);
     if (n <= 5u || (n & (n - 1u)) == 0u) fprintf(stderr, "[RSX vulkan] %s failed (VkResult %d, %u in a row)\n", what, (int)r, n);
     if (r == VK_ERROR_DEVICE_LOST || n >= 300u) vk_lost(r, what);
     return r;

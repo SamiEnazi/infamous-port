@@ -4,9 +4,10 @@
 #   2. the game's files into game\ (5.7 GB, copied or unpacked, never moved)
 #   3. the game's program (tools\game_copy.py: does the port work with it?) and three modules of the PS3's system software, decrypted
 #      (tools\sony_files.py; the system software comes from Sony's own servers, or from the folder "Sony files" when the player has put it there)
-#   4. the build tools and libraries, downloaded with known hashes (tools\fetch_tools.py), nothing is installed
+#   4. the engine: finished, it came with the download (ready\, tools\make_ready.py), and so did Python and the small compiler of step 5
 #   5. the game translated and compiled on this PC (tools\rebuild.py), then its shaders made for this PC's graphics card
 #      (tools\start_game.ps1 -PrepareShaders)
+# Nothing is installed, and no build tools are downloaded. Only -FromSource does that, for who works on the engine itself.
 # The game, the key of its disc and its license are the player's own. Neither they nor keys or system software are in this repository.
 # An RPCS3 is not needed. When there is one, its copy of the game, its system software and what the game has installed in it are
 # used, and it can stand in when ps3tool fails.
@@ -15,13 +16,15 @@
 #   -DiscKey <file>         the key of an encrypted disc image (.dkey, .key or .ird), or the license of a copy from the PlayStation Store
 #                           (.rap); found by itself beside the game, a license in an RPCS3 too
 #   -Rpcs3 <folder>         the folder with rpcs3.exe, if one is to be used
-#   -AcceptMsvcLicense      yes to the license of Microsoft's C++ files (asked otherwise, and only when they are needed)
-#   -Upscalers yes|no       also fetch NVIDIA's DLSS and AMD's FSR 3.1 from their makers, under the makers' licenses (asked otherwise);
-#                           dlss or fidelityfx: only this one of the two
 #   -LinkGame               do not copy the game: game\disc becomes a link to it, and it must stay where it is
 #   -CheckOnly              only step 1
 #   -Answer yes|no          the answer to the questions, for whoever starts this without a keyboard (not to a license)
 #   -NoShaders              do not make the shaders; the game's first start does it at its title screen
+#   -FromSource             compile the engine here, too, from the sources in this folder. That needs build tools (tools\fetch_tools.py downloads
+#                           them with known hashes, 1.6 GB), libraries, and C++ files of Microsoft under their license
+#       -AcceptMsvcLicense      yes to that license (asked otherwise)
+#       -Upscalers yes|no       also NVIDIA's DLSS and AMD's FSR 3.1 from their makers, under the makers' licenses (asked otherwise);
+#                               dlss or fidelityfx: only this one of the two
 #   -Force                  also on a PC where the port is tested ("lock" in config.local.json), and in a folder or on a PC where
 #                           Setup would rather stop (a network drive, OneDrive, Smart App Control)
 param(
@@ -34,6 +37,7 @@ param(
     [switch]$CheckOnly,
     [ValidateSet("", "yes", "no")][string]$Answer = "",
     [switch]$NoShaders,
+    [switch]$FromSource,
     [switch]$Force
 )
 $ErrorActionPreference = "Stop"
@@ -188,9 +192,20 @@ try {
     }
     $script:log.AutoFlush = $true
     Write-Log "$(Get-Date -Format s) $root, Windows $([Environment]::OSVersion.Version), PowerShell $($PSVersionTable.PSVersion)"
+    Get-PcFacts $root | ForEach-Object { Write-Log "  $_" }
+    if ($PSBoundParameters.Count) { Write-Log "  started with: -$(@($PSBoundParameters.Keys) -join ' -')" }
     $title = [IO.File]::ReadAllText((Join-Path $root "titles\BCUS98119.json")) | ConvertFrom-Json      # the American disc's; another's is $edition, for the build (tools\edition.py)
     $edition = Join-Path $root "work\edition\title.json"
     $config = Get-Config $root
+    # What the download brings along finished. Without it only somebody who works on the port goes on (-FromSource)
+    $bad = @(if (-not $FromSource) { Get-ReadyFaults $root })
+    if ($bad -contains "none") {
+        Stop-Start "This folder has only the port's source code, not the finished port.", "Take the download for Windows, its name ends in Windows-x64.zip: https://github.com/SamiEnazi/infamous-port/releases",
+                   "Unpack all of it into this folder or a new one, then start again." -Code 70
+    } elseif ($bad.Count) {
+        Stop-Start "$(if ($bad.Count -eq 1) { "A part of the port is" } else { "$($bad.Count) parts of the port are" }) missing or not whole: ready\$(@($bad | Select-Object -First 3) -join ', ready\')$(if ($bad.Count -gt 3) { ' ...' })",
+                   "Unpack the whole download into this folder again. When a part goes missing again, an antivirus program takes it away: let it leave this folder alone." -Code 83
+    }
     if ($config.lock -and -not $Force) { Stop-Start "This PC tests the port (config.local.json has `"lock`"): build with tools\rebuild.py behind the lock, or give -Force." }
     $exe = Join-Path $root "work\port\build\InfamousRecomp.exe"
     if ([IO.File]::Exists($exe)) { try { [IO.File]::Open($exe, "Open", "ReadWrite", "None").Close() } catch [IO.IOException] { Stop-Start "The game is running. Close it, then start Setup again." -Code 69 } }
@@ -247,7 +262,7 @@ try {
         $copy = [long]$about.bytes
         if ($about.kind -eq "image" -and -not $about.encrypted -and [IO.Directory]::Exists((Join-Path $disc "PS3_GAME"))) { $copy = [Math]::Max([long]0, $copy - [long](Get-Files $disc "PS3_GAME" "" | ForEach-Object { $_.File.Length } | Measure-Object -Sum).Sum) }
     }
-    $need = Get-SpaceNeeded $root $about.title_id $copy ($link -and [IO.Path]::GetPathRoot($from) -ne [IO.Path]::GetPathRoot($root))
+    $need = Get-SpaceNeeded $root $about.title_id $copy ($link -and [IO.Path]::GetPathRoot($from) -ne [IO.Path]::GetPathRoot($root)) ([bool]$FromSource)
     $sum = [long]($need.Values | Measure-Object -Sum).Sum; $free = Get-FreeBytes $root
     foreach ($k in $need.Keys) { if ($need[$k]) { Say ("  {0,6:N1} GB for {1}" -f ($need[$k] / 1GB), $k) } }
     Say ("  {0,6:N1} GB free on {1}" -f ($free / 1GB), [IO.Path]::GetPathRoot($root))
@@ -256,7 +271,7 @@ try {
                    "Make room, or move the port's folder to another drive. (-LinkGame leaves a game in a folder where it is instead of copying it.)" -Code 73
     }
 
-    $msvc = Test-NeedsMsvc $root
+    $msvc = $FromSource -and (Test-NeedsMsvc $root)
     if ($CheckOnly) {
         if ($msvc) { Say "  Microsoft's C++ files will be downloaded; Setup asks for a yes to their license: $license" }
         Say ""; Say "Everything is there that Setup needs."
@@ -267,11 +282,11 @@ try {
         Say "  Compiling needs C++ headers and libraries of Microsoft (about 400 MB, downloaded from Microsoft)."
         Say "  They are under the license of the Visual Studio Build Tools: $license"
         if (-not (Read-YesNo "  Do you accept this license?" "" 600)) {
-            Stop-Start "Without them the game cannot be compiled here.", "Start Setup again to accept (or give -AcceptMsvcLicense), or install Visual Studio 2022 with C++ first." -Code 85
+            Stop-Start "Without them the game cannot be compiled here.", "Start Setup again to accept (or give -AcceptMsvcLicense)."
         }
     }
-    # the makers' upscalers: the player's choice, once; without them the menu offers FSR 1 and FSR 2, which are built in
-    $up = @(Get-MissingUpscalers $root)
+    # the makers' upscalers belong to the finished engine; who compiles it chooses, once. Without them the menu offers FSR 1 and FSR 2
+    $up = @(if ($FromSource) { Get-MissingUpscalers $root })
     if ($Upscalers) { $state.upscalers = $Upscalers }
     if ($up.Count -and -not $state.upscalers) {
         Say ""
@@ -358,18 +373,24 @@ try {
         Say "  ${m}: $(if ((Get-FileSha $prx) -eq $script:Firmware[$m]) { 'right' } else { "of another system software than $($script:FirmwareFile.version), the tested one. It may not work" })"
     }
 
-    Step 4 "The build tools"
+    Step 4 "The engine"
     $mem = 8; try { $mem = (Get-CimInstance Win32_ComputerSystem -OperationTimeoutSec 20).TotalPhysicalMemory / 1GB } catch {}
     $set = @{ PORT_JOBS = Get-BuildJobs ([Environment]::ProcessorCount) $mem }
     if ($script:b -ne $root) { $set.PORT_REAL_ROOT = $root }
-    Invoke-Tool $script:py (@("-I", (Join-Path $script:tools "fetch_tools.py")) + @(if ($state.license) { "--accept-msvc-license" }) + @(if ($state.upscalers -and $state.upscalers -ne "no") { "--upscalers"; if ($state.upscalers -ne "yes") { $state.upscalers } })) "downloading" $null $set
-    Invoke-Tool $script:py @("-I", (Join-Path $script:tools "build_deps.py")) "compiling glslang" { param($l) Write-Log $l } $set
+    if ($FromSource) {
+        $set.PORT_ENGINE = "build"
+        Invoke-Tool $script:py (@("-I", (Join-Path $script:tools "fetch_tools.py")) + @(if ($state.license) { "--accept-msvc-license" }) + @(if ($state.upscalers -and $state.upscalers -ne "no") { "--upscalers"; if ($state.upscalers -ne "yes") { $state.upscalers } })) "downloading" $null $set
+        Invoke-Tool $script:py @("-I", (Join-Path $script:tools "build_deps.py")) "compiling glslang" { param($l) Write-Log $l } $set
+    } else {
+        foreach ($k in "PORT_ENGINE", "PORT_LLVM", "PORT_COUNTS") { $set[$k] = "" }        # (what somebody has set on this PC is for other builds)
+        Say "  finished: it came with the download"
+    }
 
     Step 5 "Translating and compiling the game"
     $stamp = Get-TranslationStamp $root
     if ($state.stamp -ne $stamp) { $state.stamp = $stamp; $state.built = @() }
     $words = [ordered]@{ inputs = "checking"; ppu = "translating the game's program"; firmware = "translating the system modules"; spu = "translating the SPU programs"
-                         jobs = "translating the SPU jobs"; engine = "compiling the engine"; module = "compiling the game" }
+                         jobs = "translating the SPU jobs"; engine = $(if ($FromSource) { "compiling the engine" } else { "putting the engine in place" }); module = "compiling the game" }
     $which = if ([IO.File]::Exists($edition)) { "--title-file", (Join-Path $script:b "work\edition\title.json") } else { "--title", $title.title_id }
     foreach ($s in $words.Keys) {
         if ($state.built -contains $s) { Say "  $($words[$s]): done before"; continue }
@@ -403,7 +424,10 @@ try {
     }
     Say ""
     Say "The game is ready. Start it with `"Play inFAMOUS.cmd`" in $root"
-    Say "tools-cache and deps are only needed to build it again, after an update of the port."
+    if (-not $FromSource) {
+        $freed = Remove-OldTools $root
+        if ($freed -gt 100MB) { Say ("The build tools of an older version are not needed any more: {0:N1} GB are free again." -f ($freed / 1GB)) }
+    }
 } catch [System.OperationCanceledException] {
     Say ""; Say $_.Exception.Message
     $status = 1

@@ -19,6 +19,7 @@
 #include "ps3emu/ps3_host_exit.h"   /* ps3_host_end */
 #include "ppu_recomp.h"   /* ppu_context */
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
+#include "../../include/ps3emu/ps3_problems.h"
 #include "ps3emu/nid.h"   /* ps3_nid_table, ps3_nid_entry */
 #include "ps3emu/milestone.h" /* ps3_msf -- boot milestone log */
 #include "ps3emu/ps3_slowframe.h"   /* (freeze-events) PS3_SLOWFRAME */
@@ -442,6 +443,7 @@ static void ps3_hle_call_body(uint32_t nid, ppu_context* ctx)
         }
         static std::atomic<int> logged = 0;
         if (logged < 40) { fprintf(stderr, "[hle] unresolved NID 0x%08X\n", nid); logged++; }
+        ps3_problem("game call", "the system function %08X is not known: answered with OK", nid);
         /* cellSaveData call-shape capture: dump r3-r10 + resolve r7/r8 as OPD
          * callbacks (statCallback/fileCallback) to learn the cellSaveDataAutoLoad2
          * protocol so it can be implemented. */

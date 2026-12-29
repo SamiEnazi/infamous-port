@@ -7,7 +7,7 @@
   includes   every #include "..." of the sources the build compiles finds its file, letter by letter (Linux tells A from a)
   paths      none of these files names a folder of one certain PC
   pins       everything Setup downloads has its SHA-256 or its commit in the copy. Microsoft's C++ files have theirs in Microsoft's own list
-  launcher   recomplauncher.json starts what is there, explains every code the scripts end with, and names the licenses that Setup names
+  launcher   recomplauncher.json starts what is there and explains every code the scripts end with
 Exit status: 0 = all of it holds, 1 = something is missing (each on a line).
 """
 import ast
@@ -21,7 +21,7 @@ import sys
 ROOT = os.path.abspath(sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
 STARTS = ("Setup.cmd", "Play inFAMOUS.cmd")
 MAYBE = ("RecompLauncher.cmd", "tools/recomplauncher.py", "Make a report.cmd", "setup.sh", "tools/setup.sh", "tools/play.sh", "tools/fetch_tools.ps1", "tools/report.ps1")
-MADE = {"config.local.json", "setup.json", "compile_commands.json", "ps3tool.py",       # written or fetched on the player's PC
+MADE = {"config.local.json", "files.json", "setup.json", "compile_commands.json", "ps3tool.py",       # written or fetched on the player's PC
         "module.json", "jobmods_manifest.json", "vsenv.json", "title.json", "copy.json"}
 OUTSIDE = {"Crypto", "capstone"}                                       # asked for with "if it is there"
 faults, said = [], []
@@ -151,7 +151,7 @@ def cmake():
 # ---------------------------------------------------------------- includes
 SOURCE = (".c", ".cpp", ".h", ".inc", ".hpp", ".mm", ".m", ".glsl")
 # written by the build, or from what Setup downloads
-ELSEWHERE = re.compile(r"^(ppu_recomp|spu_recomp|title_values|native_images|heat|ps3_xdata|slim_prelude|\w+_spu_recomp|recomp_\w+)\.h$|"
+ELSEWHERE = re.compile(r"^(ppu_recomp|spu_recomp|title_values|title_addresses|native_images|heat|ps3_xdata|slim_prelude|\w+_spu_recomp|recomp_\w+)\.h$|"
                        r"^(vulkan|SDL3?|glslang|SPIRV|vk_video|spirv_cross|nvsdk_ngx|ffx_upscale|ffx_api|ffx_framegen|sys)\b|^(d3d12|dxgi|resource)")
 
 
@@ -259,16 +259,14 @@ def launcher():
         codes |= found
     for c in sorted(codes - set(j["exit_codes"])):
         bad(f"launcher: the scripts end with {c}, and recomplauncher.json does not say what that is")
-    terms = [p["license"] for p in json.loads(read("tools/upscalers.json")).values()] + re.findall(r'\$license = "([^"]+)"', read("tools/setup.ps1"))
-    asked = [o["license"]["url"] for o in j["prepare"]["options"]]
-    if sorted(terms) != sorted(asked):
-        bad(f"launcher: Setup names the licenses {sorted(terms)}, recomplauncher.json {sorted(asked)}")
+    if j["prepare"].get("options"):
+        bad("launcher: recomplauncher.json asks for something, and nothing is left to ask: the finished engine comes with the download")
     sources = read("engine/libs/video/vk_overlay.cpp")
     for s in j["settings"]:
         for v in s["defaults"]:
             if f'"{v}"' not in sources:
                 bad(f"launcher: no setting {v} in the game's menu")
-    said.append(f"launcher  {len(codes)} codes, {len(asked)} licenses, {len(j['settings'])} settings")
+    said.append(f"launcher  {len(codes)} codes, {len(j['settings'])} settings")
 
 
 def main():

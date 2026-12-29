@@ -27,6 +27,7 @@
 #include <cmath>
 #include <thread>
 
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_ftrace.h"
@@ -41,6 +42,7 @@
 #include "player_options.h"
 #include "saves.h"
 #include "spoons_probe.h"
+#include "film_player.h"
 #include "streets.h"
 #include "wide_view.h"
 
@@ -73,8 +75,9 @@ static void object_pass(ppu_context* ctx, ppu_hook_body body)
 
 /* The clock object (func_0009D0D8 reads it through the same pointer): +8 the last frame's length in seconds, 0 while the world
  * stands still, +0x44 the clock's rate, 0 when stopped. */
-constexpr uint32_t CLOCK_PTR = 0x00761F1C, CLOCK_RATE = 0x44;
+const uint32_t CLOCK_PTR = EA(0x00761F1C), CLOCK_RATE = 0x44;
 static bool s_slow_frames;
+static struct { bool saves, cheats, options, volumes, shape; } s_has;       /* the parts of the port that this edition of the game has */
 extern "C" unsigned long long ps3_qpc_us(void);
 
 /* PS3_LOAD_LOG=1: when the clock stops and goes on, and what is left in the loader's three queues after a slice of 5 ms or more. An
@@ -107,7 +110,7 @@ static void slice_note(uint32_t loader, uint32_t clock, unsigned long long us)
 /* In play the loader may work a tenth of a PS3 frame, 3.33 ms, in every frame: 100 ms a second there, 800 ms a second at 240 pictures, most
  * of each frame. Here it gets a quarter of what the frame takes without it, 0.5 ms at least and never more than 3.33 ms. A second of loading
  * still holds two and a half times the PS3's time, and each of them does several times as much. 00761F20 is the tenth, read by 0009D0D8 only. */
-constexpr uint32_t SLICE_TENTH = 0x00761F20;
+const uint32_t SLICE_TENTH = EA(0x00761F20);
 static bool s_share;
 static void slice_share(unsigned long long now, unsigned long long last_begin, unsigned long long last_took)
 {
@@ -133,11 +136,11 @@ static void loader_slice(ppu_context* ctx, ppu_hook_body body)
     inf2_frame_title_begin(goes);
     ps3_fc_main_frame(goes);
     if (s_slow_frames) ps3_sf_main_frame();
-    sound_volumes_frame(ctx);
-    game_options_frame(ctx);
-    wide_view_frame(ctx, goes);
-    saves_frame(goes);
-    cheats_frame(ctx);
+    if (s_has.volumes) sound_volumes_frame(ctx);
+    if (s_has.options) game_options_frame(ctx);
+    if (s_has.shape) wide_view_frame(ctx, goes);
+    if (s_has.saves) saves_frame(goes);
+    if (s_has.cheats) cheats_frame(ctx);
     static unsigned long long s_began, s_took;
     const unsigned long long t0 = s_load_log || s_share ? ps3_qpc_us() : 0;
     if (s_share) slice_share(t0, s_began, s_took);
@@ -202,7 +205,7 @@ static void load_state_b(ppu_context* ctx, ppu_hook_body body) { load_state(ctx,
  * then on the screen goes, from the brightness it has.
  * PS3_PC_LOAD_SCREEN: 1 (default) with a quote it stays as long as the game wants, for that is the time to read it; 2: that one goes at
  * once too; 0: the game's own times. */
-constexpr uint32_t SCREEN_CLOCK_PTR = 0x007687C8, SCREEN_LIGHT = 0x250, SCREEN_PHASE = 0x254, SCREEN_SINCE = 0x25C;
+const uint32_t SCREEN_CLOCK_PTR = EA(0x007687C8), SCREEN_LIGHT = 0x250, SCREEN_PHASE = 0x254, SCREEN_SINCE = 0x25C;
 static int s_load_screen = 1;
 static void screen_go(ppu_context* ctx, ppu_hook_body body)
 {
@@ -253,6 +256,7 @@ static int waits_for_files(void)
 
 void title_hooks_init(void)
 {
+    s_has = { !!ps3_edition_has("saves"), !!ps3_edition_has("cheats"), !!ps3_edition_has("options"), !!ps3_edition_has("volumes"), !!ps3_edition_has("shape") };
     const char* every = getenv("PS3_STATS_LOG");
     s_stats_every = every ? strtoull(every, nullptr, 10) : 0;
     if (s_stats_every) pc_stats_on_frame(stats_log);
@@ -261,43 +265,45 @@ void title_hooks_init(void)
     s_slow_frames = slow && *slow ? is_set("PS3_SLOWFRAME") : is_set("PS3RECOMP_PLAYLOG");
     const char* steps = getenv("PS3_PC_LOAD_STEPS");
     s_share = !steps || !*steps || (atoi(steps) & 4);
-    ppu_hook_set(0x0009D0D8, loader_slice);
-    static const inf2_iowait_at loops = { 0x0009C9C0, 0x0009CA58, 0x0009D0D8, 0x0009D27C, 768, CLOCK_PTR, CLOCK_RATE };
-    inf2_iowait_install_at(&loops);     /* (its hook goes around loader_slice) */
+    ppu_hook_set(EA(0x0009D0D8), loader_slice);
+    static const inf2_iowait_at loops = { EA(0x0009C9C0), EA(0x0009CA58), EA(0x0009D0D8), EA(0x0009D27C), 768, CLOCK_PTR, CLOCK_RATE };
+    if (ps3_edition_has("loading")) inf2_iowait_install_at(&loops);     /* (its hook goes around loader_slice) */
 
-    inf1_archive_install(waits_for_files);  /* PS3_PC_ARCHIVE: the archives' blocks are read and unpacked by PC code */
+    if (ps3_edition_has("archive")) inf1_archive_install(waits_for_files);  /* PS3_PC_ARCHIVE: the archives' blocks are read and unpacked by PC code */
 
-    static const inf2_movie_at movies = { { 0x00760C84, 0x00762480 }, 64, 68, 28, 64, 84 };
-    inf2_movie_install_at(&movies);
+    static const inf2_movie_at movies = { { EA(0x00760C84), EA(0x00762480) }, 64, 68, 28, 64, 84 };
+    if (ps3_edition_has("films-ahead")) inf2_movie_install_at(&movies);
 
-    ppu_hook_set(0x003AA840, commands_kick);
-    ppu_hook_set(0x00558AE0, sound_end);
-    sound_volumes_init();
-    game_options_init();
-    pc_city_game_install();             /* PS3_PC_CITY: the static city (engine/libs/game/pc_city_game_inf1.c) */
-    inf1_shadowcache_install();         /* PS3_PC_SHADOW_CACHE: the far part of the sun's shadow map is kept */
-    inf1_shadowstill_install();         /* PS3_PC_SHADOW_STILL: still casters are drawn once. After the line above: it is asked first and hands on */
+    ppu_hook_set(EA(0x003AA840), commands_kick);
+    if (ps3_edition_has("sound-end")) ppu_hook_set(EA(0x00558AE0), sound_end);
+    if (ps3_edition_has("volumes")) sound_volumes_init();
+    if (ps3_edition_has("options")) game_options_init();
+    if (ps3_edition_has("city")) pc_city_game_install();             /* PS3_PC_CITY: the static city (engine/libs/game/pc_city_game_inf1.c) */
+    if (ps3_edition_has("shadows-kept")) inf1_shadowcache_install();         /* PS3_PC_SHADOW_CACHE: the far part of the sun's shadow map is kept */
+    if (ps3_edition_has("shadows-kept")) inf1_shadowstill_install();         /* PS3_PC_SHADOW_STILL: still casters are drawn once. After the line above: it is asked first and hands on */
 
-    mouse_camera_init();                /* PS3_MOUSE_CAM_HOOK: the mouse turns the camera itself */
-    saves_init();                       /* the play time and the pictures of the saves. After the mouse: its hooks go around those */
-    camera_view_init();                 /* PS3_PC_CAMERA: each picture's camera for the engine. After the city: it hands on to it */
+    if (ps3_edition_has("mouse")) mouse_camera_init();                /* PS3_MOUSE_CAM_HOOK: the mouse turns the camera itself */
+    if (ps3_edition_has("saves")) saves_init();                       /* the play time and the pictures of the saves. After the mouse: its hooks go around those */
+    if (ps3_edition_has("motion")) camera_view_init();                 /* PS3_PC_CAMERA: each picture's camera for the engine. After the city: it hands on to it */
 
-    if (getenv("PS3_FTRACE")) {
-        s_group_wait = ppu_hook_get(0x0041FC38);
-        s_object_pass = ppu_hook_get(0x00287058);
-        ppu_hook_set(0x0041FC38, group_wait);
-        ppu_hook_set(0x00287058, object_pass);
+    if (getenv("PS3_FTRACE") && ps3_edition_has("notes")) {
+        s_group_wait = ppu_hook_get(EA(0x0041FC38));
+        s_object_pass = ppu_hook_get(EA(0x00287058));
+        ppu_hook_set(EA(0x0041FC38), group_wait);
+        ppu_hook_set(EA(0x00287058), object_pass);
     }
     if (const char* e = getenv("PS3_PC_LOAD_SCREEN"); e && *e) s_load_screen = atoi(e);
-    s_load_log = is_set("PS3_LOAD_LOG");
-    if (s_load_screen || s_load_log) ppu_hook_set(0x0023F6A0, screen_go);
+    if (!ps3_edition_has("load-screen")) s_load_screen = 0;
+    s_load_log = is_set("PS3_LOAD_LOG") && ps3_edition_has("notes");
+    if ((s_load_screen || s_load_log) && ps3_edition_has("load-screen")) ppu_hook_set(EA(0x0023F6A0), screen_go);
     if (s_load_log) {
-        ppu_hook_set(0x002C31F0, load_state_a);
-        ppu_hook_set(0x002C7930, load_state_b);
+        ppu_hook_set(EA(0x002C31F0), load_state_a);
+        ppu_hook_set(EA(0x002C7930), load_state_b);
     }
-    streets_init();
-    test_play_init();
-    census_init();
-    spoons_probe_init();                /* its hooks go around these */
-    cheats_init();                      /* the F2 menu's Cheats page. Last: what is switched on goes around all of them */
+    if (ps3_edition_has("streets")) streets_init();
+    if (ps3_edition_has("test-play")) test_play_init();
+    if (ps3_edition_has("films")) film_player_init();
+    if (ps3_edition_has("census")) census_init();
+    if (ps3_edition_has("probe")) spoons_probe_init();                /* its hooks go around these */
+    if (ps3_edition_has("cheats")) cheats_init();                      /* the F2 menu's Cheats page. Last: what is switched on goes around all of them */
 }

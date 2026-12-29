@@ -33,6 +33,7 @@ uint64_t* pc_stat_slot(const char* g, const char* n, const char* w, int k) { (vo
 int ps3_fs_archive_path(int i, char* out, int size) { if (i >= s_paths) return 0; strcpy_s(out, size, s_path[i]); return 1; }
 void ps3_fs_host_write(uint32_t ea, uint32_t n, int end) { (void)ea; (void)n; InterlockedIncrement(end ? &s_ended : &s_begun); }
 void ps3_fs_host_done(uint64_t n) { (void)n; }
+void ps3_problem(const char* kind, const char* fmt, ...) { (void)kind; (void)fmt; }
 static int waits(void) { return s_waits; }
 
 typedef struct { uint8_t *all, *entries; uint32_t files, blocks, toc; uint32_t game, table; } arch;

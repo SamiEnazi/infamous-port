@@ -22,6 +22,7 @@
  * have to be visible from here rather than 160 lines further down. */
 #include "../../include/ps3emu/ps3_title.h"
 #include "../../include/ps3emu/log_first.h"   /* PS3_LOG_FIRST */
+#include "../../include/ps3emu/ps3_problems.h"
 #include <atomic>
 #include "../memory/guest_mem_atomic.h"   /* gm_load8..64 and gm_store_bytes: plain __atomic
                                             * builtins, needed on Windows too (the LLE paths use them) */
@@ -3961,6 +3962,7 @@ static void ps3_indirect_call_impl(ppu_context* ctx)
     last = cur; streak = 0;
     fprintf(stderr, "[ppu] unresolved indirect call -> 0x%08X (tid=%llu lr=0x%08X)\n",
             (uint32_t)ctx->ctr, (unsigned long long)ctx->thread_id, (uint32_t)ctx->lr);
+    ps3_problem("game call", "%08X, called from %08X, is no function: left out", (uint32_t)ctx->ctr, (uint32_t)ctx->lr);
     /* With no NID table the very first one of these is the expected outcome
      * rather than a mystery, so name the cause instead of the symptom. */
     { extern uint32_t ps3_hle_count(void);
@@ -4539,6 +4541,8 @@ extern "C" void lv2_syscall(ppu_context* ctx)
             fprintf(stderr, "[ppu] lv2_syscall %llu (stub)\n", (unsigned long long)num);
             logged++;
         }
+        /* (871, the console's own access check, is asked at every start: OK is its answer) */
+        if (num != 871) ps3_problem("game call", "the system call %llu is not known: answered with OK", (unsigned long long)num);
         /* The UNIMPLEMENTED syscalls are the ones a trace is most wanted for, and
          * they were the only ones it skipped: sc_trace ran on both handled paths
          * but not here, so PS3_SCTRACE showed everything except the gaps. Snapshot
@@ -4825,6 +4829,7 @@ static void ppu_thread_entry_trampoline(ppu_context* ctx)
     if (!fn) {
         fprintf(stderr, "[ppu] thread entry 0x%08X (cia=0x%08X) not registered\n",
                 code, (uint32_t)ctx->cia);
+        ps3_problem("game call", "a thread was to start at %08X, which is no function", code);
         return;
     }
     g_active_ctx = ctx;
@@ -4940,6 +4945,7 @@ extern "C" uint64_t ppu_guest_call(uint32_t opd_addr,
                         " (opd: %08X %08X %08X %08X)\n",
                 opd_addr, code, vm_read32(opd_addr), vm_read32(opd_addr + 4),
                 vm_read32(opd_addr + 8), vm_read32(opd_addr + 12));
+        ps3_problem("game call", "%08X, called by the port, is no function: left out", code);
         return 0; }
 
     /* Private callback stack per host thread, from the guest stack region:

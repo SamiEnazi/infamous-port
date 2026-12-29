@@ -3,6 +3,7 @@
 #include "comic.h"
 #include <algorithm>
 #include <cmath>
+#include <initializer_list>
 #include <vector>
 
 namespace

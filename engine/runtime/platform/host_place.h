@@ -92,7 +92,7 @@ int  ps3_host_place_main_live(int mode);
  * CPUID 15h / the OS's nominal MHz / CPUID 16h / the brand string (PS3_TSC_CALIB=1: the old timed 2 ms), and the one
  * "[specs]" start-up line (the Vulkan backend calls it once it knows the GPU; lowend -1 = not asked). */
 double ps3_host_tsc_per_us(void);
-void ps3_host_specs_line(const char* gpu, unsigned vendor_id, int integrated, unsigned vram_mb, int budget_ok, int lowend);
+void ps3_host_specs_line(int lowend);
 
 #ifdef __cplusplus
 }

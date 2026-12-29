@@ -18,16 +18,17 @@
 #ifndef PC_CITY_INF1_H
 #define PC_CITY_INF1_H
 #include <stdint.h>
+#include "ps3_edition.h"
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 /* where this game keeps what the source side needs */
-#define PC_CITY1_CLASSES 0x00906490u    /* + 0x3C + 4 * (122 slot + bucket): the class of a bucket; slot 0 the picture, 2 the shadow maps */
+#define PC_CITY1_CLASSES EA(0x00906490)    /* + 0x3C + 4 * (122 slot + bucket): the class of a bucket; slot 0 the picture, 2 the shadow maps */
 #define CITY1_LATE_GROUP 11u             /* the picture's group and class the city draws at its second mark */
 #define CITY1_LATE_CLASS 57u
 #define CITY1_GLOW_GROUP 3u              /* the picture's own classes with a third colour target: the city has a mark behind them ("glow" in the names) */
-#define PC_CITY1_RADII   0x0078AD84u    /* the seven base radii of the distance switches */
+#define PC_CITY1_RADII   EA(0x0078AD84)    /* the seven base radii of the distance switches */
 
 static inline uint32_t pc_city1_item(uint32_t object, uint32_t bucket, uint32_t pass)       /* pass: 0 the picture, 1 a shadow map */
 {

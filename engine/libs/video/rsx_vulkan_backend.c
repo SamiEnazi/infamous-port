@@ -74,6 +74,8 @@
 #include "../../include/ps3emu/pc_stats.h"
 #include "../../include/ps3emu/pace_wait.h"
 #include "../../include/ps3emu/ps3_settings.h"  /* [overlay] PC settings the in-game menu changes live */
+#include "../../include/ps3emu/ps3_problems.h"  /* what goes wrong, counted for the log's end */
+#include "../../include/ps3emu/ps3_play_line.h" /* the log's line a minute: rate, worst frame */
 /* pc_stats.h: a shader translated while the game was on screen */
 static void vk_pc_stats_shader(void)
 {
@@ -994,7 +996,7 @@ static void vk_vram_frame(void);
 #define VK_CHECK(call, what)                                               \
     do { VkResult r_ = (call);                                             \
          if (r_ != VK_SUCCESS) {                                           \
-             VK_LOG("%s failed (VkResult %d)\n", (what), (int)r_);         \
+             ps3_problem("vulkan", "%s failed (VkResult %d)", (what), (int)r_); \
              return -1; } } while (0)
 
 /* ---------------------------------------------------------------------------
@@ -1212,6 +1214,7 @@ static int vk_has_device_extension(VkPhysicalDevice pd, const char* name)
     return found;
 }
 #include "vk_crashinfo.inc"      /* PS3_VK_CRASHINFO: what the card was doing when its driver stopped */
+#include "vk_start_lines.inc"    /* the log's first lines: cards, driver, screen */
 
 /* A card whose device cannot be made (an old driver beside a newer card's, say) is passed over, and the next best is tried: bits by
  * the place in the list. */
@@ -1221,7 +1224,7 @@ static int vk_next_device(VkResult why)
     if (getenv("PS3RECOMP_VK_DEVICE") || s_vk_cards.at < 0) return 0;
     s_vk_cards.skip |= 1u << s_vk_cards.at;
     if (!(s_vk_cards.usable & ~s_vk_cards.skip)) return 0;
-    VK_LOG("device %d cannot be used (vkCreateDevice: %d): the next one\n", s_vk_cards.at, (int)why);
+    ps3_problem("graphics driver", "card %d cannot be used (vkCreateDevice: %d): the next one", s_vk_cards.at, (int)why);
     return 1;
 }
 
@@ -1244,11 +1247,6 @@ static int vk_pick_device(void)
         int usable = vk_find_graphics_queue(devs[i], &fam) == 0 &&
                      (!s_vk.windowed ||
                       vk_has_device_extension(devs[i], VK_KHR_SWAPCHAIN_EXTENSION_NAME));
-        VK_LOG("device %u: %s (type %d, api %u.%u.%u)%s\n", i, p.deviceName,
-               (int)p.deviceType, VK_API_VERSION_MAJOR(p.apiVersion),
-               VK_API_VERSION_MINOR(p.apiVersion), VK_API_VERSION_PATCH(p.apiVersion),
-               usable ? "" : (s_vk.windowed ? " -- cannot present to the window"
-                                            : " -- no graphics queue"));
         if (!usable) continue;
         if (forced) {
             if ((u32)atoi(forced) == i) { best = (int)i; break; }
@@ -1261,6 +1259,7 @@ static int vk_pick_device(void)
         const u32 mb = vk_device_own_mb(devs[i]);
         if (rank > best_rank || (rank == best_rank && mb > best_mb + 512u)) { best = (int)i; best_rank = rank; best_mb = mb; }
     }
+    vk_start_cards(devs, n, best);
     if (best < 0) {
         if (forced) VK_LOG("PS3RECOMP_VK_DEVICE=%s is not a usable device\n", forced);
         else        VK_LOG("no device with a graphics queue\n");
@@ -1273,7 +1272,6 @@ static int vk_pick_device(void)
     vk_vram_pick_heap();                     /* (lowend) */
     VkPhysicalDeviceProperties p;
     pvkGetPhysicalDeviceProperties(s_vk.phys, &p);
-    VK_LOG("using device %d: %s\n", best, p.deviceName);
     {   /* GitHub #27: the character shadow masks read their own pixel on AMD by default */
         static int told;
         const int how = rsx_fp_set_host_vendor(p.vendorID);
@@ -1939,7 +1937,7 @@ static int vk_submit_and_wait_at(int line)
     VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
                         .commandBufferCount = 1, .pCommandBuffers = &s_vk.cmd };
     VK_CHECK(pvkResetFences(s_vk.device, 1, &s_vk.fence), "vkResetFences");
-    VK_CHECK(vk_dev_submit(pvkQueueSubmit(s_vk.queue, 1, &si, s_vk.fence), "vkQueueSubmit"), "vkQueueSubmit");
+    if (vk_dev_submit(pvkQueueSubmit(s_vk.queue, 1, &si, s_vk.fence), "vkQueueSubmit") != VK_SUCCESS) return -1;   /* (it says so itself) */
     const uint64_t ft0 = PS3_FT_ON() ? ps3_ft_now() : 0;
     ps3_fc_begin(PS3_FC_CARD, 3);
     const VkResult waited = vk_dev(pvkWaitForFences(s_vk.device, 1, &s_vk.fence, VK_TRUE, UINT64_MAX), "vkWaitForFences");
@@ -3243,7 +3241,7 @@ static void* vk_sc_writer(void* unused)
         if (PS3_FT_ON()) ps3_ft_span(PS3_FT_COMPILE, 7, (u32)j->bytes, 1u, t0, t1);
         __atomic_add_fetch(&s_scw.write_ns, t1 - t0, __ATOMIC_RELAXED);
         __atomic_add_fetch(&s_scw.writes, 1ull, __ATOMIC_RELAXED);
-        if (!ok && !(s_sc.warned & 1u)) { VK_LOG("shader cache: cannot write %s\n", j->path); s_sc.warned |= 1u; }
+        if (!ok && !(s_sc.warned & 1u)) { ps3_problem("disk", "the shader cache cannot write %s", ps3_problem_file(j->path)); s_sc.warned |= 1u; }
         free(j);
         __atomic_sub_fetch(&s_scw.pending, 1, __ATOMIC_ACQ_REL);
     }
@@ -3463,7 +3461,8 @@ static void vk_spk_add(const char* path, size_t at, const vk_scp_ent* const* e, 
     }
     if (f) fclose(f);
     free(buf);
-    VK_LOG("shader cache: %u shaders %s shaders.pak\n", n, ok ? "added to" : "could not be added to");
+    if (ok) VK_LOG("shader cache: %u shaders added to shaders.pak\n", n);
+    else    ps3_problem("disk", "%u shaders could not be added to shaders.pak", n);
 }
 #ifdef _WIN32
 static DWORD WINAPI vk_scp_main(LPVOID p)
@@ -3684,7 +3683,7 @@ static void vk_sc_store(vk_sc_key key, const u32* words, u32 n)
     } else if (wrote == 0) {
         s_sc.stored++;
     } else {
-        if (!(s_sc.warned & 1u)) VK_LOG("shader cache: cannot write %s\n", path);
+        if (!(s_sc.warned & 1u)) ps3_problem("disk", "the shader cache cannot write %s", ps3_problem_file(path));
         s_sc.warned |= 1u;
     }
 }
@@ -3754,7 +3753,7 @@ static void vk_sc_save_pipelines(u32 why)
                 s_sc.saves++;
             } else {
                 if (!(s_sc.warned & 1u))
-                    VK_LOG("shader cache: cannot write %s%cpipelines.bin\n", s_sc.dir, VK_SC_SEP);
+                    ps3_problem("disk", "the shader cache cannot write pipelines.bin");
                 s_sc.warned |= 1u;
             }
         }
@@ -3940,6 +3939,7 @@ static VkResult vk_sc_create_pipeline(const VkGraphicsPipelineCreateInfo* gci,
      * the cache comes back in ~0.1 ms, a real build takes 5-50 ms. With a warm cache
      * every run used to re-save (and re-read) the whole file after each 64 pipelines
      * it merely looked up. */
+    if (r < 0) ps3_problem("pipeline", "the driver refused one (VkResult %d, %u)", (int)r, site);
     if (r == VK_SUCCESS && s_sc.pc && t1 - t0 > 1000000ull) {
         s_sc.pc_new++;
         s_sc.pc_last_new = t1;
@@ -4452,11 +4452,12 @@ static VkShaderModule vk_guest_module(const char* what, int stage)
     if (vk_sc_hlsl_to_spirv(s_g.hlsl, stage, s_g.spv, VK_SPV_WORDS, &n,
                             s_g.log, sizeof s_g.log, &disk) != 0) {
         VK_LOG("%s: %s\n", what, s_g.log);
+        ps3_problem("shader", "%s does not compile", what);
     } else {
         VkShaderModuleCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
                                         .codeSize = (size_t)n * 4u, .pCode = s_g.spv };
         if (pvkCreateShaderModule(s_vk.device, &ci, NULL, &m) != VK_SUCCESS) {
-            VK_LOG("%s: vkCreateShaderModule failed\n", what);
+            ps3_problem("shader", "%s: vkCreateShaderModule failed", what);
             m = VK_NULL_HANDLE;
         }
     }
@@ -4484,7 +4485,7 @@ static int vk_vp_slot(const rsx_state* st)
     snprintf(what, sizeof what, "vertex program %08X", hash);
     VkShaderModule m = VK_NULL_HANDLE;
     const int ni = rsx_vp_decompile_ex(uc, len, 0, s_g.hlsl, VK_HLSL_BYTES);
-    if (ni <= 0) VK_LOG("%s: decompile failed (%d)\n", what, ni);
+    if (ni <= 0) ps3_problem("shader", "%s cannot be translated (%d)", what, ni);
     else         m = vk_guest_module(what, RSX_SHADER_STAGE_VERTEX);
     if (s_g.vp_count < 32)
         VK_LOG("%s: %d instrs -> %s\n", what, ni, m ? "ok" : "FAILED (fixed-function instead)");
@@ -4527,7 +4528,7 @@ static int vk_fp_slot(const rsx_state* st, const u8** uc)
     if (ni > 0 && alpha_en &&
         rsx_fp_apply_alpha_test_buffered(s_g.hlsl, VK_HLSL_BYTES, st->alpha_func) < 0)
         ni = -1;
-    if (ni <= 0) VK_LOG("%s: decompile failed (%d)\n", what, ni);
+    if (ni <= 0) ps3_problem("shader", "%s cannot be translated (%d)", what, ni);
     else         m = vk_guest_module(what, RSX_SHADER_STAGE_FRAGMENT);
     if (s_g.fp_count < 32)
         VK_LOG("%s: %d instrs, %u constants -> %s\n", what, ni, nconst,
@@ -4958,7 +4959,7 @@ static int vk_env_on(const char* name)
 
 static void vk_window_drop(const char* why)
 {
-    if (why) VK_LOG("window disabled, continuing headless: %s\n", why);
+    if (why) ps3_problem("window", "none, the game goes on without: %s", why);
     if (s_vk.device && pvkDeviceWaitIdle) {
         pvkDeviceWaitIdle(s_vk.device);
         vk_ci_exit();
@@ -5088,7 +5089,7 @@ static void vk_window_open(const char* title)
           a = (unsigned)strtoul(ws, &e, 10);
           if (e && (*e == 'x' || *e == 'X')) b = (unsigned)strtoul(e + 1, &e, 10);
           if (a >= 64u && b >= 64u && a <= 16384u && b <= 16384u && e && !*e) { win_w = (int)a; win_h = (int)b; }
-          else VK_LOG("PS3RECOMP_VK_WINDOW_SIZE=%s: expected <w>x<h>; %ux%u\n", ws, s_vk.width, s_vk.height);
+          else ps3_problem("settings", "PS3RECOMP_VK_WINDOW_SIZE=%s: expected <w>x<h>; %ux%u", ws, s_vk.width, s_vk.height);
       } else {
           if (s_wide.on) win_w = (int)s_wide.cw;
 #ifdef _WIN32
@@ -5649,7 +5650,7 @@ static void vk_luma_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, int b
 /* (first person, 2026-12-24) a request "film <pictures> <file>" (PS3RECOMP_SHOT_REQ): every shown picture in a row, half size, BGR without a gap, for tests that
  * look at movement: each is u32 number, u32 engine frame, u32 w, u32 h, u64 ms, then the pixels. The copy goes with the picture's own commands and is read
  * 6 presents later; a thread of its own writes the file, a picture it has no room for is left out (its number is missing). Off: one test of a number.
- * PS3_PC_FILM=1 (a film to watch): the whole size, w with bit 31 set, then Y, U and V (BT.709, 4:2:0) instead of BGR; the writer's thread converts */
+ * PS3_PC_FILM=1 (a film to watch, no HUD; 2: with it; 3: the window as it is, counter and menu too, 60 pictures of each second however many there are): the whole size, w with bit 31 set, then Y, U and V (BT.709, 4:2:0) instead of BGR; the writer's thread converts */
 #define VK_FILM_SLOTS 6u
 #define VK_FILM_ROOM 60u
 static struct { volatile int want, on; char path[560]; vk_buffer buf; u32 w, h, n, left, frame[VK_FILM_SLOTS]; u8 bgra[VK_FILM_SLOTS]; unsigned long long ms[VK_FILM_SLOTS];
@@ -5668,21 +5669,59 @@ static size_t vk_film_yuv(const u8* s, u8* o, u32 w, u32 h, int bgra)
     }
     return (size_t)w * h * 3u / 2u;
 }
+/* PS3_PC_FILM_PACK=<program and what it is told>: a whole film goes into that program (raw yuv420p on its standard input) instead of a file, for disks too slow
+ * for it. {size} is <w>x<h>, {file} the film's name without .raw; <name>.times has a line a picture: number, engine frame, ms */
+static HANDLE vk_film_packer(PROCESS_INFORMATION* pi)
+{
+    const char* e = getenv("PS3_PC_FILM_PACK"); static char cmd[2400]; char name[560], log[600]; size_t n = 0;
+    if (!e || !*e || !s_film.whole) return NULL;
+    snprintf(name, sizeof name, "%s", s_film.path); { char* dot = strrchr(name, '.'); if (dot && !strcmp(dot, ".raw")) *dot = 0; }
+    while (*e && n + 600u < sizeof cmd) {
+        if (!strncmp(e, "{size}", 6)) { n += (size_t)snprintf(cmd + n, sizeof cmd - n, "%ux%u", s_film.w, s_film.h); e += 6; }
+        else if (!strncmp(e, "{file}", 6)) { n += (size_t)snprintf(cmd + n, sizeof cmd - n, "%s", name); e += 6; }
+        else cmd[n++] = *e++;
+    }
+    cmd[n] = 0;
+    SECURITY_ATTRIBUTES sa = { sizeof sa, NULL, TRUE }; HANDLE rd = NULL, wr = NULL;
+    if (!CreatePipe(&rd, &wr, &sa, 16u << 20)) return NULL;
+    SetHandleInformation(wr, HANDLE_FLAG_INHERIT, 0);
+    snprintf(log, sizeof log, "%s.pack.log", name);
+    HANDLE out = CreateFileA(log, GENERIC_WRITE, FILE_SHARE_READ, &sa, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+    STARTUPINFOA si; memset(&si, 0, sizeof si); si.cb = sizeof si; si.dwFlags = STARTF_USESTDHANDLES; si.hStdInput = rd; si.hStdOutput = si.hStdError = out;
+    const BOOL ok = CreateProcessA(NULL, cmd, NULL, NULL, TRUE, CREATE_NO_WINDOW, NULL, NULL, &si, pi);
+    if (!ok) vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] [film] the packer did not start (error %lu): %s\n", (unsigned long)GetLastError(), cmd);
+    CloseHandle(rd); if (out != INVALID_HANDLE_VALUE) CloseHandle(out);
+    if (!ok) { CloseHandle(wr); return NULL; }
+    return wr;
+}
+static int vk_film_push(HANDLE h, const u8* p, size_t n)
+{
+    while (n) { DWORD w = 0; if (!WriteFile(h, p, n > (4u << 20) ? 4u << 20 : (DWORD)n, &w, NULL) || !w) return 0; p += w; n -= w; }
+    return 1;
+}
 static DWORD WINAPI vk_film_write(LPVOID p)
 {
     (void)p; u8* yuv = s_film.whole ? (u8*)malloc(s_film.one) : NULL;
-    FILE* f = fopen(s_film.path, "wb");
+    PROCESS_INFORMATION pi; memset(&pi, 0, sizeof pi); HANDLE pack = vk_film_packer(&pi); u32 broken = 0;
+    char where[600]; snprintf(where, sizeof where, "%s", s_film.path); if (pack) { char* dot = strrchr(where, '.'); if (dot) *dot = 0; strcat(where, ".times"); }
+    FILE* f = fopen(where, "wb");
     for (;;) {
         const u32 o = s_film.out;
         if (__atomic_load_n(&s_film.in, __ATOMIC_ACQUIRE) == o) { if (__atomic_load_n(&s_film.end, __ATOMIC_ACQUIRE)) break; Sleep(2); continue; }
         const u8* const q = s_film.room + (size_t)(o % VK_FILM_ROOM) * s_film.one;
-        if (f && s_film.whole && yuv) { memcpy(yuv, q, 24); const size_t n = vk_film_yuv(q + 24, yuv + 24, s_film.w, s_film.h, q[7]); yuv[7] = 0; yuv[11] |= 0x80u; fwrite(yuv, 1, 24u + n, f); }
+        if (pack && yuv) {
+            u32 hd[4]; unsigned long long ms; memcpy(hd, q, 16); memcpy(&ms, q + 16, 8);
+            if (f) fprintf(f, "%u\t%u\t%llu\n", hd[0], hd[1], ms);
+            const size_t n = vk_film_yuv(q + 24, yuv, s_film.w, s_film.h, q[7]); if (!broken && !vk_film_push(pack, yuv, n)) broken = 1;
+        }
+        else if (f && s_film.whole && yuv) { memcpy(yuv, q, 24); const size_t n = vk_film_yuv(q + 24, yuv + 24, s_film.w, s_film.h, q[7]); yuv[7] = 0; yuv[11] |= 0x80u; fwrite(yuv, 1, 24u + n, f); }
         else if (f) fwrite(q, 1, s_film.one, f);
         __atomic_store_n(&s_film.out, o + 1u, __ATOMIC_RELEASE);
     }
     if (f) fclose(f);
+    if (pack) { CloseHandle(pack); WaitForSingleObject(pi.hProcess, 60000); DWORD code = 1; GetExitCodeProcess(pi.hProcess, &code); CloseHandle(pi.hThread); CloseHandle(pi.hProcess); if (code) broken = 1; }
     free(yuv);
-    vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] [film] %s: %u pictures, %u left out\n", s_film.path, s_film.out, s_film.lost);
+    vk_aio_printf(VK_AIO_ERR, "[RSX vulkan] [film] %s: %u pictures, %u left out, %ux%u%s\n", s_film.path, s_film.out, s_film.lost, s_film.w, s_film.h, broken ? ", THE PACKER FAILED (its .pack.log)" : "");
     char done[600]; snprintf(done, sizeof done, "%s.done", s_film.path); f = fopen(done, "wb"); if (f) fclose(f);
     free(s_film.room); s_film.room = NULL;
     __atomic_store_n(&s_film.on, 0, __ATOMIC_RELEASE);
@@ -5690,6 +5729,8 @@ static DWORD WINAPI vk_film_write(LPVOID p)
 }
 static void vk_film_take(u32 slot, u32 number)           /* a finished copy: half size, into the writer's room */
 {
+    static int steps = -1; if (steps < 0) { const char* e = getenv("PS3_TEST_STEP"); steps = e && *e && *e != '0'; }   /* every frame is the same time: nothing is lost by waiting */
+    while (steps && s_film.in - __atomic_load_n(&s_film.out, __ATOMIC_ACQUIRE) >= VK_FILM_ROOM) Sleep(1);
     if (s_film.in - __atomic_load_n(&s_film.out, __ATOMIC_ACQUIRE) >= VK_FILM_ROOM) { s_film.lost++; return; }
     const u32 w = s_film.w / 2u, h = s_film.h / 2u; const size_t row = (size_t)s_film.w * 4u;
     const u8* src = (const u8*)s_film.buf.ptr + (size_t)slot * row * s_film.h;
@@ -5715,18 +5756,35 @@ static void vk_film_take(u32 slot, u32 number)           /* a finished copy: hal
     }
     __atomic_store_n(&s_film.in, s_film.in + 1u, __ATOMIC_RELEASE);
 }
-static void vk_film_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, int bgra)
+static int vk_film_window(void) { static int is = -1; if (is < 0) { const char* e = getenv("PS3_PC_FILM"); is = e && *e == '3'; } return is; }
+static int vk_film_due(void)                             /* PS3_PC_FILM=3: is it time for the next sixtieth? */
 {
+    static LARGE_INTEGER f, next; LARGE_INTEGER now; if (!f.QuadPart) QueryPerformanceFrequency(&f);
+    QueryPerformanceCounter(&now);
+    if (now.QuadPart < next.QuadPart) return 0;
+    if (now.QuadPart - next.QuadPart > f.QuadPart / 10) next = now;
+    next.QuadPart += f.QuadPart / 60; return 1;
+}
+static void vk_film_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, int bgra, VkImageLayout layout)
+{
+    if ((s_film.left || s_film.want) && vk_film_window() && !vk_film_due()) return;
     if (__builtin_expect(__atomic_load_n(&s_film.want, __ATOMIC_ACQUIRE) != 0, 0) && !s_film.on && !s_film.left) {
         const VkDeviceSize need = (VkDeviceSize)VK_FILM_SLOTS * w * h * 4u;
-        if (s_film.buf.size < need) { if (s_film.buf.buf) { s_film.want = 0; return; } if (vk_create_host_buffer(&s_film.buf, need, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) { s_film.want = 0; return; } s_film.buf.size = need; }
+        if (s_film.buf.size < need) {
+            const int bigger = s_film.buf.buf != VK_NULL_HANDLE;
+            if (bigger || vk_create_host_buffer(&s_film.buf, need, VK_BUFFER_USAGE_TRANSFER_DST_BIT)) {
+                fprintf(stderr, "[RSX vulkan] [film] %s NOT MADE, %ux%u: %s\n", s_film.path, w, h, bigger ? "bigger than the first film of this run" : "no memory for the copies");
+                s_film.want = 0; return;
+            }
+            s_film.buf.size = need;
+        }
         s_film.w = w & ~1u; s_film.h = h & ~1u; s_film.one = 24u + (size_t)(w / 2u) * (h / 2u) * 3u;
-        { const char* e = getenv("PS3_PC_FILM"); s_film.whole = e && *e == '1'; if (s_film.whole) s_film.one = 24u + (size_t)w * h * 4u; }
+        { const char* e = getenv("PS3_PC_FILM"); s_film.whole = e && *e >= '1' && *e <= '3'; if (s_film.whole) s_film.one = 24u + (size_t)w * h * 4u; }
         s_film.room = (u8*)malloc(s_film.one * VK_FILM_ROOM);
         s_film.n = s_film.in = s_film.out = s_film.lost = 0; s_film.end = 0; s_film.cut = 0; s_film.left = (u32)s_film.want + VK_FILM_SLOTS; s_film.want = 0;
         s_film.on = s_film.room != NULL;
         HANDLE t = s_film.on ? CreateThread(NULL, 1u << 20, vk_film_write, NULL, 0, NULL) : NULL;
-        if (t) CloseHandle(t); else { s_film.on = 0; s_film.left = 0; }
+        if (t) CloseHandle(t); else { fprintf(stderr, "[RSX vulkan] [film] %s NOT MADE: no memory for %u pictures of %ux%u\n", s_film.path, VK_FILM_ROOM, w, h); s_film.on = 0; s_film.left = 0; }
     }
     if (!s_film.left) return;
     if (!img || (w & ~1u) != s_film.w || (h & ~1u) != s_film.h) return;
@@ -5737,20 +5795,22 @@ static void vk_film_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, int b
     VkImageMemoryBarrier b = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_WRITE_BIT, .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
-        .oldLayout = VK_IMAGE_LAYOUT_GENERAL, .newLayout = VK_IMAGE_LAYOUT_GENERAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .oldLayout = layout, .newLayout = layout == VK_IMAGE_LAYOUT_GENERAL ? layout : VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 },
     };
     pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, NULL, 0, NULL, 1, &b);
     const VkBufferImageCopy rg = { .bufferOffset = (VkDeviceSize)slot * s_film.w * s_film.h * 4u, .imageSubresource = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, .imageExtent = { s_film.w, s_film.h, 1 } };
-    pvkCmdCopyImageToBuffer(cmd, img, VK_IMAGE_LAYOUT_GENERAL, s_film.buf.buf, 1, &rg);
+    pvkCmdCopyImageToBuffer(cmd, img, b.newLayout, s_film.buf.buf, 1, &rg);
     const VkBufferMemoryBarrier hb = { .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT, .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .buffer = s_film.buf.buf, .offset = 0, .size = VK_WHOLE_SIZE };
+    b.oldLayout = b.newLayout; b.newLayout = layout;
     b.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT; b.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT;
     pvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, NULL, 1, &hb, 1, &b);
     s_film.frame[slot] = rsx_draw_engine_frame_no(); s_film.bgra[slot] = (u8)(bgra != 0); { extern unsigned long long ps3_ms_now(void); s_film.ms[slot] = s_film.whole ? ps3_ms_now() : vk_shot_ms(); } s_film.n++;
 }
 #else
-static void vk_film_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, int bgra) { (void)cmd; (void)img; (void)w; (void)h; (void)bgra; }
+static int vk_film_window(void) { return 0; }
+static void vk_film_record(VkCommandBuffer cmd, VkImage img, u32 w, u32 h, int bgra, VkImageLayout layout) { (void)cmd; (void)img; (void)w; (void)h; (void)bgra; (void)layout; }
 #endif
 static void vk_film_ask(int pictures, const char* file)
 {
@@ -5761,7 +5821,7 @@ static void vk_film_ask(int pictures, const char* file)
     (void)pictures; (void)file;
 #endif
 }
-/* the film player (pc_player.c): "roll" and "cut" */
+/* a film's player (port/film_player.cpp): "roll" and "cut" */
 int vk_film_roll(const char* file, int pictures); void vk_film_cut(void);
 int vk_film_roll(const char* file, int pictures)
 {
@@ -5926,7 +5986,7 @@ static int vk_create_swapchain(void)
     vk_postfx_swapchain(fmt.format, (sci.imageUsage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) != 0);
     if (old) pvkDestroySwapchainKHR(s_vk.device, old, NULL);
     s_vk.swapchain = VK_NULL_HANDLE;
-    if (r != VK_SUCCESS) { VK_LOG("vkCreateSwapchainKHR failed (VkResult %d)\n", (int)r); return -1; }
+    if (r != VK_SUCCESS) { ps3_problem("vulkan", "vkCreateSwapchainKHR failed (VkResult %d)", (int)r); return -1; }
     s_vk.swapchain = sc;
     s_shot.can_read_sc = (sci.imageUsage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT) != 0;   /* (rsx5) */
     s_shot.sc_bgra = fmt.format == VK_FORMAT_B8G8R8A8_UNORM || fmt.format == VK_FORMAT_B8G8R8A8_SRGB;
@@ -6541,7 +6601,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
         ps3_fc_end();
         if (r == VK_TIMEOUT || r == VK_NOT_READY) { vk_pt_skip(r); sc = 0; }
         else if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); sc = 0; }
-        else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { VK_LOG("vkAcquireNextImageKHR failed (VkResult %d)\n", (int)r); sc = 0; }
+        else if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) { ps3_problem("vulkan", "vkAcquireNextImageKHR failed (VkResult %d)", (int)r); sc = 0; }
     }
     if (sc) {
         /* [wide] the frame by its own shape in the window (the whole window at 16:9) */
@@ -6568,7 +6628,8 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
         g_vk_overlay_on_worker = 0;
         if (!ov)
             pvkCmdPipelineBarrier(cmd, b_stage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &b);
-        vk_film_record(cmd, cimg, cw, ch, s_shot.disp_bgra);
+        if (!vk_film_window()) vk_film_record(cmd, cimg, cw, ch, s_shot.disp_bgra, VK_IMAGE_LAYOUT_GENERAL);
+        else if (s_shot.can_read_sc) vk_film_record(cmd, s_vk.sc_images[idx], s_vk.sc_extent.width, s_vk.sc_extent.height, s_shot.sc_bgra, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
         vk_luma_record(cmd, cimg, cw, ch, s_shot.disp_bgra);   /* (glitch064) PS3RECOMP_VK_LUMALOG */
         /* (rsx5) a test's screenshot: what the window gets */
         if (s_shot.can_read_sc)
@@ -6592,7 +6653,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
     }
     /* Not shown (no swapchain, minimized, acquire failed): the frame is still
      * submitted -- its targets are read by later frames. */
-    if (pvkEndCommandBuffer(cmd) != VK_SUCCESS) VK_LOG("vkEndCommandBuffer failed\n");
+    if (pvkEndCommandBuffer(cmd) != VK_SUCCESS) ps3_problem("vulkan", "vkEndCommandBuffer failed");
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo si = { .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO, .commandBufferCount = 1, .pCommandBuffers = &cmd };
     if (sc) {
@@ -6634,7 +6695,7 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) vk_swapchain_lost();
     else if (r == VK_SUBOPTIMAL_KHR) vk_swapchain_suboptimal();
-    else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
+    else if (r != VK_SUCCESS) ps3_problem("vulkan", "vkQueuePresentKHR failed (VkResult %d)", (int)r);
 }
 static void vk_ss_present(const vk_image* di, u32 w, u32 h);   /* the saves' pictures (vk_saveshot.inc) */
 static void vk_ss_fence_done(VkFence fence);
@@ -6868,7 +6929,7 @@ static void vk_present_window_body(void)
     if (r == VK_TIMEOUT || r == VK_NOT_READY) { vk_pt_skip(r); return; }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) { vk_swapchain_lost(); return; }
     if (r != VK_SUCCESS && r != VK_SUBOPTIMAL_KHR) {
-        VK_LOG("vkAcquireNextImageKHR failed (VkResult %d)\n", (int)r); return;
+        ps3_problem("vulkan", "vkAcquireNextImageKHR failed (VkResult %d)", (int)r); return;
     }
 
     /* This submit is made by hand (it waits on the acquire semaphore). An open
@@ -6913,14 +6974,15 @@ static void vk_present_window_body(void)
           vk_overlay_draw(s_vk.cmd, idx, s_vk.sc_images[idx], s_vk.sc_extent, b.oldLayout, b_stage, b.srcAccessMask)))
         pvkCmdPipelineBarrier(s_vk.cmd, b_stage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0, NULL, 0, NULL, 1, &b);
     vk_gprof_stamp(GP_BLIT, s_vk.sc_extent.width, s_vk.sc_extent.height);
-    vk_film_record(s_vk.cmd, di->img, di_w, di_h, s_shot.disp_bgra);
+    if (!vk_film_window()) vk_film_record(s_vk.cmd, di->img, di_w, di_h, s_shot.disp_bgra, VK_IMAGE_LAYOUT_GENERAL);
+    else if (s_shot.can_read_sc) vk_film_record(s_vk.cmd, s_vk.sc_images[idx], s_vk.sc_extent.width, s_vk.sc_extent.height, s_shot.sc_bgra, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR);
     vk_luma_record(s_vk.cmd, di->img, di_w, di_h, s_shot.disp_bgra);   /* (glitch064) PS3RECOMP_VK_LUMALOG */
     if (s_shot.can_read_sc)                  /* (rsx5) a test's screenshot: what the window gets */
         vk_shot_record(s_vk.cmd, s_vk.sc_images[idx], VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
                        s_vk.sc_extent.width, s_vk.sc_extent.height, s_shot.sc_bgra, s_vk.fence);
     else
         vk_shot_record(s_vk.cmd, di->img, VK_IMAGE_LAYOUT_GENERAL, di_w, di_h, s_shot.disp_bgra, s_vk.fence);
-    if (pvkEndCommandBuffer(s_vk.cmd) != VK_SUCCESS) { VK_LOG("vkEndCommandBuffer failed\n"); return; }
+    if (pvkEndCommandBuffer(s_vk.cmd) != VK_SUCCESS) { ps3_problem("vulkan", "vkEndCommandBuffer failed"); return; }
 
     VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
     VkSubmitInfo si = {
@@ -6980,7 +7042,7 @@ static void vk_present_window_body(void)
     }
     if (r == VK_ERROR_OUT_OF_DATE_KHR) vk_swapchain_lost();
     else if (r == VK_SUBOPTIMAL_KHR) vk_swapchain_suboptimal();
-    else if (r != VK_SUCCESS) VK_LOG("vkQueuePresentKHR failed (VkResult %d)\n", (int)r);
+    else if (r != VK_SUCCESS) ps3_problem("vulkan", "vkQueuePresentKHR failed (VkResult %d)", (int)r);
     if (fif) vk_fif_advance();
 }
 
@@ -9661,6 +9723,8 @@ static int vk_eng_translate(const char* hlsl, int stage, VkShaderModule* out,
     if (!ok) {
         VK_LOG("engine: %s translation failed: %s\n",
                stage == RSX_SHADER_STAGE_VERTEX ? "vertex" : "fragment", s_g.log);
+        ps3_problem("shader", "a %s shader of the game does not compile: its draws are missing",
+                    stage == RSX_SHADER_STAGE_VERTEX ? "vertex" : "fragment");
     } else {
         VkShaderModuleCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
                                         .codeSize = (size_t)words * 4u, .pCode = s_g.spv };
@@ -9787,9 +9851,7 @@ static u32 vk_eng_pipeline_create_body(void* user, const char* vs_hlsl, const ch
     u32 slot = VK_ENG_MAX_PIPE;
     for (u32 i = 0; i < VK_ENG_MAX_PIPE; i++) if (!s_epipe[i].used) { slot = i; break; }
     if (slot == VK_ENG_MAX_PIPE) {
-        static int said;
-        if (!said++) VK_LOG("engine: all %u pipeline slots in use -- new pipelines fail, their draws are dropped\n",
-                            (unsigned)VK_ENG_MAX_PIPE);
+        ps3_problem("pipeline", "all %u places are in use: the draw is left out", (unsigned)VK_ENG_MAX_PIPE);
         rsx_lim_event(RSX_LIM_VK_PIPE, 0, "pipeline slots used up: the draw is dropped");
         return 0;
     }
@@ -12016,7 +12078,7 @@ static VkDescriptorSet vk_batch_alloc_set(void)
         VkDescriptorPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
                                            .maxSets = VK_BATCH_SETS, .poolSizeCount = 3, .pPoolSizes = ps };
         if (pvkCreateDescriptorPool(s_vk.device, &pci, NULL, &s_batch.dpool) != VK_SUCCESS) {
-            VK_LOG("batching: vkCreateDescriptorPool failed\n");
+            ps3_problem("vulkan", "batching: vkCreateDescriptorPool failed");
             s_batch.dpool = VK_NULL_HANDLE;
             return VK_NULL_HANDLE;
         }
@@ -12026,7 +12088,7 @@ static VkDescriptorSet vk_batch_alloc_set(void)
                                         .pSetLayouts = &s_g.set_layout };
     VkDescriptorSet set = VK_NULL_HANDLE;
     if (pvkAllocateDescriptorSets(s_vk.device, &dai, &set) != VK_SUCCESS) {
-        VK_LOG("batching: vkAllocateDescriptorSets failed after %u sets\n", s_batch.dsets);
+        ps3_problem("vulkan", "batching: vkAllocateDescriptorSets failed after %u sets", s_batch.dsets);
         return VK_NULL_HANDLE;
     }
     s_batch.dsets++;
@@ -13923,13 +13985,14 @@ static VkShaderModule vk_pass_module(const char* glsl, int stage, const char* wh
     u32 n = 0;
     if (rsx_glsl_to_spirv(glsl, stage, spv, VK_PASS_SPV_WORDS, &n, log, sizeof log) || !n) {
         VK_LOG("engine: %s shader failed: %s\n", what, log);
+        ps3_problem("shader", "%s does not compile", what);
         return VK_NULL_HANDLE;
     }
     VkShaderModuleCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
                                     .codeSize = (size_t)n * 4u, .pCode = spv };
     VkShaderModule m = VK_NULL_HANDLE;
     if (pvkCreateShaderModule(s_vk.device, &ci, NULL, &m) != VK_SUCCESS) {
-        VK_LOG("engine: %s: vkCreateShaderModule failed\n", what);
+        ps3_problem("shader", "%s: vkCreateShaderModule failed", what);
         return VK_NULL_HANDLE;
     }
     return m;
@@ -15670,7 +15733,7 @@ static int vk_barmem_heap_left(u32 heap, VkDeviceSize* left)
  * can be 32.0.31035.1003), so it is not used. AMD's proprietary driver reports the Adrenalin release in
  * VkPhysicalDeviceDriverProperties.driverInfo ("26.6.1 (LLPC)", AMD GPUOpen "Decoding Radeon Vulkan versions");
  * without it, the Vulkan driverVersion (major<<22 | minor<<12 | patch; 26.6.1 = 2.0.395, GPUOpen version table).
- * Logs it, and says it once in the in-game notice. PS3RECOMP_AMD_DRIVER_NOTICE=0 turns the notice off. */
+ * Logs that, and says it once in the in-game notice. PS3RECOMP_AMD_DRIVER_NOTICE=0 turns the notice off. */
 #define VK_AMD_FIXED_ADRENALIN_Y 26
 #define VK_AMD_FIXED_ADRENALIN_M 6
 #define VK_AMD_FIXED_ADRENALIN_P 1
@@ -15679,23 +15742,10 @@ static void vk_driver_check(void)
 {
     VkPhysicalDeviceProperties p;
     pvkGetPhysicalDeviceProperties(s_vk.phys, &p);
-    VkPhysicalDeviceDriverPropertiesKHR dr = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES_KHR };
-    int have = 0;
-    PFN_vkGetPhysicalDeviceProperties2KHR gp2 = (PFN_vkGetPhysicalDeviceProperties2KHR)
-        pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceProperties2KHR");
-    if (!gp2) gp2 = (PFN_vkGetPhysicalDeviceProperties2KHR)
-        pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceProperties2");
-    if (gp2 && vk_has_device_extension(s_vk.phys, VK_KHR_DRIVER_PROPERTIES_EXTENSION_NAME)) {
-        VkPhysicalDeviceProperties2KHR p2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2_KHR, .pNext = &dr };
-        gp2(s_vk.phys, &p2);
-        have = 1;
-    }
+    const VkPhysicalDeviceDriverPropertiesKHR dr = s_lost.props;       /* (vk_start_lines.inc: said in the log's first lines) */
+    const int have = s_lost.have_props;
     const unsigned dv = p.driverVersion;
-    snprintf(s_lost.gpu, sizeof s_lost.gpu, "%s", p.deviceName);       /* (#201) every maker's: the log and the message box */
-    snprintf(s_lost.drv, sizeof s_lost.drv, "%s %s (0x%08x)", have ? dr.driverName : "version", have ? dr.driverInfo : "", dv);
-    if (p.vendorID != 0x1002u) { VK_LOG("graphics driver: %s\n", s_lost.drv); return; }
-    VK_LOG("AMD driver: %s %s, Vulkan driverVersion %u.%u.%u (0x%08x)\n", have ? dr.driverName : "(unknown)",
-           have ? dr.driverInfo : "", dv >> 22, (dv >> 12) & 0x3ffu, dv & 0xfffu, dv);
+    if (p.vendorID != 0x1002u) return;
     /* only AMD's own Windows/Linux driver carries Adrenalin numbers; Mesa RADV does not */
     if (have && strncmp(dr.driverName, "AMD proprietary", 15) != 0 && strncmp(dr.driverName, "AMD open-source", 15) != 0) return;
     int old = -1, y = 0, m = 0, pa = 0;
@@ -15848,7 +15898,7 @@ static int vk_init_all(u32 width, u32 height, const char* title)
         ci.ppEnabledExtensionNames = NULL;
         ir = pvkCreateInstance(&ci, NULL, &s_vk.instance);
     }
-    if (ir != VK_SUCCESS) { VK_LOG("vkCreateInstance failed (VkResult %d)\n", (int)ir); return -1; }
+    if (ir != VK_SUCCESS) { ps3_problem("vulkan", "vkCreateInstance failed (VkResult %d)", (int)ir); return -1; }
     if (vk_load_instance_functions()) return -1;
     if (props2)
         s_vram.props2 = (PFN_vkGetPhysicalDeviceMemoryProperties2KHR)
@@ -16224,15 +16274,8 @@ pick:
                     : (nanp_how == 1 || nanp_how == 2) ? "off (the driver does not offer it)" : how_txt[nanp_how & 3],
                denorm == 1 ? "preserve" : denorm == 2 ? "ftz" : "driver default", fp);
     }
-    VK_LOG("GPU memory: %u MB (heap %d)%s\n", vk_vram_device_local_mb(), s_vram.dl_heap,
-           s_vram.budget_ok ? ", budget numbers on (VK_EXT_memory_budget)" : ", no budget numbers");
-    {   /* (specs, 2026-12-07) one [specs] line: the machine as the OS / CPU / driver report it, and what follows */
-        extern void ps3_host_specs_line(const char*, unsigned, int, unsigned, int, int);
-        VkPhysicalDeviceProperties sp;
-        pvkGetPhysicalDeviceProperties(s_vk.phys, &sp);
-        ps3_host_specs_line(sp.deviceName, sp.vendorID, sp.deviceType == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU,
-                            vk_vram_device_local_mb(), s_vram.budget_ok, vk_overlay_lowend_state());
-    }
+    VK_LOG("GPU memory: heap %d%s\n", s_vram.dl_heap, s_vram.budget_ok ? ", budget numbers on (VK_EXT_memory_budget)" : ", no budget numbers");
+    { extern void ps3_host_specs_line(int); ps3_host_specs_line(vk_overlay_lowend_state()); }      /* what follows from the machine, one line */
     if (vk_load_device_functions()) return -1;
     vk_ms_device_ready();                         /* [aa] the sample count in effect */
     if (s_vk.windowed && vk_load_wsi_device_functions())
@@ -16316,6 +16359,7 @@ pick:
         const vk_overlay_attach_info oi = {
             pvkGetInstanceProcAddr, s_vk.instance, s_vk.phys, s_vk.device, s_vk.queue_family, s_vk.queue,
             s_vk.window, s_vk.width, s_vk.height };
+        vk_start_screen();
         vk_overlay_attach(&oi);
         vk_driver_check();
         ps3_discord_start();                 /* [discord] Rich Presence once the window is up (PS3_DISCORD=0: off) */
@@ -16351,6 +16395,8 @@ static void vk_init_failed_message(int had_lib, int had_inst, int had_phys, cons
              " (the game's log lists them, from 0 on).",
              what, gpu && *gpu ? gpu : "(none found)");
     fprintf(stderr, "[RSX vulkan] FATAL for play: %s (graphics: %s)\n", what, gpu && *gpu ? gpu : "none");
+    ps3_problem("graphics driver", "%s", what);
+    ps3_problems_print();                    /* the ends below run no exit handlers */
     fflush(stderr);
 #ifdef _WIN32
     const char* quiet = getenv("PS3_NO_MSGBOX");
@@ -17135,6 +17181,7 @@ void rsx_vulkan_backend_present(void)
       s_io_ns += ps3_ft_now() - t0; }
     if (__builtin_expect(g_pc_debug_on, 0)) vk_debug_frame();   /* [debug] before the play log takes the totals */
     vk_playlog_frame();
+    ps3_play_line_frame(s_drs.on ? s_drs.last_gpu_ms : 0.0);
     ps3_rl_ach_frame();              /* RecompLauncher achievements: a no-op unless it started the game */
     vk_liveab_frame();               /* (ft1) PS3_LIVEAB (a call, no branch here: the function keeps its PGO profile) */
 }

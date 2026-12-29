@@ -37,6 +37,7 @@ static volatile unsigned long long s_fired_ms;
 volatile float g_gun_show_age = -1.0f, g_gun_show_way = -1.0f;
 static char s_dir[500], s_mark[600];
 volatile int g_gun_show_look = -1;                /* the right stick, the same */
+volatile unsigned g_film_buttons;                /* cellPad.c: buttons that a film's player holds */
 volatile int g_gun_show_stick = -1;              /* cellPad.c: x | y << 8, 128 = the middle; -1 = the player's own */
 static volatile int s_cam_on; static volatile float s_cam_yaw, s_cam_pitch, s_lift;
 void pc_guns_test_hold(uint16_t buttons);

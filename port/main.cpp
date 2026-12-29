@@ -30,6 +30,7 @@
 
 /* The lifter's generated header, which declares ppu_context and the function
  * table. It comes first: everything below is written against that struct. */
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 
 /* The Win32 names -- Sleep, GetTickCount64, CreateThread, InterlockedIncrement,
@@ -40,6 +41,9 @@
 #include "ps3emu/ps3_ftrace.h"   /* PS3_FTRACE: present spans */
 #include "ps3emu/ps3_framechain.h"
 #include "ps3emu/ps3_toggles.h"  /* PS3_TOGGLE_FILE: knobs switched while the game runs */
+#include "ps3emu/ps3_problems.h"
+#include "ps3emu/ps3_start_block.h"
+#include "edition.h"            /* which copy of the game this is */
 
 #include <stdint.h>
 #include <stdio.h>
@@ -79,6 +83,8 @@ void     lv2_init_syscalls(void);             /* the lv2 syscall table */
 void     cellPad_host_sdl_preinit(void);      /* Linux: SDL input before any other thread (#120) */
 void     ps3_stderr_relay_start(void);        /* stderr through our own buffer (runtime/platform/stderr_relay.c) */
 void     cellGame_init_from_paramsfo(const char* sfo_path);  /* libs/system/cellGame.c */
+const char* cellGame_get_title_id(void);
+void     ppu_fs_store_copy(const char* title_id);            /* runtime/ppu/ppu_fs.cpp */
 int      ppu_run(uint32_t entry_opd, uint32_t stack_top);
 /* toolkit ppu_loader.cpp (ppu-mem): the guest window's reservation, the hot ranges in large pages
  * with PS3_LARGE_PAGES; a toolkit without it links ppu_vm_reserve_plain below (the old one). */
@@ -420,6 +426,7 @@ static LONG WINAPI vm_commit_veh(EXCEPTION_POINTERS* ep)
                 spu_vm_pages_committed((uint32_t)((uintptr_t)page - base), 0x10000);
                 return EXCEPTION_CONTINUE_EXECUTION;
             }
+            ps3_problem("game memory", "Windows gives no more memory (error %lu) for the game's address %08X", GetLastError(), (unsigned)((uintptr_t)page - base));
         }
     }
     return EXCEPTION_CONTINUE_SEARCH;
@@ -573,9 +580,17 @@ static void prep_run(void)
 extern "C" void vk_overlay_settings_after_start(void);   /* engine libs/video/vk_overlay.cpp (GitHub #121) */
 #endif
 
+#ifndef PORT_VERSION                    /* port/CMakeLists.txt has it */
+#define PORT_VERSION "?"
+#endif
 int main(int argc, char** argv)
 {
     ps3_host_exit_arm();   /* before any other atexit: its handler runs last and ends the process */
+    ps3_problems_start();  /* the next: what went wrong is summed up at the end of the log */
+    {   const ps3_start_facts facts = { PORT_VERSION, ps3_edition_title(), ps3_edition_name(), ps3_edition_program(),
+                                        argc >= 2 && !strcmp(argv[1], "--prepare-shaders") ? "only the shaders are made" : NULL };
+        ps3_start_block(&facts); }
+    prep_env("PS3_PORT_VERSION", PORT_VERSION);         /* for F2 > About */
     ps3_fc_start();        /* PS3_FRAME_CHAIN */
     if (argc >= 2 && !strcmp(argv[1], "--prepare-shaders")) {
         prep_start();
@@ -587,10 +602,12 @@ int main(int argc, char** argv)
      * read nothing without them, and the menu saved nowhere */
     vk_overlay_settings_after_start();
 #endif
+    ps3_start_block_settings();
+    ps3_edition_say();
     { extern void frame_limit_init(void); frame_limit_init(); }     /* PS3RECOMP_FPS_CAP: 60 when nothing is set (frame_time.cpp) */
     { extern void picture_init(void); picture_init(); }             /* where the scene ends and the HUD begins (picture.cpp) */
-    { extern void camera_view_announce(void); camera_view_announce(); }     /* PS3_PC_CAMERA: motion vectors (camera_view.cpp) */
-    { extern void wide_view_announce(void); wide_view_announce(); }         /* PS3RECOMP_ASPECT: the picture's shape (wide_view.cpp) */
+    { extern void camera_view_announce(void); if (ps3_edition_has("motion")) camera_view_announce(); }     /* PS3_PC_CAMERA: motion vectors (camera_view.cpp) */
+    { extern void wide_view_announce(void); if (ps3_edition_has("shape")) wide_view_announce(); }         /* PS3RECOMP_ASPECT: the picture's shape (wide_view.cpp) */
     if (argc < 2) {
         if (s_prep) prep_say("The port's launcher (tools/play) was not found beside this program: the shaders could not be prepared.");
         else printf("usage: %s <PPU ELF>\n", argv[0]);
@@ -630,33 +647,32 @@ int main(int argc, char** argv)
     ps3_host_launcher_init();
     ps3_crash_arm();                    /* PS3_CRASH_REPORT: a fault that ends the program is written down */
 
-#ifndef PORT_VERSION                    /* port/CMakeLists.txt has it */
-#define PORT_VERSION "?"
-#endif
-    printf("=== ps3recomp game runner ===\n");
-    printf("inFAMOUS port %s\n", PORT_VERSION);
-    prep_env("PS3_PORT_VERSION", PORT_VERSION);         /* for F2 > About */
-
+    printf("=== ps3recomp game runner ===\n");         /* (tools/start_game.ps1 looks for it: the game came this far) */
 
     if (!alloc_guest_vm()) {
-        fprintf(stderr, "ERROR: could not allocate the guest address space\n");
+        ps3_problem("game memory", "the 4 GB of addresses for the game could not be reserved");
         return 1;
     }
 
     { extern void title_hooks_init(void); title_hooks_init(); }
     { extern void frame_time_init(void); frame_time_init(); }
-    { extern void texture_ahead_init(void); texture_ahead_init(); }     /* PS3_TEX_AHEAD (texture_ahead.cpp) */
+    { extern void texture_ahead_init(void); if (ps3_edition_has("textures-ahead")) texture_ahead_init(); }     /* PS3_TEX_AHEAD (texture_ahead.cpp) */
 
     uint32_t entry = ppu_load_elf(argv[1]);
     if (!entry) {
-        fprintf(stderr, "ERROR: could not load %s\n", argv[1]);
+        ps3_problem("game file", "%s, the game's program, could not be loaded", ps3_problem_file(argv[1]));
         if (s_prep) { prep_say("The game's program file could not be read: run the installer again."); return 2; }
         return 1;
     }
+    if (!ps3_edition_fits(vm_base + EA(0x0069CD80))) {     /* (stubs.cpp: the job module) */
+        ps3_problem("edition", "edition.txt beside the engine does not belong to this program (%s): run the installer again", ps3_edition_title());
+        if (s_prep) { prep_say("The engine and the game do not fit together: run the installer again."); return 2; }
+        return 1;
+    }
 
-    { extern void wide_view_init(void); wide_view_init(); }     /* the cameras for the picture's shape, before the game makes them */
+    { extern void wide_view_init(void); if (ps3_edition_has("shape")) wide_view_init(); }     /* the cameras for the picture's shape, before the game makes them */
     if (const char* e = getenv("PS3_PC_SHADOW_RINGS"); e && *e == '1')
-        inf2_shadowdist_install_at(0x00568338u);    /* F2 > Shadow distance works here, too (docs/SHADOWS.md). Off when not set, until it is tested */
+        if (ps3_edition_has("shadows-far")) inf2_shadowdist_install_at(EA(0x00568338));    /* F2 > Shadow distance works here, too (docs/SHADOWS.md). Off when not set, until it is tested */
     derive_vfs_root(argv[1]);
     printf("[boot] VFS root: %s\n", ppu_vfs_root);
     if (s_prep) prep_run();        /* --prepare-shaders ends here */
@@ -680,6 +696,7 @@ int main(int argc, char** argv)
         if (!found)
             snprintf(sfo, sizeof sfo, "%s/PS3_GAME/PARAM.SFO", ppu_vfs_root);
         cellGame_init_from_paramsfo(sfo);
+        ppu_fs_store_copy(cellGame_get_title_id());
     }
 
     ppu_recomp_register();   /* lifted function table -> address map */

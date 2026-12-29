@@ -18,6 +18,8 @@
 #include <string.h>
 #include <windows.h>
 
+void ps3_problem(const char* kind, const char* fmt, ...) { (void)kind; (void)fmt; }
+
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { if (fails++ < 20) { printf("FAIL %s:%d ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } } while (0)
 static unsigned long long rs = 88172645463325252ull;

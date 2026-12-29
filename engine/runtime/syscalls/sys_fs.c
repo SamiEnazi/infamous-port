@@ -6,6 +6,7 @@
 #include "../../libs/filesystem/edat.h"
 #include "../memory/vm.h"
 #include "../../include/ps3emu/host_write.h"
+#include "../../include/ps3emu/ps3_problems.h"
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -537,6 +538,9 @@ int64_t sys_fs_read(ppu_context* ctx)
     const unsigned long long gfs_t0 = ps3_gfs_now();
     size_t nread = fread(buf, 1, (size_t)size, f->fp);
     ps3_gfs_note(nread, gfs_t0);
+    if (nread < (size_t)size && ferror(f->fp))          /* (short at the file's end is no failure) */
+        ps3_problem("game file", "%s: %llu of %llu bytes read at %lld", ps3_problem_file(f->path), (unsigned long long)nread,
+                    (unsigned long long)size, pos_before);
     ps3_fswatch("sys_fs_read", f->path, pos_before, buf_addr, size, nread, (uint32_t)ctx->lr);   /* (ice) */
 
     /* PS3_FSTRACE=<n>: every nth read, the fd and the file offset it came from.
@@ -612,6 +616,8 @@ int64_t sys_fs_write(ppu_context* ctx)
     const void* buf = vm_to_host(buf_addr);
     size_t nwritten = host_write(f->fp, buf, (size_t)size);
     if (fflush(f->fp)) nwritten = 0;
+    if (nwritten != (size_t)size)
+        ps3_problem("disk", "%s: %llu of %llu bytes written", ps3_problem_file(f->path), (unsigned long long)nwritten, (unsigned long long)size);
 
     if (nwritten_addr != 0) {
         write_be64(nwritten_addr, (uint64_t)nwritten);

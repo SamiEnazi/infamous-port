@@ -1,9 +1,7 @@
 ﻿# RecompLauncher's setup step on Windows ("RecompLauncher.cmd --prepare", recomplauncher.json): tools\setup.ps1 without its window and
-# without questions. What it needs a yes to, the player has ticked in the launcher.
+# without questions.
 #   --game=<folder or .iso>   the player's copy; without it the one that this folder keeps (game\disc)
 #   --disc-key=<file>         the key of an encrypted disc image, or the license (.rap) of a copy from the PlayStation Store
-#   --accept-msvc-license     yes to the license of Microsoft's C++ files
-#   --dlss  --fidelityfx      yes to NVIDIA's, yes to AMD's license: the upscaler is fetched and built in
 #   --own-folders             for the port's own window (inFAMOUS.exe): the player's files stay in %APPDATA%\inFAMOUS-port, no recompdata, and
 #                             a game that is built already is looked through again
 # On its output: "progress <0..1> <text>", "wrong-input <id> <reason>" (the ids of recomplauncher.json's inputs), and Setup's own lines. The
@@ -86,9 +84,7 @@ try {
         if (-not [IO.File]::Exists((Join-Path $root $f))) { Stop-Step 70 "a part of the port is missing: $(Join-Path $root $f)" }
     }
     $given = Read-Words
-    $up = @("dlss", "fidelityfx" | Where-Object { $given[$_] })
-    $version = try { @([IO.File]::ReadAllLines((Join-Path $root "port-version.txt")))[1] } catch { "?" }
-    $with = "$version $($up -join ' ')".Trim()
+    $with = $version = try { @([IO.File]::ReadAllLines((Join-Path $root "port-version.txt")))[1].Trim() } catch { "?" }
     $made = "work\port\build\InfamousRecomp.exe", "work\port\build\SDL3.dll", "eboot\EBOOT.elf", "game\disc\PS3_GAME\PARAM.SFO"
     $whole = -not @($made | Where-Object { -not [IO.File]::Exists((Join-Path $root $_)) }).Count -and
              @("InfamousGame.dll", "InfamousGame_v2.dll" | Where-Object { [IO.File]::Exists((Join-Path $root "work\port\build\$_")) }).Count
@@ -109,7 +105,7 @@ try {
         [void][PortSetup.Power]::SetThreadExecutionState([uint32]2147483649)
     } catch {}
 
-    $more = @{ Answer = "no"; AcceptMsvcLicense = [bool]$given["accept-msvc-license"]; Upscalers = if ($up.Count -eq 2) { "yes" } elseif ($up.Count) { $up[0] } else { "no" } }
+    $more = @{ Answer = "no" }
     if ($given.game) { $more.Game = $given.game }
     if ($given["disc-key"]) { $more.DiscKey = $given["disc-key"] }
     $global:PortStop = 0; $global:PortStopText = ""

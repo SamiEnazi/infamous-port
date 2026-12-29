@@ -2,7 +2,7 @@
 # from their own disc by tools/build_module.py. tools/rebuild.py calls both.
 cmake_minimum_required(VERSION 3.20)
 # The port's version: here and nowhere else. The program says it in its log and on F2 > About; the zips of a release are named by it.
-project(InfamousRecomp VERSION 0.1.0 LANGUAGES C CXX DESCRIPTION "inFAMOUS (BCUS98119) for PC")
+project(InfamousRecomp VERSION 0.1.1 LANGUAGES C CXX DESCRIPTION "inFAMOUS for PC")
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -18,6 +18,11 @@ endif()
 
 # Not inFAMOUS 2: none of its hooks, native jobs or addresses (engine/include/ps3emu/ps3_title.h). For every file.
 add_compile_definitions(PS3_TITLE_INF2=0)
+
+# One program for every edition of the game: its addresses are in a table, filled from edition.txt at start
+# (engine/include/ps3emu/ps3_edition.h). title_addresses.h is beside title_values.h.
+add_compile_definitions(PS3_EDITION_TABLE=1)
+include_directories("${TITLE_DIR}")
 
 find_package(Python3 COMPONENTS Interpreter REQUIRED)
 
@@ -48,6 +53,7 @@ add_custom_command(
 add_executable(${PROJECT_NAME}
     main.cpp
     stubs.cpp
+    edition.cpp
     title_hooks.cpp
     frame_time.cpp
     mouse_camera.cpp
@@ -62,6 +68,7 @@ add_executable(${PROJECT_NAME}
     streets.cpp
     test_play.cpp
     test_story.cpp
+    film_player.cpp
     census.cpp
     cheats.cpp
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"

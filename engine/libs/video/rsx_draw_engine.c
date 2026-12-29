@@ -12197,6 +12197,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
             if (s_hs_live && hud && s_hud_after && display && eng_hud_in_world())
                 hs_draw = eng_hs_anchor(hvm, &layout, uploaded_hud_n(dc.n_verts, n_draw, indexed), &vp,
                                         W, H, &hs_ax, &hs_ay, fk);
+            if (__builtin_expect(!s_hs_pct, 0) && !hs_draw && s_hs_live && hud && s_hud_after && display) { hs_draw = 1; hs_ax = hs_ay = 0.0f; }      /* a film has none of it, texts and marks without a box neither */
             /* (GitHub #47) PS3RECOMP_WIDE_MAP (default 2, below; 0 = pinned, as before): in a frame of overlay alone (no
              * composite: menus), a depth-tested draw is 3D drawn through one of the title's cameras -- the pause
              * map's city -- and every camera's projection is wide (patches/port 0010: the constructor's width).

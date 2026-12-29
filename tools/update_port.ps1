@@ -233,7 +233,7 @@ function Install-NewVersion {
         elseif ($a.Length -ne $b.Length -or (Get-FileSha $a.FullName) -ne (Get-FileSha $b.FullName)) { $change.Add($f) }       # (the others keep their time: nothing is compiled again for them)
     }
     # The build takes every source file it finds, so what the new version does not have must not stay there
-    foreach ($d in "engine", "port", "natives", "titles") {
+    foreach ($d in "engine", "port", "natives", "titles", "ready") {
         if ([IO.Directory]::Exists("$From\$d")) { foreach ($f in @(Get-Under "$Root\$d")) { if (-not $all.Contains("$d\$f")) { $gone.Add("$d\$f") } } }
     }
     $dirs = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
@@ -260,10 +260,7 @@ function Install-NewVersion {
         [IO.File]::WriteAllText($going, "$was to $is`: in place`r`n")
         Say "$($change.Count) files changed, $($add.Count) are new, $($gone.Count) are not in this version any more$(if ($gone.Count) { ' (they are in work\left-over)' })"
 
-        # what the player said yes to at the first Setup; an upscaler that is there was wanted
-        $words = @("--prepare", "--own-folders") + @(if ((Read-State $Root).license) { "--accept-msvc-license" })
-        $words += @(if ([IO.File]::Exists("$before\game\nvngx_dlss.dll")) { "--dlss" }) + @(if ([IO.File]::Exists("$before\game\amd_fidelityfx_upscaler_vk.dll")) { "--fidelityfx" })
-        $code = Invoke-Script "$Root\tools\recomplauncher.ps1" $words 0.15
+        $code = Invoke-Script "$Root\tools\recomplauncher.ps1" @("--prepare", "--own-folders") 0.15
     } catch {
         $script:said = $_.Exception.GetBaseException().Message; $code = Get-StopCode $_
         Write-Log "$($script:said)`r`n$($_.ScriptStackTrace)"

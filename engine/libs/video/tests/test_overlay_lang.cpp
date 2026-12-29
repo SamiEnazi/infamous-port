@@ -16,6 +16,7 @@
 #include "../vk_overlay_words.h"
 #include <algorithm>
 #include <chrono>
+#include <initializer_list>
 #include <string>
 #include <vector>
 

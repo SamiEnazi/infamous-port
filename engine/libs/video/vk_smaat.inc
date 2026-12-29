@@ -317,7 +317,7 @@ static VkPipeline taa_pipeline(void)
     }
     if (vs) qvkDestroyShaderModule(P.dev, vs, NULL);
     if (fs) qvkDestroyShaderModule(P.dev, fs, NULL);
-    if (!pipe) PFX_LOG("[smaat] the resolve's pipeline failed\n");
+    if (!pipe) ps3_problem("pipeline", "SMAA T2x: refused");
     return pipe;
 }
 

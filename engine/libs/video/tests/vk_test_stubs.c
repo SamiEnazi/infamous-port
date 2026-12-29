@@ -6,7 +6,7 @@ F(cellPad_host_window_focus) F(cellPad_pace_now_us) F(gcm_dbg_spin) F(ilp_now_us
 F(ilp_present_peek) F(ilp_present_queued) F(ilp_present_shown) F(ilp_present_submitted) F(ilp_set_present_wait)
 F(ps3_aspect_game) F(ps3_aspect_wanted) F(ps3_aspect_can) F(ps3_aspect_follow) F(ps3_discord_start) F(ps3_fs_game_shaders) F(ps3_fs_game_shaders_at) F(ps3_hc_frame) F(ps3_stopped_hold)
 F(ps3_hc_session) F(ps3_host_specs_line) F(ps3_input_pace_on) F(ps3_label_written) F(ps3_liveab_present) F(ps3_ms)
-F(ps3_rl_ach_frame) F(ps3_stderr_relay_flush) F(rsx_snap_event) F(spu_edge_vp_set) F(spu_edge_vp_jitter) F(vk_dlss_active)
+F(ps3_rl_ach_frame) F(ps3_problem) F(ps3_problems_print) F(ps3_play_line_frame) F(ps3_stderr_relay_flush) F(rsx_snap_event) F(spu_edge_vp_set) F(spu_edge_vp_jitter) F(vk_dlss_active)
 F(vk_dlss_device_exts) F(vk_dlss_evaluate) F(vk_dlss_init) F(vk_dlss_instance_exts) F(vk_dlss_set_steps)
 F(vk_dlss_shutdown) F(vk_dlss_wanted) F(vk_dlss_reads_mask) F(vk_ffxup_evaluate) F(vk_ffxup_init) F(vk_ffxup_ready) F(vk_ffxup_set_max)
 F(vk_ffxup_shutdown) F(vk_ffxup_wanted) F(vk_overlay_attach) F(vk_overlay_draw) F(vk_overlay_event)

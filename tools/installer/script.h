@@ -1,4 +1,4 @@
-// script.h -- runs the port's own scripts (tools\*.ps1, and *.py with the Python that Setup has fetched) and follows what they say. The scripts do all the work; this program only starts them,
+// script.h -- runs the port's own scripts (tools\*.ps1, and *.py with the Python that comes with the download) and follows what they say. The scripts do all the work; this program only starts them,
 // in a console window of their own, minimized to the taskbar, and reads their lines.
 #pragma once
 #include <map>
@@ -42,5 +42,4 @@ private:
 
 std::wstring Wide(const std::string& utf8);
 bool StartProgram(const std::string& exe, const std::string& args, const std::string& folder);
-bool HasNvidiaCard();
 bool GameWindowIsUp();                 // the game's own window

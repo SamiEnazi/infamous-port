@@ -11,6 +11,7 @@
 #include "ps3emu/ps3_module.h"
 #include "ps3emu/ps3_title.h"
 #include "ps3emu/ps3_cpu.h"
+#include "ps3emu/ps3_problems.h"
 #include "ps3_module_vars.h"   /* (force-included as well; the guard makes it once) */
 
 #if defined(_WIN32)
@@ -207,6 +208,7 @@ static void fail_message(const char* path)
              "to build it for this version.",
              path ? path : "(linked in)", s_why);
     fprintf(stderr, "[module] FAILED: %s: %s\n", path ? path : "(linked in)", s_why);
+    ps3_problem("game module", "%s could not be used", path ? ps3_problem_file(path) : "the one linked in");
     fflush(stderr);
 #if defined(_WIN32)
     const char* quiet = getenv("PS3_NO_MSGBOX");
@@ -298,7 +300,7 @@ static const char* pick_module_file(void)
              "Run Setup again: on this PC it builds the version for processors without AVX2 (%s). "
              "It runs slower, but it runs.",
              c->brand, c->missing_v3, PS3_MODULE_FILE_V2);
-    fprintf(stderr, "[cpu] FAILED: no module for this processor without AVX2 (no %s)\n", PS3_MODULE_FILE_V2);
+    ps3_problem("game module", "none for this processor without AVX2 (no %s)", PS3_MODULE_FILE_V2);
     fflush(stderr);
 #if defined(_WIN32)
     const char* quiet = getenv("PS3_NO_MSGBOX");

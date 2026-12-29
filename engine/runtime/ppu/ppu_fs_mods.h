@@ -96,6 +96,7 @@
 #include <tuple>
 #include <array>
 #include <deque>
+#include <initializer_list>
 #include <vector>
 #include <ctype.h>
 #include "ps3emu/ps3_game_mods.h"

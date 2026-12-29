@@ -62,9 +62,7 @@ def find_llvm(host, llvm):
     try:
         sys.path.insert(0, os.path.join(ROOT, "tools"))
         import port_paths
-        p = port_paths.get("llvm", required=False)
-        if p:
-            cands.append(p)
+        cands += [p for p in (port_paths.ready_llvm(), port_paths.get("llvm", required=False)) if p]
     except Exception:
         pass
     exe = ".exe" if IS_WIN else ""

@@ -108,6 +108,9 @@ def run(args, doing="", env=None, quiet=False):
                 heard[0] = time.time()
                 progress(m[1] if m[1] is not None else f"{doing}: {m[2]} of {m[3]}")
                 continue
+            if m := re.match(r"\s*log: (.*)", line):                        # for the log alone
+                note(m[1])
+                continue
             if line.startswith("{"):
                 note(line)
                 answer = json.loads(line)
@@ -643,7 +646,13 @@ def main(argv=None):
     if os.path.isfile(path):
         os.replace(path, os.path.join(LOGS, "setup-before.log"))        # (the one with the fault, when Setup is started again)
     log = open(path, "w", encoding="utf-8", errors="replace")
-    note(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {ROOT}, {' '.join(os.uname())}, {os.confstr('CS_GNU_LIBC_VERSION')}")
+    note(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {ROOT}")
+    try:                                                                # what PC this is, as in a report (nobody's name, not the PC's)
+        import report_linux
+        for fact in report_linux.this_pc().splitlines():
+            note("  " + fact)
+    except Exception as e:                                              # (the log is no reason to stop)
+        note(f"  what PC this is could not be found out: {e}")
     import fcntl
     lock = open(os.path.join(ROOT, "work", "setup.lock"), "w")
     try:

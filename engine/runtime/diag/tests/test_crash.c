@@ -6,6 +6,7 @@ uint8_t* vm_base;
 static char s_dir[600];
 int ps3_savedata_busy(void) { return 0; }
 void ps3_stderr_relay_flush(unsigned ms) { (void)ms; }
+int ps3_problems_text(char* to, int size) { return snprintf(to, (size_t)size, "[problems] none\n"); }
 uint32_t ppu_function_of(uintptr_t code) { (void)code; return 0; }
 void ppu_crash_where(char* to, int size) { snprintf(to, (size_t)size, "a thread of the port"); }
 const char* ps3_stopped_dir_get(void) { return s_dir; }
@@ -30,7 +31,7 @@ static int one(const char* self, const char* what, DWORD code, const char* says)
     if (f) fclose(f);
     char user[128] = "";
     GetEnvironmentVariableA("USERPROFILE", user, sizeof user);
-    const int ok = !w && got == code && strstr(text, says) && strstr(text, "the calls that led there") && strstr(text, "files in the process") &&
+    const int ok = !w && got == code && strstr(text, says) && strstr(text, "the calls that led there") && strstr(text, "files in the process") && strstr(text, "[problems] none") &&
                    (!user[0] || !strstr(text, user));
     printf("[%s] %-6s exit %08lX, %u bytes\n", ok ? "ok" : "FAIL", what, got, (unsigned)n);
     return !ok;

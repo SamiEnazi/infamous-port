@@ -195,6 +195,41 @@ class Environment(Case):
         os.rename(self.p("vc14.1"), self.p("vc14.2"))
         self.assertIsNone(vsenv._cached_env(bat))
 
+    def test_made_with_another_msvc(self):
+        """what was compiled with a newer Visual Studio's headers is made again; without a word about it, as v0.1.0 left it, too"""
+        now = {"VCToolsVersion": "14.38.33130"}
+        def folder(name, said="", mark=""):
+            self.put(name + "/CMakeCache.txt", "x"); self.put(name + "/build.ninja", "x")
+            if said:
+                self.put(name + "/CMakeFiles/3.31.3/CMakeCXXCompiler.cmake", f'set(CMAKE_CXX_SIMULATE_VERSION "{said}")\n')
+            if mark:
+                self.put(name + "/msvc.txt", mark + "\n")
+            fits = vsenv.toolset_fits(self.p(name), now)
+            self.assertEqual(fits, os.path.isfile(self.p(name, "build.ninja")))
+            with open(self.p(name, "msvc.txt")) as f:
+                self.assertEqual(f.read().strip(), "14.38.33130")
+            self.assertTrue(vsenv.toolset_fits(self.p(name), now))
+            return fits
+        self.assertFalse(folder("newer", "19.44"))
+        self.assertTrue(folder("same", "19.38"))
+        self.assertTrue(folder("without a cl.exe", "19.33"))
+        self.assertTrue(folder("nothing said"))
+        self.assertTrue(folder("marked", "19.33", "14.38.33130"))
+        self.assertFalse(folder("marked newer", "19.33", "14.44.35207"))
+        self.assertTrue(vsenv.toolset_fits(self.p("not there yet"), now))
+        self.assertTrue(vsenv.toolset_fits(self.p("Linux"), {}))
+
+    def test_a_visual_studio_is_not_looked_for(self):
+        """Setup brings its own C++ files: one that is on the PC counts only when it was set on purpose"""
+        for n in ("PORT_VCVARS", "PORT_ONLY_CACHE"):
+            was = os.environ.pop(n, None)
+            self.addCleanup(lambda n=n, was=was: os.environ.__setitem__(n, was) if was else os.environ.pop(n, None))
+        self.addCleanup(setattr, port_paths, "CONFIG", port_paths.CONFIG)
+        port_paths.CONFIG = self.p("none.json")
+        self.assertIsNone(port_paths.get("vcvars", required=False))
+        os.environ["PORT_VCVARS"] = "x"
+        self.assertEqual(port_paths.get("vcvars"), "x")
+
     def test_other_projects(self):
         """_CL_ and the like, set for something else on this PC, do not reach the compiler"""
         for k, v in dict(PORT_LLVM=self.d, _CL_="/Zp1", CXXFLAGS="-m32", PORT_VCVARS="x").items():

@@ -152,7 +152,9 @@ class Editions(unittest.TestCase):
         self.assertEqual(code, 0)
         with open(os.path.join(self.d, "out", "title.json"), encoding="utf-8") as f:
             self.assertEqual(json.load(f), self.title)
-        self.assertEqual(sorted(os.listdir(os.path.join(self.d, "out"))), ["report.txt", "title.json"])      # nothing else: titles/ and the sources as they are
+        self.assertEqual(sorted(os.listdir(os.path.join(self.d, "out"))), ["edition.txt", "report.txt", "title.json"])      # nothing else: titles/ and the sources as they are
+        with open(os.path.join(self.d, "out", "edition.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read(), "title BCUS98119\nedition %s\n" % self.title["edition"])         # no address: the engine has them
 
     def test_the_same_program_under_another_id(self):
         e = self.of(self.data, "BCAS20074")
@@ -160,6 +162,8 @@ class Editions(unittest.TestCase):
         self.assertTrue(e.plain)
         self.assertEqual({k for k in t if t[k] != self.title.get(k)}, {"title_id", "edition", "saves", "heat"})
         self.assertEqual(t["saves"]["prefix"], "BCAS20074_INFAMOUS_")
+        self.assertEqual(e.engine_file().split("\n")[0], "title BCAS20074")
+        self.assertNotIn("\nat ", e.engine_file())
 
     def test_against_itself(self):
         p, us = ed.Program(self.data), ed.shape()
@@ -184,9 +188,15 @@ class Editions(unittest.TestCase):
                     if x.lastgroup:
                         a, b = int(x[x.lastgroup], 16), int(y[y.lastgroup], 16)
                         wrong += b != (to(a) if x.lastgroup == "f" or e.address_in(path, a) else a) and a < e.us.end
-                if path != ed.MENU:
-                    self.assertEqual(ed.TOKEN.sub(lambda x: "?" if x.lastgroup else x[0], old), ed.TOKEN.sub(lambda x: "?" if x.lastgroup else x[0], new))
+                self.assertEqual(ed.TOKEN.sub(lambda x: "?" if x.lastgroup else x[0], old), ed.TOKEN.sub(lambda x: "?" if x.lastgroup else x[0], new))
         self.assertEqual(wrong, 0)
+        lines = [x.split() for x in e.engine_file().split("\n")]                # what the engine reads: every address it asks for, once, in order
+        at = [(int(x[1], 16), int(x[2], 16)) for x in lines if x and x[0] == "at"]
+        self.assertEqual([a for a, _ in at], ed.engine_addresses(ed.ROOT))
+        self.assertGreater(len(at), 200)
+        self.assertEqual([hex(a) for a, b in at if b != to(a) and a < e.us.end and not e.us.first_end <= a < e.us.data], [])
+        self.assertEqual([x[1] for x in lines if x and x[0] == "language"], [n[0] for n in e.languages])
+        self.assertEqual([x for x in lines if x and x[0] == "off"], [])
         self.assertEqual([n[0] for n in e.languages], ["french", "italian", "german", "spanish", "dutch"])      # the list the program has for this ID
         out = os.path.join(self.d, "out")
         t = e.write(out)
@@ -232,15 +242,49 @@ class Editions(unittest.TestCase):
 
     def test_a_part_is_left_out(self):
         e = self.of(self.made.word(self.made.place_in(0x0006D8E8), lambda w: w ^ 4))
-        self.assertIn("the mouse turns the camera itself", [x[0] for x in e.off])
-        text = "".join(e.rewritten(f, ed.read(ed.ROOT, f)) for f in ed.CALLERS)
-        self.assertNotRegex(text, r"\n\s*mouse_camera_init\(")
-        self.assertIn("[edition] not with this edition of the game: the mouse", text)
-        self.assertIn("0xFF06D8E8", e.rewritten("port/mouse_camera.cpp", ed.read(ed.ROOT, "port/mouse_camera.cpp")))
+        self.assertIn("mouse", [x[0] for x in e.off])
+        self.assertIn("the mouse turns the camera itself", e.report())
+        said = e.engine_file().split("\n")
+        self.assertIn("off mouse", said)                                       # port/title_hooks.cpp asks before it starts one
+        self.assertIn("at 0006D8E8 FF06D8E8", said)                            # and nobody ever comes by there
+
+    def other_variable(self, variable, by=4):
+        """One of the functions that use a variable takes another one: which it is, is not certain any more"""
+        m = self.made
+        users = [x for x in m.functions if any(a == variable for _, a in x[3])]
+        self.assertGreater(len(users), 1)
+        s, _, _, refs = users[0]
+        return m.word(s + 4 * next(k for k, a in refs if a == variable), lambda w: w & 0xFFFF0000 | (w + by) & 0xFFFF)
+
+    def test_a_variable_that_only_pc_functions_use(self):
+        """Not found: its PC functions are off, the game's own run, and everything else stays."""
+        variable = 0x00766EF0                                                  # natives/main/path_search.cpp
+        e = self.of(self.other_variable(variable))
+        self.assertIn(variable, e.lost)
+        self.assertEqual(e.missing, [])
+        self.assertIn(("path_search", None), e.natives_off.values())
+        self.assertLess(len(e.natives_off), 20)
+        rows = lambda text: {x[2] for x in ed.ROW.finditer(text)}
+        old = ed.read(ed.ROOT, ed.MAIN_THREAD)
+        self.assertEqual(rows(old) - rows(e.rewritten(ed.MAIN_THREAD, old)), {n for n, _ in e.natives_off.values()})
+        self.assertRegex(e.report(), r"(?m)^off: the PC function path_search \(.*because a variable of it was not found$")
+        self.assertEqual(self.run_main(self.other_variable(variable))[0], 0)
+
+    def test_the_main_loop_may_be_another(self):
+        """It is a big function that every edition may change: the one place in it that the port needs is found by what it calls."""
+        i = ed.bisect.bisect_right(self.made.starts, 0x00192E30) - 1
+        s, n, _, refs = self.made.functions[i]                                 # (the first value it loads as a number: another one)
+        taken = {k for k, _ in refs}
+        at = next(s + 4 * k for k in range(n) if k not in taken and self.made.p.u32(s + 4 * k) >> 16 & 0xFC1F == 0x3800)
+        e = self.of(self.made.word(at, lambda w: w ^ 4))
+        self.assertIn(i, e.m.changed)
+        self.assertEqual((e.where(0x00192E30), e.off), (self.made.to(0x00192E30), []))
 
     def test_without_something_needed_it_is_refused(self):
         code, said = self.run_main(self.made.word(self.made.place_in(0x003AA840), lambda w: w ^ 4))
         self.assertEqual(code, 3)
+        with open(os.path.join(self.d, "out", "report.txt"), encoding="utf-8") as f:
+            self.assertRegex(f.read(), r"(?m)^not found, and the port cannot do without: 003AA840, for port/title_hooks\.cpp")
         self.assertRegex(said, r"^The port cannot use this edition of inFAMOUS yet \(BCES00220\): .*\.$")
         self.assertFalse(os.path.exists(os.path.join(self.d, "out", "title.json")))
 

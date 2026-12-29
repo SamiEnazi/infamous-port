@@ -7,6 +7,7 @@
  * Not from the file: how many blast shards and districts the player has. The file's list of shards also holds those that a
  * mission gave, which the game does not count, and a district needs the game's own tables. The game writes both numbers
  * into PARAM.SFO's text, so only the totals are given here and the list takes the rest from there (pc_saves.h). */
+#include "../../include/ps3emu/ps3_edition.h"
 #include "../../include/ps3emu/pc_saves.h"
 #include <stdint.h>
 #include <string.h>
@@ -15,7 +16,9 @@ extern uint8_t* vm_base;
 extern unsigned char g_ppu_st_pmap[1u << 20];            /* 0 = no page of the game's memory (runtime/spu/spu_coherency.c) */
 
 enum { S1_VERSION = 46, S1_POWERS = 20, S1_PAIRS = 1000, S1_NODES = 4096, S1_STUNTS = 21, S1_DROPS_ALL = 32, S1_SHARDS_ALL = 350, S1_DISTRICTS_ALL = 84 };
-enum { PROGRESS = 0x007D5F94, WORLD = 0x00915DB0 /* 0 = no world */, IMAGE1_END = 0x009EF000 };
+#define PROGRESS     EA(0x007D5F94)
+#define WORLD        EA(0x00915DB0)
+#define IMAGE1_END   EA(0x009EF000)         /* 0 = no world */
 enum { D_KARMA = 4, D_XP = 8, D_XP_TOTAL = 12, D_POWERS = 16, D_PAIRS = 96, D_PAIRS_N = 100, D_DIFFICULTY = 160, D_PLAYED = 232, D_STUNTS = 253 };
 #define KARMA1_END 800.0f
 

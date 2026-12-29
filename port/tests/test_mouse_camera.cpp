@@ -8,6 +8,8 @@
 
 uint8_t* g_mem;
 int g_writes;
+bool film_player_on(void) { return false; }                    /* (nobody plays by himself here) */
+void film_player_look(uint32_t, float*, float*) {}
 
 namespace {
 

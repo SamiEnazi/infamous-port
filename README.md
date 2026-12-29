@@ -149,13 +149,14 @@ old PC: if you play on one, your numbers are welcome.
   [Which copies we have tried](#which-copies-work)
 - **Windows 10 or 11** (64-bit), or [64-bit Linux](#install-on-linux-and-steam-deck), and a graphics card with a current Vulkan driver.
 - **A 64-bit processor with SSE4.2** (Intel from 2009, AMD from 2011 on). AVX2 is faster, but not needed: Setup builds the right version for yours.
-- **About 13 GB of free space** while it installs (about 8 GB afterwards) and an internet connection: Setup downloads 1.1 to 1.6 GB.
+- **About 10 GB of free space** while it installs (about 7 GB afterwards; on Linux 13 GB and 8 GB) and an internet connection: Setup gets about 200 MB from Sony
+  (on Linux 2.3 GB, the build tools too).
 
 ## Install in 3 steps
 
 1. Download **`inFAMOUS-port-v…-Windows-x64.zip`** from the [latest release](../../releases/latest) and unpack the whole zip into a folder of its own, for example
    `C:\Games\inFAMOUS`. Not into *Program Files*, OneDrive or a network drive.
-2. Double-click **`inFAMOUS.exe`** and drop your copy of the game on it, or choose it. Accept Microsoft's license, tick DLSS or FSR 3.1 if you want them, press **INSTALL!**
+2. Double-click **`inFAMOUS.exe`** and drop your copy of the game on it, or choose it. Press **INSTALL!**
 3. Press **PLAY!**
 
 That's all. The first start picks the quality for your PC. **Alt+Enter** makes it fullscreen, **F2** opens the menu.
@@ -166,8 +167,8 @@ has the main settings on the game's page and keeps your saves through updates. A
 **You would rather not start an unsigned program?** `Setup.cmd` does the same in a plain text window, and `Play inFAMOUS.cmd` starts the game. The source of `inFAMOUS.exe` is in
 [tools/installer](tools/installer).
 
-On the test PC, Setup took **7.5 minutes** from an empty folder to the finished game, shaders included; the downloads come on
-top. A slower PC needs longer. If you close the window or something fails, start it again: it goes on where it stopped.
+On the test PC, Setup took **8 minutes** from an empty folder to the finished game, downloads and shaders included. A slower PC
+needs longer. If you close the window or something fails, start it again: it goes on where it stopped.
 
 <details>
 <summary>What Setup does, step by step</summary>
@@ -176,17 +177,15 @@ top. A slower PC needs longer. If you close the window or something fails, start
 2. It copies the game (5.7 GB) into the port's folder. Your copy stays as it is. For the European disc it also gets the game's official update from Sony (8 MB).
 3. It decrypts the game's program. Three small files of the PS3's system software are needed, too. They come from Sony's own servers (197 MB,
    deleted again).
-4. It downloads the build tools into the port's folder and checks each file. If there is no Visual Studio 2022 with C++ on the PC, it needs files of
-   Microsoft (about 400 MB) and asks you to accept their license.
-5. It offers NVIDIA DLSS and AMD FSR 3.1 (96 MB, from their makers' pages on GitHub, under their makers' licenses). A no is fine.
-6. It translates and compiles the game, and makes the shaders for your graphics card.
+4. It puts the engine in place. That one is finished in the download, with NVIDIA DLSS and AMD FSR 3.1 beside it. You need no Visual Studio and no
+   build tools.
+5. It translates the game and compiles it for your processor, with a small compiler that is in the download, and makes the shaders for your graphics card.
 
 - **An encrypted disc image:** put its key beside it with the same name (`game.iso` and `game.dkey`), otherwise Setup asks for it. The
   port has no keys.
 - **The PlayStation Store version:** its program only opens with your own license, a `.rap` file. Put it beside the `.pkg` or into the game's folder, otherwise Setup asks for it.
 - **The system software by hand:** if Sony's servers cannot be reached from your PC, put `PS3UPDAT.PUP` of version 4.93 into a folder
   `Sony files` beside `Setup.cmd`. It is checked, used and left as it is.
-- `tools-cache` and `deps` can be deleted afterwards. An update of the port needs them again.
 - `Setup.cmd -CheckOnly` only says whether everything is there. The other options are at the top of [tools/setup.ps1](tools/setup.ps1).
 
 </details>
@@ -373,7 +372,8 @@ a disc. The port can't give you the game, and please don't ask for it in the iss
 |---|---|
 | **US disc** (`BCUS98119`) | Works. It is the one we play and test with. |
 | **European disc** (`BCES00220`) | Setup builds its program, and the game plays, saves and loads, on Windows and Linux. But we do not have this disc: we tried it with the US disc's files. Setup adds the game's official update 01.02 by itself (8 MB, from Sony). |
-| **Asian and Japanese discs, the PlayStation Store version** | Nobody has tried one yet. Setup takes them and looks at the game's program first. If the port does not fit it, it says so and builds nothing. |
+| **PlayStation Store version** (`NPUA80480`) | v0.1.0 refused it. Since v0.1.1 Setup is far less strict, but we do not have this copy and wait for somebody to confirm it. |
+| **Asian and Japanese discs** | Nobody has tried one yet. Setup takes them and looks at the game's program first. If the port does not fit it, it says so and builds nothing. |
 
 A folder has to be decrypted. The license of a Store copy (`.rap`) is in RPCS3's `dev_hdd0/home/00000001/exdata`. Saves belong to their edition: a European copy does not see the saves of an American one.
 
@@ -399,7 +399,7 @@ Delete the port's folder. `%APPDATA%\inFAMOUS-port` has your saves and settings,
 in the port's folder, your saves in `recompdata`, too: copy them first if you want to keep them.
 
 **Does it send anything?**
-No. The port tells the game that there is no network, and sends nothing about you or your PC. Setup downloads from GitHub, Sony, Microsoft and the makers of the build
+No. The port tells the game that there is no network, and sends nothing about you or your PC. Setup downloads from Sony and GitHub, on Linux also from the makers of the build
 tools, and the start of the game asks GitHub whether there is a newer version (F2 turns that off).
 
 ## The first version: play it, and tell us
@@ -419,7 +419,7 @@ It is stable in our tests. But few people have played it so far, and nobody has 
 - **Windows 10,** a PC with 8 GB of memory, a slow hard disk, a real processor without AVX2, a real old PC with four cores. The port is
   prepared for all of them, but none has tried it.
 - **Every copy but the US disc.** The European disc was only tried with the US disc's files, the others not at all: see [Which copies work?](#which-copies-work)
-- **Setup with a real disc image,** and on a PC that never had Visual Studio.
+- **Setup with a real disc image.**
 - **The new save list,** with pictures and more than nine saves: tested with many saves, but little in the game itself.
 - **Speakers in 5.1 and 7.1,** and most kinds of controllers.
 - **Starting it from Steam.**
@@ -453,6 +453,8 @@ Made the same way, and further along: the **[inFAMOUS 2 port](https://github.com
 | `tools/` | Setup, the start script, the build and the tests |
 
 **Work on the port** is welcome: pull requests are read before they are merged. The documents in [`docs/`](docs/) say how each part works and what was measured.
+With the source alone, `Setup.cmd -FromSource` compiles the engine on your PC, too. It downloads the build tools for that (about 1.6 GB) and asks for Microsoft's license. The finished
+engine is in the Windows zip, `ready/`.
 
 ## Thanks and licences
 
@@ -465,8 +467,9 @@ Made the same way, and further along: the **[inFAMOUS 2 port](https://github.com
 - **Libraries,** each under its own licence (in `engine/third_party/`): [Dear ImGui](https://github.com/ocornut/imgui), [SMAA](https://github.com/iryoku/smaa), AMD FSR 1, FSR 2 and CAS,
   NVIDIA FXAA, [SDL_GameControllerDB](https://github.com/mdqinc/SDL_GameControllerDB), at3_standalone (LGPL-2.1), [Lua](https://www.lua.org),
   [Recomp Achievements](https://recomplauncher.com/achievements) (its own licence).
-- **Downloaded by Setup,** under their own licences: LLVM, CMake, Ninja, Python, [SDL3](https://libsdl.org), [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers),
-  [glslang](https://github.com/KhronosGroup/glslang), Microsoft's C++ files, and, if you want them, NVIDIA DLSS and AMD FSR 3.1. DLSS and FSR 3.1 are their makers', not this project's.
+- **In the Windows download, in `ready/`,** under their own licences, which lie beside them: [SDL3](https://libsdl.org), [glslang](https://github.com/KhronosGroup/glslang), NVIDIA DLSS,
+  AMD FSR 3.1, [LLVM](https://llvm.org) (the part that compiles your game), [Python](https://www.python.org) and pycryptodome. DLSS and FSR 3.1 are their makers', not this project's.
+- **Downloaded by Setup on Linux:** LLVM, CMake, Ninja, SDL3, [Vulkan-Headers](https://github.com/KhronosGroup/Vulkan-Headers) and glslang, each under its own licence.
 - **Fonts:** [Noto Sans](https://github.com/notofonts/latin-greek-cyrillic), [Noto Sans Arabic](https://github.com/notofonts/arabic), [Anton](https://github.com/googlefonts/AntonFont) and
   [Comic Neue](https://github.com/crozynski/comicneue), under the SIL Open Font License 1.1
   ([`assets/fonts/`](assets/fonts/)).

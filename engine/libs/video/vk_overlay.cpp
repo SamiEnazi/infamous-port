@@ -29,6 +29,7 @@
 
 #include "../../include/ps3emu/ps3_settings.h"
 #include "../../include/ps3emu/ps3_small_file.h"
+#include "../../include/ps3emu/ps3_problems.h"
 #include "../../include/ps3emu/ps3_game_options.h"   /* the game's own options that have a row here */
 #include "../../include/ps3emu/ps3_liveab.h"   /* (ft1) PS3_LIVEAB=PS3_OVERLAY_HUD=<a>|<b>: the HUD flipped in-run */
 #include "../../include/ps3emu/ps3_title_view.h"   /* (dofov) the Depth of field page: does the title tell gameplay from cutscenes */
@@ -457,10 +458,8 @@ static struct StartEnv {
             const DWORD r = h ? WaitForSingleObject(h, 20000) : WAIT_OBJECT_0;
             if (h) CloseHandle(h);
             _putenv_s("PS3_RESTART_WAIT_PID", "");
-            wchar_t cwd[1024];
-            if (!GetCurrentDirectoryW(1024, cwd)) cwd[0] = 0;
-            fprintf(stderr, "[restart] restart #%s: pid %lu, the old game (pid %lu) %s; cwd %ls\n", getenv("PS3_RESTARTED") ? getenv("PS3_RESTARTED") : "?",
-                    (unsigned long)GetCurrentProcessId(), (unsigned long)pid, r == WAIT_OBJECT_0 ? "has ended" : "still runs after 20 s", cwd);
+            fprintf(stderr, "[restart] restart #%s: pid %lu, the old game (pid %lu) %s\n", getenv("PS3_RESTARTED") ? getenv("PS3_RESTARTED") : "?",
+                    (unsigned long)GetCurrentProcessId(), (unsigned long)pid, r == WAIT_OBJECT_0 ? "has ended" : "still runs after 20 s");
         }
         if (LPWCH e = GetEnvironmentStringsW()) {
             const wchar_t* b = e;
@@ -492,11 +491,10 @@ static void preload(void)
     const char* p = getenv("PS3_OVERLAY_INI");
     if (p) snprintf(s_ini_path, sizeof s_ini_path, "%s", p);   /* "" = none */
     else default_ini_path(s_ini_path, sizeof s_ini_path);
-    int applied = 0, kept = 0;
     bool in_file[V_N] = {};
     if (s_ini_path[0]) {
         FILE* f = ps3_small_open(s_ini_path, &s_ini_held);
-        if (s_ini_held) fprintf(stderr, "[overlay] %s cannot be read: the defaults for this start, and it stays as it is\n", s_ini_path);
+        if (s_ini_held) ps3_problem("settings", "%s cannot be read, another program holds it: the defaults for this start, and it stays as it is", ps3_problem_file(s_ini_path));
         if (f) {
             char line[512];
             while (fgets(line, sizeof line, f)) {
@@ -523,9 +521,8 @@ static void preload(void)
                     snprintf(s_extra[s_n_extra][1], sizeof s_extra[0][1], "%s", v);
                     s_n_extra++;
                 }
-                if (getenv(k)) { kept++; continue; }
+                if (getenv(k)) continue;
                 ps3_setting_setenv(k, v);
-                applied++;
             }
             fclose(f);
         }
@@ -533,7 +530,6 @@ static void preload(void)
     /* PS3_OVERLAY_DEFAULTS="K=V;K=V": a launcher's defaults, below the file. */
     if (const char* d = getenv("PS3_OVERLAY_DEFAULTS")) {
         char buf[1024];
-        int n = 0;
         snprintf(buf, sizeof buf, "%s", d);
         for (char* tok = strtok(buf, ";"); tok; tok = strtok(NULL, ";")) {
             char* eq = strchr(tok, '=');
@@ -549,17 +545,13 @@ static void preload(void)
               } }
             if (!*k || getenv(k) || (i >= 0 && in_file[i])) continue;
             ps3_setting_setenv(k, v);
-            n++;
         }
-        fprintf(stderr, "[overlay] PS3_OVERLAY_DEFAULTS: %d default(s) applied\n", n);
     }
     for (int i = 0; i < V_N; i++) {
         const char* e = getenv(kVar[i]);
         snprintf(s_start[i], sizeof s_start[i], "%s", e ? e : "");
     }
-    if (s_ini_path[0])
-        fprintf(stderr, "[overlay] %s: %d setting(s) applied, %d left to the environment\n",
-                s_ini_path, applied, kept);
+    /* (this may run before main: the log's first lines name the settings, runtime/diag/ps3_start_block.c) */
 }
 static struct Preload { Preload() { preload(); } } s_preload_run;
 
@@ -987,7 +979,7 @@ static void quality_preset_script(const char* level);   /* [preset] vk_overlay_m
 static void rows_tick(double now);       /* the same rows for the game's own menu (vk_overlay_rows.inc) */
 static bool s_rows_only;                 /* ... being built: no pictures */
 /* PS3RECOMP_OVERLAY_MENU_AT="40:display,50:audio,60:close" (tests). */
-enum { SCRIPT_N = 32 };
+enum { SCRIPT_N = 96 };
 static struct { double t; char what[64]; bool done; } s_script[SCRIPT_N];
 static int s_n_script;
 static void script_load(void)
@@ -1002,6 +994,15 @@ static void script_load(void)
         snprintf(s_script[s_n_script].what, sizeof s_script[0].what, "%s", c ? c + 1 : "open");
         s_n_script++;
     }
+}
+/* a film's player (port/film_player.cpp): one word of that script, now */
+extern "C" void vk_overlay_script_add(const char* what)
+{
+    const int n = s_n_script;
+    if (n >= SCRIPT_N) { fprintf(stderr, "[overlay] script: no room for %s\n", what); return; }
+    s_script[n].t = 0;
+    snprintf(s_script[n].what, sizeof s_script[0].what, "%s", what);
+    __atomic_store_n(&s_n_script, n + 1, __ATOMIC_RELEASE);
 }
 static void script_poll(double now)
 {
@@ -1959,7 +1960,7 @@ static void lang_ui_load(void)
         s_lang.ntext = s_lang.nvoice = 0;
         const MenuLang* text = menu_text(cellGame_get_title_id());
         for (const MenuLang* n = text; n->name; n++) snprintf(s_lang.text[s_lang.ntext++], sizeof s_lang.text[0], "%s", n->name);
-        for (const MenuLang* n = kMenuTitle.voice; text == kMenuTitle.text && n->name; n++) snprintf(s_lang.voice[s_lang.nvoice++], sizeof s_lang.voice[0], "%s", n->name);
+        for (const MenuLang* n = kMenuTitle.voice; !menu_listed(cellGame_get_title_id()) && n->name; n++) snprintf(s_lang.voice[s_lang.nvoice++], sizeof s_lang.voice[0], "%s", n->name);
     } else if (!s_lang.ntext) {
         s_lang.nvoice = ps3_lang_available(0, s_lang.voice, 32);
         s_lang.ntext = ps3_lang_available(1, s_lang.text, 32);

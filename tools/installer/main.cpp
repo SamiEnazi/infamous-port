@@ -23,6 +23,7 @@
 #include <cmath>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 
 using namespace Comic;
 namespace fs = std::filesystem;
@@ -41,7 +42,7 @@ static const Phase Phases[] = {
     { "Looking at this PC and your game", "Look at this PC and your game" },
     { "The game's files", "Copy the game's files" },
     { "The game's program and the system modules", "Unlock the game's program" },
-    { "The build tools", "Get the build tools" },
+    { "The engine", "Put the engine in place" },
     { "Translating and compiling the game", "Build the game (the long part)" },
     { "Preparing the shaders for this PC's graphics card", "Prepare the shaders for your graphics card" } };
 
@@ -57,8 +58,6 @@ static const struct { int code; const char* text; } Advice[] = {
     { 82, "Update the graphics driver, then try again. If that does not help, report the problem." },
     { 83, "Look in your antivirus program for what it took away, and why. If you decide to allow it, press Try again. On a PC of work or school, ask whoever manages it." } };
 
-struct Option { std::string id, label, note, linkName, link; std::vector<std::string> args; bool required = false, on = false; };
-
 enum class Page { Broken, Install, Working, Failed, Home, Update };
 enum class Work { Install, Update, Play };
 
@@ -71,13 +70,12 @@ static Uint32 pickEvent;
 
 static std::string root, dataFolder;     // the port's folder; the player's own files
 static Json launcher;                    // recomplauncher.json
-static std::vector<Option> options;
 static Settings settings;
 static Page page = Page::Install;
 static Work work = Work::Install;        // what the pages Working and Failed are about
 static Script job, check, report, extra; // the long one; the look at the chosen copy; the report; Steam or the shortcuts
 static enum { ToSteam, ToClosedSteam, Shortcuts } extraIs;
-static std::string python;               // the one that Setup has fetched ("": there is none)
+static std::string python;               // the one that comes with the download ("": there is none)
 static bool canShortcut;                 // tools\shortcut.ps1 is there
 static std::string why, broken, caption = Intro, help, reportSays, reportZip;
 static int code;                         // the exit code of what stopped
@@ -148,30 +146,9 @@ static void ReadPort()
     settings.Load(launcher, dataFolder);
     // (tools\setup_lib.ps1, Get-PortPython)
     python = Json::Read(ReadText(root + "\\config.local.json"))["python"].s;
-    if (!IsFile(python)) python = root + "\\tools-cache\\python\\python.exe";
+    if (!IsFile(python)) python = root + "\\ready\\python\\python.exe";
     if (!IsFile(python) || !IsFile(root + "\\tools\\steam_shortcut.py")) python.clear();
     canShortcut = IsFile(root + "\\tools\\shortcut.ps1");
-}
-
-static void ReadOptions(bool nvidia)
-{
-    options.clear();
-    const std::string with = " " + ReadText(root + "\\work\\launcher-built-with.txt");   // (what the last build had: "<version> dlss fidelityfx")
-    const bool accepted = Json::Read(ReadText(root + "\\work\\setup.json"))["license"].b;
-    for (const Json& j : launcher["prepare"]["options"].a)
-    {
-        bool here = j["os"].a.empty();
-        for (const Json& s : j["os"].a) here = here || s.s == "windows";
-        if (!here || (j["gpu"].s == "nvidia" && !nvidia)) continue;
-        Option o;
-        o.id = j["id"].s; o.label = j["label"].s; o.note = j["note"].s; o.required = j["required"].b;
-        o.linkName = j["license"]["name"].s; o.link = j["license"]["url"].s;
-        for (const Json& a : j["args"].a) o.args.push_back(a.s);
-        // nothing that means a license is ticked beforehand, except what the player has accepted here before
-        o.on = o.required && accepted;
-        for (const std::string& a : o.args) o.on = o.on || (!o.required && a.size() > 2 && with.find(" " + a.substr(2)) != std::string::npos);
-        options.push_back(o);
-    }
 }
 
 // ---------------------------------------------------------------- the player's copy
@@ -236,14 +213,13 @@ static int clickDir = 1;                 // a setting: -1 goes back (right click
 static bool showFocus;                   // the ring: only after a key or a pad button
 static ImVec2 pointer(-1, -1);           // the mouse, in design pixels
 
-enum { IdBurst = 1, IdFolder, IdFile, IdKey, IdOwn, IdStop, IdLog, IdBack, IdReport, IdIssues, IdUpdate, IdAgain, IdReset, IdSaves, IdLogs, IdSteam, IdShortcut, IdOption = 100, IdLicense = 120, IdRow = 200 };
+enum { IdBurst = 1, IdFolder, IdFile, IdKey, IdOwn, IdStop, IdLog, IdBack, IdReport, IdIssues, IdUpdate, IdAgain, IdReset, IdSaves, IdLogs, IdSteam, IdShortcut, IdRow = 200 };
 
 static void GoHome(const std::string& say) { page = Page::Home; caption = say; settings.Reread(); }
 
 static void GoInstall(const std::string& say)
 {
     page = Page::Install;
-    ReadOptions(HasNvidiaCard());
     FindPick();
     if (!say.empty()) caption = say;
 }
@@ -268,18 +244,9 @@ static void StartInstall()
     if (job.running) return;
     if (!pickNeeds.empty() && keyFile.empty()) { ChooseFile(true); return; }   // (known already: no need to begin and stop)
     if (!pickGood) { caption = pick.empty() ? "First choose your game, on the right." : "This copy can't be used. Choose another one."; return; }
-    for (size_t i = 0; i < options.size(); i++)
-        if (options[i].required && !options[i].on)
-        {
-            page = Page::Install;
-            caption = "The game can only be built when you accept this license: tick it on the right.";
-            focus = IdOption + (int)i; showFocus = true;
-            return;
-        }
     std::vector<std::string> args = { "--prepare", "--own-folders" };
     if (!own) args.push_back("--game=" + pick);
     if (!own && !keyFile.empty()) args.push_back("--disc-key=" + keyFile);
-    for (const Option& o : options) if (o.on) args.insert(args.end(), o.args.begin(), o.args.end());
     check.Stop();
     Begin(Work::Install, "recomplauncher.ps1", args);
 }
@@ -500,17 +467,6 @@ static bool Button(int id, Rect r, const char* text)
     return press;
 }
 
-static void CheckBox(int id, float x, float y, const std::string& text, bool* on)
-{
-    if (Add(id, { x, y, 34 + TextSize(FontBody, 15, text).x, 22 })) *on = !*on;
-    const Rect box = { x, y + 1, 20, 20 };
-    if (Focused(id)) FocusRing(box);
-    Fill(box, Ink);
-    Fill({ box.x + 3, box.y + 3, 14, 14 }, *on ? Yellow : hot == id ? IM_COL32(250, 240, 200, 255) : White);
-    if (*on) Tick(box.x + 4, box.y + 4, 12, Ink, 3);
-    Text(FontBody, 15, x + 32, y + 2, Ink, text);
-}
-
 static bool Link(int id, float x, float y, const std::string& text)
 {
     const ImVec2 z = TextSize(FontBody, 13.5f, text);
@@ -646,25 +602,12 @@ static void InstallPage()
         space = Sentence(needs) + (e ? "" : " There " + std::string(full ? "are only " : "are ") + std::to_string((int)free) + " GB free.");
     }
     const float wide = PageW - 36, timeH = TextSize(FontBody, 13.5f, time, wide).y, spaceH = TextSize(FontBody, 13.5f, space, wide).y;
-    const float tall = options.empty() ? 0 : 30 + 45 * (float)options.size();
-    if (y + 13 + timeH + spaceH + 38 + 16 + 13 + tall < BaseH - 14)   // (a copy with much to say about needs the room)
+    if (y + 13 + timeH + spaceH + 38 + 16 + 13 < BaseH - 14)   // (a copy with much to say about needs the room)
     {
         const float t = Panel(y, timeH + spaceH + 38, "WHAT WILL HAPPEN");
         Text(FontBody, 13.5f, x, t, Ink, time, wide);
         Text(FontBody, 13.5f, x, t + timeH + 5, full ? RedInk : Ink, space, wide);
         y += 13 + timeH + spaceH + 38 + 16;
-    }
-    if (!options.empty())
-    {
-        float t = Panel(y, tall, "OPTIONS");
-        for (size_t i = 0; i < options.size(); i++, t += 45)
-        {
-            const int id = IdOption + (int)i, link = IdLicense + (int)i;
-            CheckBox(id, x, t, options[i].label, &options[i].on);
-            if (!options[i].link.empty() && Link(link, x + 32, t + 23, "Read it: " + options[i].linkName)) OpenPage(options[i].link);
-            if (hot == id || hot == link || Focused(id) || Focused(link)) help = options[i].note;
-        }
-        y += 13 + tall + 10;
     }
     if (Built() && y < BaseH - 20 && Link(IdBack, PageX, BaseH - 24, "Back")) GoHome(Welcome);
 }
@@ -707,7 +650,7 @@ static void WorkingPage()
 
 static void FailedPage()
 {
-    const bool game = code == 71 || code == 72, key = code == 84, license = code == 85, play = work == Work::Play;
+    const bool game = code == 71 || code == 72, key = code == 84, play = work == Work::Play;
     Heading(play ? (code == 81 ? "The game stopped" : "The game did not start") : work == Work::Update ? "The update stopped" : game ? "This copy can't be used" : "The install stopped");
     std::string say = Sentence(why), todo;
     const std::string known = launcher["exit_codes"][std::to_string(code).c_str()].s;
@@ -731,14 +674,13 @@ static void FailedPage()
     float x = PageX;
     if (game && Button(IdFile, { x, y, 210, 38 }, "CHOOSE ANOTHER COPY")) { page = Page::Install; caption = Intro; own = false; pick.clear(); keyFile.clear(); LookAtPick(); }
     if (key && Button(IdKey, { x, y, 176, 38 }, "CHOOSE THE FILE")) ChooseFile(true);
-    if (license && Button(IdOwn, { x, y, 210, 38 }, "TO THE OPTIONS")) page = Page::Install;
-    if (!game && !key && !license && Button(IdReport, { x, y, 210, 38 }, report.running ? "ONE MOMENT..." : "REPORT THE PROBLEM") && !report.running)
+    if (!game && !key && Button(IdReport, { x, y, 210, 38 }, report.running ? "ONE MOMENT..." : "REPORT THE PROBLEM") && !report.running)
         if (!report.Start(root, "report.ps1", {})) reportSays = "The report could not be made.";
     x += key ? 190.0f : 224.0f;
     if (Button(IdLog, { x, y, 150, 38 }, "OPEN THE LOG")) OpenPath(play ? dataFolder + "\\logs\\start.log" : root + (work == Work::Update ? "\\work\\logs\\update.log" : "\\work\\logs\\setup.log"));
     y += 62;
     if (!reportSays.empty()) y += 8 + Text(FontBody, 13.5f, PageX, y, GreenInk, reportSays, PageW);
-    else if (!game && !key && !license) y += 8 + Text(FontBody, 13.5f, PageX, y, Muted, "The report is a zip with the logs, without your name and folders. Nothing is sent by itself.", PageW);
+    else if (!game && !key) y += 8 + Text(FontBody, 13.5f, PageX, y, Muted, "The report is a zip with the logs, without your name and folders. Nothing is sent by itself.", PageW);
     if (!reportSays.empty()) { if (Link(IdIssues, PageX, y, "Open the port's page for reports")) OpenPage("https://github.com/" + launcher["repo"].s + "/issues"); y += 26; }
     if (Link(IdBack, PageX, BaseH - 24, "Back")) { if (Built()) GoHome(Welcome); else GoInstall(Intro); }
 }
@@ -1013,7 +955,7 @@ static void OnEvent(const SDL_Event& e)
 // ---------------------------------------------------------------- for tests
 
 #ifdef PORT_WINDOW_TEST
-// --scale 1.5, --area 1280x720 (as if the screen were that large), --gpu nvidia|other, --page <name> (a made-up state), --do <list> (below),
+// --scale 1.5, --area 1280x720 (as if the screen were that large), --page <name> (a made-up state), --do <list> (below),
 // --shot <file.bmp> (the window is never shown: it draws into the file and ends), --say <file> (what the window knows at its end)
 static void TestPage(const std::string& name)
 {
@@ -1098,7 +1040,6 @@ static void TestSay(const std::string& file)
       << "\nneeds: " << pickNeeds << "\ngood: " << (pickGood ? "yes" : "no") << "\nreport: " << reportSays << "\ndata: " << dataFolder << "\nbroken: " << broken << "\n";
     for (const Control& c : controls) f << "button: " << c.id << "\n";
     for (const std::string& s : job.titles) f << "step: " << s << "\n";
-    for (const Option& o : options) f << "option: " << o.id << " " << (o.on ? "on" : "off") << "\n";
     for (const Setting& s : settings.rows) f << "setting: " << s.label << " = " << settings.Value(s) << "\n";
 }
 #endif
@@ -1114,7 +1055,7 @@ static int Trouble(const char* what)
 
 static int Main(int argc, char** argv)
 {
-    std::string game, shot, testPage, todo, say, gpu;
+    std::string game, shot, testPage, todo, say;
     bool update = false, updated = false;
     if (const char* b = SDL_GetBasePath()) root = b;
     for (int i = 1; i < argc; i++)
@@ -1127,7 +1068,6 @@ static int Main(int argc, char** argv)
 #ifdef PORT_WINDOW_TEST
         else if (a == "--scale") forcedScale = (float)SDL_atof(v.c_str());
         else if (a == "--area") SDL_sscanf(v.c_str(), "%dx%d", &areaW, &areaH);
-        else if (a == "--gpu") gpu = v;
         else if (a == "--page") testPage = v;
         else if (a == "--do") todo = v;
         else if (a == "--shot") shot = v;
@@ -1170,7 +1110,6 @@ static int Main(int argc, char** argv)
     if (!broken.empty() || !CanWrite()) page = Page::Broken;
     else
     {
-        ReadOptions(gpu.empty() ? HasNvidiaCard() : gpu == "nvidia");
         FindPick();
         if (!game.empty()) SetPick(game);
         if (update) StartUpdate();

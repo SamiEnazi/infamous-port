@@ -40,6 +40,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "ps3emu/ps3_edition.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_settings.h"
 #include "ps3emu/title_camera.h"
@@ -48,12 +49,11 @@ extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target);
 
 namespace {
 
-enum : uint32_t {
-    kClassesBegin = 0x000B1470,             /* r3 = view + 0x380 */
-    kViewCut = 0x003321B8,                  /* r3 = view, r4 = 0 none, 1 a cut, 2 goes over in some time */
-    kMakeRoom = 0x003AA4C0,                 /* the command buffer is full: r3 the buffer, r4 how many words are wanted */
-    kCommands = 0x009689A4,                 /* -> {begin, end, next} */
-};
+const uint32_t
+    kClassesBegin = EA(0x000B1470),             /* r3 = view + 0x380 */
+    kViewCut = EA(0x003321B8),                  /* r3 = view, r4 = 0 none, 1 a cut, 2 goes over in some time */
+    kMakeRoom = EA(0x003AA4C0),                 /* the command buffer is full: r3 the buffer, r4 how many words are wanted */
+    kCommands = EA(0x009689A4);                 /* -> {begin, end, next} */
 enum : uint32_t {
     V_KIND = 0x284, V_NEAR = 0x288, V_FAR = 0x28C, V_TAN_X = 0x2A0, V_TAN_Y = 0x2A4, V_LISTED = 0x2C2, V_CLASSES = 0x380,
     V_MATRIX = 0x470, V_EYE = 0x4B0,

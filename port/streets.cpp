@@ -34,6 +34,7 @@
 #include <cstdlib>
 #include <thread>
 
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_settings.h"
@@ -44,8 +45,8 @@ namespace {
 
 enum { PEOPLE, TRAFFIC, PARKED, KNOBS };
 enum { KEPT_FREE = 16, FEWEST = 6 };
-constexpr uint32_t kTrafficManager = 0x00917144;                 /* -> the traffic, 0: none in this level */
-constexpr uint32_t kMission = 0x00915E18;                        /* -> the mission that runs, 0: none; +0x90 how many people it wants, -1: any */
+const uint32_t kTrafficManager = EA(0x00917144);                 /* -> the traffic, 0: none in this level */
+const uint32_t kMission = EA(0x00915E18);                        /* -> the mission that runs, 0: none; +0x90 how many people it wants, -1: any */
 
 struct Knob {
     const char *variable, *what;
@@ -58,9 +59,9 @@ struct Knob {
     bool wish;                                                   /* what stands there is a wish's, not the level's */
     std::atomic<int32_t> level, inForce, least;                  /* the level's own number, ours, the lowest ours has been */
 } s_knobs[KNOBS] = {
-    {"PS3_TEST_PEOPLE", "people", 0x00248BF0, 0x164, 128, -1, 75, nullptr, 0, 0, false, {-1}, {-1}, {-1}},
-    {"PS3_TEST_TRAFFIC", "cars in traffic", 0x00306370, 0x60, 240, -1, 45, nullptr, 0, 0, false, {-1}, {-1}, {-1}},
-    {"PS3_TEST_PARKED", "parked cars", 0x00249A30, 0xA0, 512, -1, 100, nullptr, 0, 0, false, {-1}, {-1}, {-1}},
+    {"PS3_TEST_PEOPLE", "people", EA(0x00248BF0), 0x164, 128, -1, 75, nullptr, 0, 0, false, {-1}, {-1}, {-1}},
+    {"PS3_TEST_TRAFFIC", "cars in traffic", EA(0x00306370), 0x60, 240, -1, 45, nullptr, 0, 0, false, {-1}, {-1}, {-1}},
+    {"PS3_TEST_PARKED", "parked cars", EA(0x00249A30), 0xA0, 512, -1, 100, nullptr, 0, 0, false, {-1}, {-1}, {-1}},
 };
 
 uint32_t at32(uint32_t a) { return a >= 0x10000u && a < 0xD0000000u ? vm_read32(a) : 0; }
@@ -182,7 +183,7 @@ void parked(ppu_context* c, ppu_hook_body body)
     const uint32_t self = (uint32_t)c->gpr[3];
     takeLevels(k, self);
     uint32_t empty = 0, left = 4096;
-    for (uint32_t group = vm_read32(0x008FA4D0); group && left; group = at32(group + 0xB0), left--) {
+    for (uint32_t group = vm_read32(EA(0x008FA4D0)); group && left; group = at32(group + 0xB0), left--) {
         const uint32_t data = at32(group + 0xA0), count = at32(group + 0xA4);
         if (data && count < 4096) for (uint32_t i = 0; i < count; i++) empty += !at32(data + i * 8 + 4);
     }

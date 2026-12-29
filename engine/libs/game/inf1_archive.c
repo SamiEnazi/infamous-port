@@ -33,7 +33,9 @@
 
 #include "../../runtime/ppu/ppu_context.h"
 #include "ps3emu/ppu_hooks.h"
+#include "ps3emu/ps3_edition.h"
 #include "ps3emu/inf1_archive.h"
+#include "ps3emu/ps3_problems.h"
 
 #ifndef _WIN32
 void inf1_archive_install(int (*waits)(void)) { (void)waits; }
@@ -47,8 +49,8 @@ extern uint8_t* vm_base;
 extern uint32_t ppu_vm_size;                        /* 0 = all 4 GB */
 void ppu_lean_st32(uint32_t ea, uint32_t v);        /* a store of the game's */
 
+#define READ_PART    EA(0x0042BE38)         /* r3 the unpacker, r4 op, r5 archive, r6 the file's number in it */
 enum {
-    READ_PART = 0x0042BE38,         /* r3 the unpacker, r4 op, r5 archive, r6 the file's number in it */
     BLOCK = 65536, HEAD = 32, ENTRY = 30,
     ARCHIVES = 16, HELPERS = 3, KEPT = 8, SPACES = 4,
     PIECE_BLOCKS = 64, PIECE = 1 << 20,     /* the most that is read before it is unpacked */
@@ -431,9 +433,8 @@ static void read_part(ppu_context* ctx, ppu_hook_body body)
     ps3_fs_host_write(ea, (uint32_t)(to - from), 1);
     if (mine) InterlockedExchange(&s_taken, 0);
     if (n < 0) {
-        static volatile LONG said;
-        if (InterlockedIncrement(&said) <= 5) fprintf(stderr, "[archive] file %u of the archive at %08X, %llu bytes at %llu: failed, the game's code reads it\n",
-                                                      f, game, (unsigned long long)(to - from), (unsigned long long)from);
+        ps3_problem("game file", "part of an archive (%08X, file %u, %llu bytes at %llu) cannot be read or unpacked: the game's own code tries",
+                    game, f, (unsigned long long)(to - from), (unsigned long long)from);
         pc_stat_add(s_odd, 1);
         ppu_hook_call(ctx, body);
         return;

@@ -2,10 +2,10 @@
 #include "script.h"
 #include <algorithm>
 #include <cstdlib>
+#include <initializer_list>
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
-#include <dxgi.h>
 
 std::wstring Wide(const std::string& s)
 {
@@ -230,22 +230,6 @@ bool StartProgram(const std::string& exe, const std::string& args, const std::st
     CloseHandle(pi.hThread);
     CloseHandle(pi.hProcess);
     return true;
-}
-
-bool HasNvidiaCard()
-{
-    IDXGIFactory1* f = nullptr;
-    bool yes = false;
-    if (FAILED(CreateDXGIFactory1(__uuidof(IDXGIFactory1), (void**)&f))) return false;
-    IDXGIAdapter1* a = nullptr;
-    for (UINT i = 0; f->EnumAdapters1(i, &a) == S_OK; i++)
-    {
-        DXGI_ADAPTER_DESC1 d = {};
-        if (SUCCEEDED(a->GetDesc1(&d))) yes = yes || d.VendorId == 0x10DE;
-        a->Release();
-    }
-    f->Release();
-    return yes;
 }
 
 bool GameWindowIsUp()

@@ -385,7 +385,9 @@ class Copies(Case):
 
     def test_disc_that_does_not_work_yet(self):
         """nothing is copied or built"""
-        self.stops(r"\(BCES00220\).*not work with this one yet.*report\.txt", 72, game=self.copy("eu", program=b"SCE\0" + made_up.PROGRAM + b"MADE-UP-UNKNOWN"))
+        with mock.patch.object(setup_linux, "note") as note:
+            self.stops(r"\(BCES00220\).*not work with this one yet.*report\.txt", 72, game=self.copy("eu", program=b"SCE\0" + made_up.PROGRAM + b"MADE-UP-UNKNOWN"))
+        self.assertIn("  made up", [x[0][0] for x in note.call_args_list])                             # what did not fit, in the log
         self.assertFalse(os.path.exists(os.path.join(self.port, "game", "disc")) or os.path.exists(setup_linux.ELF))
         self.stops("first inFAMOUS", 72, game=self.copy("two", title="inFAMOUS 2", title_id="BCES01143"))
 

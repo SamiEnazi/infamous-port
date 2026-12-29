@@ -23,6 +23,7 @@
  *   0x251490  a camera's walk is kicked (r4 camera, r5 slot): one job a cell. Level 3 decides here what they leave out
  * Any other writer (an object's colours, its fade) is found by the registry's own guard, which compares every item about once in
  * two seconds. */
+#include "../../include/ps3emu/ps3_edition.h"
 #include "../../include/ps3emu/ps3_title.h"
 #if !PS3_TITLE_INF2
 #include "../../runtime/ppu/ppu_context.h"
@@ -282,7 +283,9 @@ static void hook_hide_one(ppu_context* c, ppu_hook_body body)
 }
 
 /* (a thing being made, 0x1139D8 to 0x11424C, ends there, too: nobody knows it yet) */
-enum { PIECES = 0x00112058, MAKES = 0x001139D8, MAKES_END = 0x0011424C };
+#define PIECES       EA(0x00112058)
+#define MAKES        EA(0x001139D8)
+#define MAKES_END    EA(0x0011424C)
 static ppu_hook_fn s_pieces_was;
 static void hook_pieces(ppu_context* c, ppu_hook_body body)
 {
@@ -292,7 +295,7 @@ static void hook_pieces(ppu_context* c, ppu_hook_body body)
 }
 
 /* Once, when the fade is over: told at each step, a lamp would soon count as something that keeps changing and be the old path's for good */
-enum { LAMP = 0x0016C838 };
+#define LAMP         EA(0x0016C838)
 static ppu_hook_fn s_lamp_was;
 static void hook_lamp(ppu_context* c, ppu_hook_body body)
 {
@@ -312,8 +315,8 @@ static void hook_lamp(ppu_context* c, ppu_hook_body body)
  *
  * camera +0x284 its kind (bit 0 the picture)  +0x2E0 the camera distances are measured from (+0x2A8 their factor, +0x9B0 its place)
  *        +0x400 what every draw list job of it gets: +0x70 the matrix of a camera-relative place, +0xB0 the camera's place */
-#define CAMERA   0x007CD080u            /* the camera whose classes are being drawn (0x0B1730 sets it) */
-#define COMMANDS 0x009689A4u            /* -> {begin, end, next} of the command buffer: always 0x008E40D4 */
+#define CAMERA   EA(0x007CD080)            /* the camera whose classes are being drawn (0x0B1730 sets it) */
+#define COMMANDS EA(0x009689A4)            /* -> {begin, end, next} of the command buffer: always 0x008E40D4 */
 #define MARKS    64u
 extern void rsx_draw_engine_city_mark(const struct city_cull_view* v);
 /* rows: the classes' fragment constants for this picture, one after the other {the class's shader, how many rows, 0, 0} rows.. */
@@ -348,9 +351,9 @@ static int view_make(struct city_cull_view* v, uint32_t camera, uint32_t pass)
 static int more_room(ppu_context* c, uint32_t buffer)
 {
     static ppu_hook_body next;
-    if (!next && !(next = (ppu_hook_body)ps3_module_ppu_fn(0x003AA4C0u))) return 0;
+    if (!next && !(next = (ppu_hook_body)ps3_module_ppu_fn(EA(0x003AA4C0)))) return 0;
     const uint64_t r2 = c->gpr[2], r3 = c->gpr[3];
-    c->gpr[2] = 0x0078BFC0u; c->gpr[3] = buffer;
+    c->gpr[2] = EA(0x0078BFC0); c->gpr[3] = buffer;
     ppu_hook_call(c, next);
     const int ok = (uint32_t)c->gpr[3] == 0;
     c->gpr[2] = r2; c->gpr[3] = r3;
@@ -376,7 +379,7 @@ static int words(ppu_context* c, const uint32_t* w, uint32_t n)         /* into 
  * class +0x1C its fragment program {bytes, .., +0x10 where the code is}, +0x24 the copy with constants written into it (or the block that
  * stands for it, pc_material.h), 0 = none were: 0x25E418 sets that. The copies of a frame are taken from one buffer front to back,
  * so a copy behind what was used when the picture opened is this picture's, any other an older one's. */
-#define COPIES 0x0091A140u              /* +0 all copies' memory, +8 .. this frame's half: begin, +0xC used up to */
+#define COPIES EA(0x0091A140)              /* +0 all copies' memory, +8 .. this frame's half: begin, +0xC used up to */
 static uint32_t s_copies_from;
 static uint64_t* s_const_row[2];
 static int rows_room(mark_t* m, uint32_t more)
@@ -574,7 +577,7 @@ static int mark_send(ppu_context* c, const struct city_cull_view* v)
  * walk's jobs know their camera and the walk's number (0x00906220 + 1, kept at camera +0x8B8): under these two stands what
  * was decided for them, and the city's place in that camera's picture takes the same. */
 #define WALKS    16u
-#define WALK_NOW 0x00906220u
+#define WALK_NOW EA(0x00906220)
 typedef struct { uint64_t of; uint32_t generation, placed; } walk_t;
 static walk_t s_walk[WALKS];
 static uint32_t s_walks, s_unplaced;
@@ -596,7 +599,7 @@ static uint32_t leaves_out(uint32_t camera, uint32_t walk)
 /* the 128 bits every walk job gets (its IN + 0x10): one vector of the game's, by its table of contents */
 static void look_at_switches(ppu_context* c)
 {
-    const uint32_t t = g32((uint32_t)c->gpr[2] - (0x0078BFC0u - 0x00784388u)), at = gok(t) ? g32(t - (0x00770D74u - 0x00768DB0u)) & ~15u : 0u;
+    const uint32_t t = g32((uint32_t)c->gpr[2] - (EA(0x0078BFC0) - EA(0x00784388))), at = gok(t) ? g32(t - (EA(0x00770D74) - EA(0x00768DB0))) & ~15u : 0u;
     if (!gok(at)) return;
     const uint32_t now[4] = { g32(at + 12u), g32(at + 8u), g32(at + 4u), g32(at) };
     pc_city_src_switches(now);
@@ -615,7 +618,7 @@ static int swap_look(uint32_t toc)      /* 1 = this walk leaves nothing out */
 {
     if (s_swap.off && !s_swap.step) return 0;
     uint32_t now[4][11];
-    const uint32_t t = g32(toc - (0x0078BFC0u - 0x0078413Cu)), base = gok(t) ? g32(t - (0x0076A5A0u - 0x007625A0u)) : 0u;
+    const uint32_t t = g32(toc - (EA(0x0078BFC0) - EA(0x0078413C))), base = gok(t) ? g32(t - (EA(0x0076A5A0) - EA(0x007625A0))) : 0u;
     memset(now, 0, sizeof now);
     for (uint32_t i = 0; gok(base) && i < 4u; i++) {
         const uint32_t o = g32(base + SWAP_AT + 4u * i), r = gok(o) ? g32(o + 12u) : 0u;
@@ -895,14 +898,14 @@ void pc_city_game_install(void)
     static int done;
     if (done || !pc_city_on()) return;
     done = 1;
-    static const struct { uint32_t at; ppu_hook_fn fn; } H[H_COUNT] = {
-        [H_ADD] = { 0x00250340u, hook_add },   [H_REMOVE] = { 0x00250230u, hook_remove }, [H_CLEAR] = { 0x00250740u, hook_clear },
-        [H_HIDE] = { 0x00112188u, hook_hide }, [H_SHOW] = { 0x00112178u, hook_show },
-        [H_HIDE_ONE] = { 0x00112148u, hook_hide_one }, [H_PICTURE] = { 0x000BA628u, hook_picture },
-        [H_PLACE] = { 0x000B8310u, hook_place }, [H_EMPTY] = { 0x000B1470u, hook_empty },
-        [H_WALK] = { 0x00251490u, hook_walk }, [H_BEGIN] = { 0x0025E418u, hook_begin }, [H_DRAW] = { 0x00260C10u, hook_draw },
-        [H_JOIN] = { 0x00251DE0u, hook_join },
-        [H_LEAVE] = { 0x00251398u, hook_leave }, [H_MOVE] = { 0x002527A8u, hook_move },
+    const struct { uint32_t at; ppu_hook_fn fn; } H[H_COUNT] = {
+        [H_ADD] = { EA(0x00250340), hook_add },   [H_REMOVE] = { EA(0x00250230), hook_remove }, [H_CLEAR] = { EA(0x00250740), hook_clear },
+        [H_HIDE] = { EA(0x00112188), hook_hide }, [H_SHOW] = { EA(0x00112178), hook_show },
+        [H_HIDE_ONE] = { EA(0x00112148), hook_hide_one }, [H_PICTURE] = { EA(0x000BA628), hook_picture },
+        [H_PLACE] = { EA(0x000B8310), hook_place }, [H_EMPTY] = { EA(0x000B1470), hook_empty },
+        [H_WALK] = { EA(0x00251490), hook_walk }, [H_BEGIN] = { EA(0x0025E418), hook_begin }, [H_DRAW] = { EA(0x00260C10), hook_draw },
+        [H_JOIN] = { EA(0x00251DE0), hook_join },
+        [H_LEAVE] = { EA(0x00251398), hook_leave }, [H_MOVE] = { EA(0x002527A8), hook_move },
     };
     for (int i = 0; i < H_COUNT; i++)
         if (!ppu_hook_exists(H[i].at)) {

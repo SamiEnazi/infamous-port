@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <mutex>
 
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/inf2_frame.h"
 #include "ps3emu/pc_stats.h"
@@ -33,9 +34,9 @@ int      rsx_draw_engine_tex_ahead_ready(uint32_t number, int uploaded);
 
 namespace {
 
-constexpr uint32_t TEXTURE_ENTRY = 0x000A43A8, PACKAGE_WAITS = 0x000A7720;
-constexpr uint32_t LOADER_PTR = 0x0076205C, LOADER_DRAINS = 4;
-constexpr uint32_t CLOCK_PTR = 0x00761F1C, CLOCK_RATE = 0x44;       /* the clock's rate, a float: 0 while the world stands still */
+const uint32_t TEXTURE_ENTRY = EA(0x000A43A8), PACKAGE_WAITS = EA(0x000A7720);
+const uint32_t LOADER_PTR = EA(0x0076205C), LOADER_DRAINS = 4;
+const uint32_t CLOCK_PTR = EA(0x00761F1C), CLOCK_RATE = 0x44;       /* the clock's rate, a float: 0 while the world stands still */
 
 using steady = std::chrono::steady_clock;
 constexpr auto LONGEST = std::chrono::milliseconds(500);

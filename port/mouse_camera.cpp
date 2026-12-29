@@ -38,23 +38,24 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "ps3emu/ps3_edition.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_mouse_camera.h"
+#include "film_player.h"
 #include "mouse_camera.h"
 #include "wide_view.h"
 
 namespace {
 
-enum : uint32_t {
-    kFreeCamera = 0x00073AB8, kStickTurns = 0x0006D8E8, kAimCamera = 0x00085440,
-    kAtTarget = 0x00073FC0,                 /* where the call of kStickTurns before the target is read returns to */
-    kViewSpeeds = 0x005654F8,               /* floats: yaw, pitch, distance a second */
-    kFreePitch = 0x00565440,                /* floats: lowest, highest */
-    kClock = 0x007BC650,                    /* +0 seconds of this frame, +0x18 those the cameras move by (0: the world stands) */
-    kOptions = 0x007D5F80,                  /* +0xB0 / +0xB1: the game's own "invert" for x / y */
-    kPads = 0x008E77E0, kPadSize = 0x680, kPadCount = 2,
-    kPadX = 0x10, kPadY = 0x14, kPadLength = 0x18,      /* the right stick, up is + */
-};
+const uint32_t
+    kFreeCamera = EA(0x00073AB8), kStickTurns = EA(0x0006D8E8), kAimCamera = EA(0x00085440),
+    kAtTarget = EA(0x00073FC0),                 /* where the call of kStickTurns before the target is read returns to */
+    kViewSpeeds = EA(0x005654F8),               /* floats: yaw, pitch, distance a second */
+    kFreePitch = EA(0x00565440),                /* floats: lowest, highest */
+    kClock = EA(0x007BC650),                    /* +0 seconds of this frame, +0x18 those the cameras move by (0: the world stands) */
+    kOptions = EA(0x007D5F80),                  /* +0xB0 / +0xB1: the game's own "invert" for x / y */
+    kPads = EA(0x008E77E0), kPadSize = 0x680, kPadCount = 2,
+    kPadX = 0x10, kPadY = 0x14, kPadLength = 0x18;      /* the right stick, up is + */
 /* both cameras */
 enum : uint32_t { C_VIEW = 0x108 };
 /* the view: the camera that has the picture, its pad's number (-1: none), tan of half the picture's height, who it follows */
@@ -94,8 +95,14 @@ bool shown(uint32_t camera)
 }
 
 /* The mouse since the last frame, with the game's own "invert" too, as for its stick. */
-bool take(float* dx, float* dy, float* sens, float* aim)
+bool take(uint32_t camera, float* dx, float* dy, float* sens, float* aim)
 {
+    if (film_player_on()) {                             /* a film: somebody else turns it, by an angle */
+        float yaw, pitch;
+        film_player_look(vm_read32(camera + C_VIEW), &yaw, &pitch);
+        *dx = -yaw / kRadPerCount; *dy = -pitch / kRadPerCount; *sens = *aim = 1.0f;
+        return true;
+    }
     if (!cellPad_host_mouse_direct_take(dx, dy, sens, aim)) return false;
     if (vm_read8(kOptions + 0xB0)) *dx = -*dx;
     if (vm_read8(kOptions + 0xB1)) *dy = -*dy;
@@ -147,7 +154,7 @@ void free_camera(ppu_context* ctx, ppu_hook_body body)
     if (ctx->thread_id != 1 || s_camera || !shown(camera)) { ppu_hook_call(ctx, body); return; }
     say_ready();
     float dx, dy, sens, aim;
-    if (!take(&dx, &dy, &sens, &aim)) { s_hold = 0.0f; ppu_hook_call(ctx, body); return; }
+    if (!take(camera, &dx, &dy, &sens, &aim)) { s_hold = 0.0f; ppu_hook_call(ctx, body); return; }
 
     const bool moved = dx != 0.0f || dy != 0.0f;
     if (moved) {
@@ -207,7 +214,7 @@ void aim_camera(ppu_context* ctx, ppu_hook_body body)
     if (ctx->thread_id != 1 || !shown(camera)) { ppu_hook_call(ctx, body); return; }
     say_ready();
     float dx, dy, sens, aim;
-    if (!take(&dx, &dy, &sens, &aim)) { ppu_hook_call(ctx, body); return; }
+    if (!take(camera, &dx, &dy, &sens, &aim)) { ppu_hook_call(ctx, body); return; }
     s_hold = 0.0f;                                      /* the camera behind him starts anew */
 
     const uint32_t view = vm_read32(camera + C_VIEW), pad = at32(at32(view + V_HERO) + H_PAD);
@@ -216,7 +223,7 @@ void aim_camera(ppu_context* ctx, ppu_hook_body body)
     const bool aims = role <= 1 && pad >= kPads && pad < kPads + kPadCount * kPadSize && number(kClock + 0x18) > 0.0f;
     if (aims && (dx != 0.0f || dy != 0.0f)) {
         const float narrow = number(view + V_TAN) / wide_view_tangent(kFreeHalf);
-        const float k = kRadPerCount * aim * (narrow > 0.05f && narrow < 1.5f ? narrow : 1.0f);
+        const float k = kRadPerCount * aim * (narrow > 0.05f && narrow < 1.5f && !film_player_on() ? narrow : 1.0f);
         const float yaw = number(camera + A_YAW), pitch = number(camera + A_PITCH);
         const float lowest = number(camera + A_LIMITS), highest = number(camera + A_LIMITS + 4);
         /* a pitch that is outside already (the limits change with what he does) may only come back */

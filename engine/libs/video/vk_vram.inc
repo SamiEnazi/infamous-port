@@ -118,18 +118,14 @@ static VkResult vk_vram_alloc_tag(VkDevice d, const VkMemoryAllocateInfo* ai, co
     } else if (r != VK_SUCCESS) {
         const u32 n = __atomic_add_fetch(&s_vram.fails, 1u, __ATOMIC_RELAXED);
         if (vk_vram_heap_of(ai->memoryTypeIndex) == s_vram.dl_heap) __atomic_add_fetch(&s_vram.short_of, 1u, __ATOMIC_RELAXED);
-        if (n <= 16u || !(n & 255u)) {
-            VkDeviceSize use = 0, bud = 0;
-            const int b = vk_vram_budget(&use, &bud);
-            fprintf(stderr, "[vram] allocation #%u FAILED (VkResult %d): %llu KB in memory type %u (heap %d)%s; "
-                    "this game holds %llu MB of the GPU's own memory%s",
-                    n, (int)r, (unsigned long long)(ai->allocationSize >> 10), ai->memoryTypeIndex,
-                    vk_vram_heap_of(ai->memoryTypeIndex), tag == VK_VRAM_TAG_PFX ? " [postfx]" : "",
+        VkDeviceSize use = 0, bud = 0;
+        if (n <= 3u) vk_vram_budget(&use, &bud);     /* (the later ones are only counted) */
+        ps3_problem("graphics memory", "%llu KB refused (VkResult %d, type %u, heap %d%s); the game holds %llu MB, "
+                    "the driver says %llu MB in use of %llu MB",
+                    (unsigned long long)(ai->allocationSize >> 10), (int)r, ai->memoryTypeIndex,
+                    vk_vram_heap_of(ai->memoryTypeIndex), tag == VK_VRAM_TAG_PFX ? ", post effects" : "",
                     s_vram.dl_heap >= 0 ? (unsigned long long)(s_vram.heap_bytes[s_vram.dl_heap] >> 20) : 0ull,
-                    b ? "" : "\n");
-            if (b) fprintf(stderr, "; the driver: %llu MB in use of a %llu MB budget\n",
-                           (unsigned long long)(use >> 20), (unsigned long long)(bud >> 20));
-        }
+                    (unsigned long long)(use >> 20), (unsigned long long)(bud >> 20));
     }
     return r;
 }
@@ -310,6 +306,9 @@ static void vk_vram_pressure(u64 now)
                     "keeps at most %llu MB, dropping textures not used for a few seconds\n",
                    (unsigned long long)(use >> 20), (unsigned long long)(bud >> 20), 100.0 * r,
                    tc >> 20, (unsigned long long)(lim >> 20));
+            if (use > bud && s_vpress.sim_mb <= 0)
+                ps3_problem("graphics memory", "over the budget: %llu MB in use of %llu MB",
+                            (unsigned long long)(use >> 20), (unsigned long long)(bud >> 20));
         }
     } else if (s_vpress.limit && r < VK_VRAM_LOW && now - s_vpress.last_ns >= 30000000000ull) {
         s_vpress.limit = 0; s_vpress.last_ns = now;

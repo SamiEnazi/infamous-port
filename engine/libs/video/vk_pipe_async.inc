@@ -784,7 +784,7 @@ static void vk_xr_save(void)
     memcpy(head + 24, &h, sizeof h);
     char path[VK_SC_PATH];
     if (vk_xr_path(path, sizeof path) != 0 || vk_sc_write_file(path, head, sizeof head, buf, (size_t)n * rsz) != 0) {
-        if (!(s_sc.warned & 8u)) VK_LOG("pipelines: cannot write the shader recipes (%s)\n", path);
+        if (!(s_sc.warned & 8u)) ps3_problem("disk", "the shader cache cannot write %s", ps3_problem_file(path));
         s_sc.warned |= 8u;
     }
     free(buf);
@@ -903,7 +903,7 @@ static void vk_pw_save(void)
         char path[VK_SC_PATH];
         if (vk_pw_path(path, sizeof path) != 0 ||
             vk_sc_write_file(path, head, sizeof head, buf, (size_t)n * sizeof(vk_pw_rec)) != 0) {
-            if (!(s_sc.warned & 4u)) VK_LOG("pipelines: cannot write the recipes (%s)\n", path);
+            if (!(s_sc.warned & 4u)) ps3_problem("disk", "the shader cache cannot write %s", ps3_problem_file(path));
             s_sc.warned |= 4u;
         }
         free(buf);
@@ -1798,6 +1798,7 @@ static VkResult vk_pa_create_bg(const VkGraphicsPipelineCreateInfo* gci, VkPipel
     unsigned long long w = __atomic_load_n(&s_pa.bg_pipe_worst, __ATOMIC_RELAXED);
     while (d > w && !__atomic_compare_exchange_n(&s_pa.bg_pipe_worst, &w, d, 1, __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
     if (r == VK_SUCCESS && s_sc.pc && d > 1000000ull) __atomic_add_fetch(&s_pa.bg_pc_new, 1u, __ATOMIC_RELAXED);
+    if (r < 0) ps3_problem("pipeline", "the driver refused one (VkResult %d, on a worker)", (int)r);
     return r;
 }
 
@@ -1836,6 +1837,7 @@ static void vk_pa_run(vk_eng_pipe* P, u32* spv, char* log, u32 log_size, int bg)
         if (!ok) {
             VK_LOG("engine: %s translation failed%s: %s\n", i ? "fragment" : "vertex",
                    bg ? " (pipeline worker)" : "", text ? log : "no memory");
+            ps3_problem("shader", "a %s shader of the game does not compile: its draws are missing", i ? "fragment" : "vertex");
             __atomic_store_n(&P->pa_fail, 1u, __ATOMIC_RELEASE);
         } else {
             __atomic_store_n(i ? &P->fs : &P->vs, m, __ATOMIC_RELEASE);

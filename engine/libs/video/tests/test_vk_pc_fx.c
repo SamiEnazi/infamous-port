@@ -74,6 +74,7 @@ static VkShaderModule vk_pass_module(const char* glsl, int stage, const char* wh
     return m;
 }
 void pc_fx_results(const uint32_t* rb, uint32_t n) { (void)rb; (void)n; }
+void ps3_problem(const char* kind, const char* fmt, ...) { (void)kind; (void)fmt; }
 #include "../vk_pc_fx.inc"
 #include "../pc_fx_build.h"
 

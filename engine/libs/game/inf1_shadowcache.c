@@ -43,6 +43,7 @@
  *   PS3_PC_SHADOW_CACHE_KICK=1      to find a fault: the casters are listed and drawn as ever, only the readers get the kept map
  *   PS3_PC_SHADOW_CACHE_LOG=<0|1|2> a line every ten seconds (1); 2: the draw engine's events too
  *   PS3_PC_SHADOW_CACHE_FAULTS=<n>  after n frames without their map no reuse for a while (5) */
+#include "../../include/ps3emu/ps3_edition.h"
 #include "../../runtime/ppu/ppu_context.h"
 #include "../../include/ps3emu/ppu_hooks.h"
 #include "../../include/ps3emu/pc_stats.h"
@@ -73,12 +74,15 @@ static inline uint32_t g32(uint32_t ea) { uint32_t v; memcpy(&v, vm_base + ea, 4
 static inline float gf(uint32_t ea) { const uint32_t v = g32(ea); float f; memcpy(&f, &v, 4); return f; }
 static inline void pf(uint32_t ea, float f) { uint32_t v; memcpy(&v, &f, 4); ppu_lean_st32(ea, v); }
 
+#define H_FIT        EA(0x00257790)
+#define H_MATRIX     EA(0x00255D70)
+#define H_KICK       EA(0x002541E8)
+#define H_PASS       EA(0x00253CF8)
+#define F_ROOM       EA(0x003AA4C0)         /* makes room in the command buffer: r3 buffer, r4 words */
+#define COMMANDS     EA(0x009689A4)         /* -> the command buffer {begin, end, now, ..} */
+#define SETTINGS     EA(0x00789954)         /* {float how far the shadows go, cascades, texels} */
+#define SCENE_MOVING EA(0x00914E04)         /* scene 0x909600 +0xB804: how many moving objects ask each shadow view */
 enum {
-    H_FIT = 0x00257790, H_MATRIX = 0x00255D70, H_KICK = 0x002541E8, H_PASS = 0x00253CF8,
-    F_ROOM = 0x003AA4C0,            /* makes room in the command buffer: r3 buffer, r4 words */
-    COMMANDS = 0x009689A4,          /* -> the command buffer {begin, end, now, ..} */
-    SETTINGS = 0x00789954,          /* {float how far the shadows go, cascades, texels} */
-    SCENE_MOVING = 0x00914E04,      /* scene 0x909600 +0xB804: how many moving objects ask each shadow view */
 
     /* a light */
     L_KIND = 0x14,                  /* -> its description: +0xC4 0 = the sun's kind, +0x154 2 = no shadow, 3 = a blurred map */
@@ -508,7 +512,7 @@ static void hook_pass(ppu_context* c, ppu_hook_body body)
 
 void inf1_shadowcache_install(void)
 {
-    static const uint32_t at[4] = { H_FIT, H_MATRIX, H_KICK, H_PASS };
+    const uint32_t at[4] = { H_FIT, H_MATRIX, H_KICK, H_PASS };
     static const ppu_hook_fn fn[4] = { hook_fit, hook_matrix, hook_kick, hook_pass };
     const char* e = getenv("PS3_PC_SHADOW_CACHE");
     if (e && *e && atoi(e) < 2) return;

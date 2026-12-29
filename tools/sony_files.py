@@ -87,7 +87,7 @@ def ps3tool(wait=3):
     raise Stop(f"ps3tool, which decrypts, could not be downloaded from GitHub: {'; '.join(dict.fromkeys(why.values()))}")
 
 
-def pycrypto():
+def pycrypto():     # (the Python of the Windows download has it already)
     """Makes ps3tool fast. Only for the Python in tools-cache, and never a reason to stop."""
     if importlib.util.find_spec("Crypto"):
         return

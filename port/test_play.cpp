@@ -29,6 +29,7 @@
 #include <cstring>
 #include <thread>
 
+#include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/ppu_hooks.h"
 #include "player_options.h"
@@ -40,11 +41,11 @@ extern "C" void ps3_host_restart(const char* why);
 
 namespace {
 
-constexpr uint32_t kSaves = 0x007D5F80, kBusy = kSaves + 0x8AB0, kBeginsAgain = kSaves + 0x8AB1, kPlayTimes = kSaves + 0xFC;
-constexpr uint32_t kScenario = 0x00915DB0;
-constexpr uint32_t kStep = 0x0010DBE8, kWorldBegins = 0x002C5078;
+const uint32_t kSaves = EA(0x007D5F80), kBusy = kSaves + 0x8AB0, kBeginsAgain = kSaves + 0x8AB1, kPlayTimes = kSaves + 0xFC;
+const uint32_t kScenario = EA(0x00915DB0);
+const uint32_t kStep = EA(0x0010DBE8), kWorldBegins = EA(0x002C5078);
 struct Order { const char* word; uint32_t function; bool busy, world; };                /* busy: the save manager is, from the call on */
-constexpr Order kOrder[] = { { "save", 0x00050078, true, false }, { "load", 0x000500B0, true, true }, { "begin", 0x00055B70, false, false }, { "new", 0x0004FF98, true, false } };
+const Order kOrder[] = { { "save", EA(0x00050078), true, false }, { "load", EA(0x000500B0), true, true }, { "begin", EA(0x00055B70), false, false }, { "new", EA(0x0004FF98), true, false } };
 enum { ORDERS = sizeof kOrder / sizeof *kOrder, SAVE = 0, LOAD = 1 };
 enum { BUCKETS = 2000 };                                        /* a tenth of a millisecond each; the last one: longer */
 

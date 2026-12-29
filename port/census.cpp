@@ -32,6 +32,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <initializer_list>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -41,6 +42,7 @@
 #include <windows.h>
 #endif
 
+#include "ps3emu/ps3_edition.h"
 #include "ps3emu/ppu_hooks.h"
 #include "streets.h"
 
@@ -48,13 +50,13 @@ extern "C" void ps3_host_quit(const char* why);
 
 namespace {
 
-constexpr uint32_t kStep = 0x0010DBE8;                          /* the save manager's step: once a frame on the main thread, in menus too */
-constexpr uint32_t kClock = 0x007BC650;                         /* +4 ticks, +8 the seconds of the world in this frame */
-constexpr uint32_t kSaves = 0x007D5F80, kPlayTimes = kSaves + 0xFC, kStory = 0x00915DB0;
-constexpr uint32_t kWorld = 0x00909600, kChanges = kWorld + 0x40, kLists = kWorld + 0xA06C;      /* kLists: {first, last} for each class */
-constexpr uint32_t kScripts = 0x007D1E00;                       /* the number the next script gets, then the first and the last script */
-constexpr uint32_t kBirths = 0x002223C8, kVoice = 0x00289FB8, kScriptRuns = 0x000DF220;
-constexpr uint32_t kPackTable = 0x0072B028;                     /* the methods of a pack that is in the world: it has scripts, too */
+const uint32_t kStep = EA(0x0010DBE8);                          /* the save manager's step: once a frame on the main thread, in menus too */
+const uint32_t kClock = EA(0x007BC650);                         /* +4 ticks, +8 the seconds of the world in this frame */
+const uint32_t kSaves = EA(0x007D5F80), kPlayTimes = kSaves + 0xFC, kStory = EA(0x00915DB0);
+const uint32_t kWorld = EA(0x00909600), kChanges = kWorld + 0x40, kLists = kWorld + 0xA06C;      /* kLists: {first, last} for each class */
+const uint32_t kScripts = EA(0x007D1E00);                       /* the number the next script gets, then the first and the last script */
+const uint32_t kBirths = EA(0x002223C8), kVoice = EA(0x00289FB8), kScriptRuns = EA(0x000DF220);
+const uint32_t kPackTable = EA(0x0072B028);                     /* the methods of a pack that is in the world: it has scripts, too */
 enum { FIRST_CLASS = 2, FIRST_PLACED = 3, FIRST_NODE = 4, FIRST_OBJECT = 5, FIRST_BODY = 7, HERO = 10, LAST_BODY = 12, LAST_OBJECT = 68, EFFECT = 103, LAST_NODE = 104, LAST_PLACED = 133, LAST_CLASS = 196 };
 /* a thing */
 enum : uint32_t { FORM = 0x14, PACK = 0x18, PARENT = 0x1C, NEXT = 0x38, HIDDEN = 0x58, JOINT = 0x60, ATTACHED = 0x64, ROTATION = 0x80, OFFSET = 0x90, STATE = 0xA8, MATRIX = 0xB0,
@@ -76,7 +78,7 @@ bool readBytes(uint32_t a, void* to, uint32_t n) { return CENSUS_TEST_MEMORY(a, 
 bool readBytes(uint32_t a, void* to, uint32_t n)
 {
     if (a < 0x10000u || a >= 0xE0000000u || a + n < a) return false;
-    const auto plain = [](uint32_t at) { return at < 0x009D0000u || (__atomic_load_n(&g_ppu_st_pmap[at >> 12], __ATOMIC_RELAXED) & 5) == 1; };      /* the program's own, or memory it was given */
+    const auto plain = [](uint32_t at) { return at < EA(0x009D0000) || (__atomic_load_n(&g_ppu_st_pmap[at >> 12], __ATOMIC_RELAXED) & 5) == 1; };      /* the program's own, or memory it was given */
     if (plain(a) && plain(a + n - 1)) { memcpy(to, vm_base + a, n); return true; }
 #ifdef _WIN32
     SIZE_T got = 0;

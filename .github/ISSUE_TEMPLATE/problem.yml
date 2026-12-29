@@ -36,7 +36,7 @@ body:
     attributes:
       label: Version of the port
       description: F2 > About, or the first line of port-version.txt
-      placeholder: "0.1.0"
+      placeholder: "0.1.1"
     validations:
       required: true
   - type: input

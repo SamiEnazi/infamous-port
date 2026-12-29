@@ -12,6 +12,7 @@
  * DLSS_Programming_Guide_Release.pdf (SDK 310.9.16) sections 2.3.1, 3.4, 5.2-5.4. */
 #define VK_NO_PROTOTYPES
 #include "vk_dlss.h"
+#include "vk_dlss_lines.h"
 extern "C" int vk_postfx_upscaler(void);   /* vk_postfx.c */
 extern "C" int vk_postfx_upscaler_setting(void);
 extern "C" int vk_postfx_camera(void);
@@ -45,7 +46,7 @@ static const char kProjectId[] = "6e1f2c8a-3b9d-4e57-a1c4-2f8d9b7e0c35";
  * and said only "not available". Now: rebuild_win.py copies it beside the exe; NGX is also told the exe's folder
  * and the SDK's lib folder (PS3RECOMP_DLSS_DLL_DIR, CMake); the log says where the DLL is (or that it is missing)
  * and NGX's own result codes (FeatureInitResult, GetFeatureRequirements). NGX's own log lines come out as
- * "[dlss] ngx: ..." while it starts (PS3RECOMP_DLSS_LOG=0 off, 2 verbose). */
+ * "[dlss] ngx: ..." while it starts, each once and then how often it came (PS3RECOMP_DLSS_LOG=0 off, 2 verbose). */
 #ifdef _WIN32
 #define DLSS_DLL_NAME L"nvngx_dlss.dll"
 #else
@@ -56,6 +57,7 @@ static wchar_t s_sdk_dir[1024];
 static const wchar_t* s_paths[2];
 static NVSDK_NGX_FeatureCommonInfo s_common;
 static volatile int s_ngx_log_left;
+static dlss_lines s_ngx_lines;             /* what it said already: each line once in the log */
 static volatile int s_ngx_log_probes;   /* (#171) NGX's per-feature model-cache probes left out of the log */
 
 static const char* ngx_result_name(NVSDK_NGX_Result r)
@@ -100,9 +102,19 @@ static void NVSDK_CONV dlss_ngx_log(const char* msg, NVSDK_NGX_Logging_Level lvl
         s_ngx_log_probes++;
         return;
     }
+    if (!dlss_line_new(&s_ngx_lines, msg)) return;
     s_ngx_log_left--;
     const size_t n = strlen(msg);
     fprintf(stderr, "[RSX vulkan] [dlss] ngx: %s%s", msg, (n && msg[n - 1] == '\n') ? "" : "\n");
+}
+
+/* The library has started, or did not: its later lines are left out, and what it said more than once is counted here. */
+static void dlss_ngx_log_end(void)
+{
+    s_ngx_log_left = 0;
+    for (int i = 0; i < s_ngx_lines.n; i++)
+        if (s_ngx_lines.at[i].times > 1) DLSS_LOG("ngx: %u times: %s\n", s_ngx_lines.at[i].times, s_ngx_lines.at[i].text);
+    s_ngx_lines.n = 0;
 }
 
 static int dlss_file_in(const wchar_t* dir)
@@ -166,7 +178,7 @@ static const NVSDK_NGX_FeatureCommonInfo* dlss_common(void)
     const char* lv = getenv("PS3RECOMP_DLSS_LOG");
     const int level = lv && *lv ? atoi(lv) : 1;
     if (level > 0) {
-        s_ngx_log_left = level > 1 ? 400 : 80;
+        s_ngx_log_left = level > 1 ? 400 : 60;
         s_common.LoggingInfo.LoggingCallback = dlss_ngx_log;
         s_common.LoggingInfo.MinimumLoggingLevel = level > 1 ? NVSDK_NGX_LOGGING_LEVEL_VERBOSE : NVSDK_NGX_LOGGING_LEVEL_ON;
         s_common.LoggingInfo.DisableOtherLoggingSinks = true;   /* no NGX log files in the game folder */
@@ -300,9 +312,9 @@ extern "C" int vk_dlss_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev
     NVSDK_NGX_Result r = NVSDK_NGX_VULKAN_Init_with_ProjectID(kProjectId, NVSDK_NGX_ENGINE_TYPE_CUSTOM, "1.0", L".",
                                                               inst, phys, dev, gipa, gdpa, common, NVSDK_NGX_Version_API);
     DLSS_LOG("NGX init: 0x%08X %s\n", (unsigned)r, ngx_result_name(r));
-    if (NVSDK_NGX_FAILED(r)) { s_ngx_log_left = 0; return 0; }
+    if (NVSDK_NGX_FAILED(r)) { dlss_ngx_log_end(); return 0; }
     if (NVSDK_NGX_FAILED(NVSDK_NGX_VULKAN_GetCapabilityParameters(&D.caps)) || !D.caps) {
-        DLSS_LOG("no capability parameters\n"); s_ngx_log_left = 0; return 0; }
+        DLSS_LOG("no capability parameters\n"); dlss_ngx_log_end(); return 0; }
     int avail = 0, needs_driver = 0, init_res = 0, drv_major = 0, drv_minor = 0;
     const NVSDK_NGX_Result ra = NVSDK_NGX_Parameter_GetI(D.caps, NVSDK_NGX_Parameter_SuperSampling_Available, &avail);
     NVSDK_NGX_Parameter_GetI(D.caps, NVSDK_NGX_Parameter_SuperSampling_NeedsUpdatedDriver, &needs_driver);
@@ -317,10 +329,10 @@ extern "C" int vk_dlss_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev
                  : ((NVSDK_NGX_Result)init_res == NVSDK_NGX_Result_FAIL_FeatureNotFound || (!dlss_file_in(s_exe_dir) && !dlss_file_in(s_sdk_dir)))
                      ? "NGX could not find/load nvngx_dlss.dll (see the path line above)"
                      : ngx_result_name((NVSDK_NGX_Result)init_res));
-        s_ngx_log_left = 0;
+        dlss_ngx_log_end();
         return 0;
     }
-    s_ngx_log_left = 0;   /* NGX's own lines only while it starts */
+    dlss_ngx_log_end();   /* NGX's own lines only while it starts */
     if (s_ngx_log_probes)
         DLSS_LOG("(%d NGX lines left out: its look for per-app model updates of each feature it knows -- \"failed to load ... "
                  "from cache\" -- normal for this game, not a DLSS failure; PS3RECOMP_DLSS_LOG=2 shows them)\n", s_ngx_log_probes);

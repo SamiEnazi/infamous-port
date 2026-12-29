@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <cstdio>
 
+#include "ps3emu/ps3_edition.h"
 #include "ps3emu/pc_saves.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_title_view.h"
@@ -27,9 +28,9 @@ extern "C" unsigned long long ps3_ms_now(void);      /* cellGcmSys.c */
 
 namespace {
 
-enum : uint32_t { kFreeCamera = 0x00073AB8, kAimCamera = 0x00085440, kStep = 0x0010DBE8 };
+const uint32_t kFreeCamera = EA(0x00073AB8), kAimCamera = EA(0x00085440), kStep = EA(0x0010DBE8);
 enum : uint32_t { C_VIEW = 0x108, V_CAMERA = 0x308 };                                    /* a camera's view; the camera that has the picture there */
-enum : uint32_t { kGame = 0x00915DB0, kSaves = 0x007D5F80, S_RESULT = 0x128, S_WHAT = 0x12C };
+const uint32_t kGame = EA(0x00915DB0), kSaves = EA(0x007D5F80), S_RESULT = 0x128, S_WHAT = 0x12C;
 enum : uint32_t { DONE = 2, NEW_GAME = 3 };
 
 ppu_hook_fn s_freeBefore, s_aimBefore, s_stepBefore;
