@@ -108,7 +108,9 @@ enum {
      * stands there instead (rsx_button_icons_dot), in every mode: the game still places, colours and hides it */
     PS3_BTNIMG_RING_BACK, PS3_BTNIMG_RING, PS3_BTNIMG_RING_LAST = PS3_BTNIMG_RING + 4,
     /* the first game's page of prompts, 512x256 DXT5, replaced as a whole and with the buttons' generation (inf1_button_atlas.inc) */
-    PS3_BTNIMG_PAGE
+    PS3_BTNIMG_PAGE,
+    /* and its own separate pictures (inf1_button_images.inc) */
+    PS3_BTNIMG_INF1, PS3_BTNIMG_INF1_LAST = PS3_BTNIMG_INF1 + 10
 };
 void rsx_button_icons_dot(int on);
 

@@ -108,7 +108,18 @@ class Copies(test_sony_files.Base):
         self.no("still encrypted", 72, gc.look, self.folder("locked", {**f, big: b"\1" * 99}))
         self.no("no archive in", 72, gc.look, self.folder("none", {n: b for n, b in f.items() if "psarc" not in n}))
         self.no("program is missing", 72, gc.look, self.folder("no program", {n: b for n, b in f.items() if "EBOOT" not in n}))
-        self.no("instead of 290296005", 72, gc.look, self.folder("us", mu.copy(US)))       # (its sizes are known)
+        self.no("infamous1.psarc_s", 72, gc.look, self.folder("half", {n: b for n, b in f.items() if "install1" not in n}))
+
+    def test_an_american_disc_of_any_pressing(self):
+        """Its archives have other sizes than those in titles/BCUS98119.json, which are of a European disc that only calls itself American"""
+        for version in ("01.00", "02.00"):
+            d = self.folder("us" + version, mu.copy(US, version=version))
+            a = gc.look(d)
+            self.assertEqual((a["title_id"], a["version"], a["name"]), (US, version, f"inFAMOUS, US disc {version} ({US})"))
+            self.assertEqual(gc.program(os.path.join(d, "PS3_GAME"))["version"], version)
+            self.assertEqual(self.title()["edition"], "US disc " + version)
+            self.assertEqual({a["path"]: a["bytes"] for a in self.title()["archives"]},
+                             {a["path"]: os.path.getsize(os.path.join(d, "PS3_GAME", "USRDIR", a["path"])) for a in self.us["archives"]})
 
     def test_images(self):
         files = {"PS3_GAME/" + n: b for n, b in mu.copy().items()}
@@ -238,16 +249,8 @@ class Copies(test_sony_files.Base):
         self.assertEqual(gc.program(game)["version"], "01.03")  # what the port has stays
 
     def test_the_us_disc_takes_none(self):
-        self.us["archives"] = []
-        self.put("port/titles/" + US + ".json", json.dumps(self.us).encode())
         d = self.folder("g/disc", mu.copy(US))
         self.put("g/u.pkg", update(US)[1])
-        self.no("no archive", 72, gc.program, os.path.join(d, "PS3_GAME"))
-        self.us["archives"] = [dict(path=n[7:], bytes=len(b)) for n, b in mu.copy(US).items() if "infamous" in n]
-        files = mu.copy(US)
-        self.us["archives"] = [dict(path=n[7:], bytes=len(b)) for n, b in files.items() if "infamous" in n]
-        self.put("port/titles/" + US + ".json", json.dumps(self.us).encode())
-        d = self.folder("g/disc2", files)
         self.assertEqual(gc.program(os.path.join(d, "PS3_GAME"))["version"], "01.00")
 
     def test_update_that_is_the_rule(self):

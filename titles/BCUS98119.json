@@ -1,7 +1,7 @@
 {
   "title_id": "BCUS98119",
   "name": "inFAMOUS",
-  "edition": "US disc 1.00",
+  "edition": "European disc 1.00",
   "eboot_elf_sha256": "095d851432f3b55179cd725b46838ffedb3e5eb9f73889e52b6f11f3d3f494fd",
   "ppu_hash": "PPU-d0c3e2a107c47d20d3316325ce6f75464a8f4f1d",
   "code_end": "0x55DC4C",

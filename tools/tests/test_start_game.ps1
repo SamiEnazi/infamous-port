@@ -236,7 +236,7 @@ try {
         Check ($r.Code -eq 1 -and $r.Text.Contains($c[1]) -and -not $r.Given -and $r.Text -notmatch 'CategoryInfo|line:\d') "without $($c[0]): $($r.Text)"
     }
     $at = New-Port (Join-Path $tmp "m\port"); New-File (Join-Path $at "eboot\EBOOT.elf") ([byte[]](5, 5))
-    $r = Start-Port $at (Join-Path $tmp "m\user"); Check ($r.Code -eq 1 -and $r.Text -match 'US disc') "another edition's program: $($r.Text)"
+    $r = Start-Port $at (Join-Path $tmp "m\user"); Check ($r.Code -eq 1 -and $r.Text -match 'European disc 1\.00') "another edition's program: $($r.Text)"
     $at = New-Port (Join-Path $tmp "m\port"); New-File (Join-Path $at "game\disc\PS3_GAME\USRDIR\cache\psarc\install1\infamous1.psarc_s") ([byte[]](5..20))
     $r = Start-Port $at (Join-Path $tmp "m\user"); Check ($r.Code -eq 1 -and $r.Text -match 'encrypted') "encrypted game files: $($r.Text)"
     $at = New-Port (Join-Path $tmp "m\port"); New-File (Join-Path $at "game\disc\PS3_GAME\USRDIR\cache\psarc\install2\infamous2.psarc_s") ([Text.Encoding]::ASCII.GetBytes("PSAR."))

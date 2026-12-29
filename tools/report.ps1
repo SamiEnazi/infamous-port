@@ -121,6 +121,13 @@ try {
             $w = New-Object IO.StreamWriter($z.CreateEntry($n).Open(), (New-Object Text.UTF8Encoding $false))
             try { $w.Write((Hide-Private $files[$n])) } finally { $w.Dispose() }
         }
+        # how a program is built that the port does not know yet, in hashes: no text of this PC's and nothing of the game (tools\edition.py)
+        $shape = Join-Path $root "work\edition\program.shape"
+        if ([IO.File]::Exists($shape) -and (New-Object IO.FileInfo $shape).Length -lt 8MB) {
+            $b = [IO.File]::ReadAllBytes($shape); $w = $z.CreateEntry("edition.shape").Open()
+            try { $w.Write($b, 0, $b.Length) } finally { $w.Dispose() }
+            $files["edition.shape"] = ""
+        }
     } finally { $z.Dispose() }
 } finally { $s.Dispose() }
 

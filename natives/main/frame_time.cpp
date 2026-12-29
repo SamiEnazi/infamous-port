@@ -10,6 +10,9 @@
  *            frame: 83 ms at 60 frames a second, 42 at 120. Here as at 60 (ps3emu/ps3_stick_hold.h)
  *   fades    0x28E6F8, 0x28F218: the volume of a sound group moves only in frames longer than 1/120 s. In shorter ones it stands
  *            still and jumps at the end of the fade
+ *   levels   0x2887E0: the sound driver is told a sound's volume only if it is 0.001 or more away from the one of the frame before. That one is
+ *            written down in every frame, told or not: a slow fade, whose steps are smaller in short frames, never gets there. The music of the
+ *            first scene comes in at 30 and 60 frames a second and stayed silent at 120. Here the 0.001 are for a frame of 1/30 s
  *   doppler  0x289FB8: the pitch of a sound that moves, left out in frames of 1/120 s and less
  *   pieces   0x66F00: a broken piece passes through what it broke off from, and through its siblings, in the frame of its first
  *            turn only: it can be hit after two frames of flight, 96 ticks at 30 frames a second, 48 at 60, but 12 at 240, when it
@@ -198,6 +201,19 @@ void withoutLeast(ppu_context* c, ppu_hook_body body, Addr least)
 }
 void soundFade(ppu_context* c, ppu_hook_body body) { withoutLeast(c, body, 0x00769C50); }
 void soundPitch(ppu_context* c, ppu_hook_body body) { withoutLeast(c, body, 0x00769B00); }
+
+/* ---- 0x2887E0 (r3 a sound, f1 the volume it has now, r5 what it goes through): tells the sound driver, once a frame ----
+ * +0x94 the volume of the frame before. The least difference is in the file's table, with other readers: it is another one only while this runs */
+const Addr kLeastLevelAt = 0x00769A74;
+
+void soundLevel(ppu_context* c, ppu_hook_body body)
+{
+    const float least = frametime::leastLevel(loadFloat(kClock));
+    if (!(least < frametime::kLeastLevel) || !mainThread(c) || loadFloat(kLeastLevelAt) != frametime::kLeastLevel) { runBody(c, body); return; }
+    storeFloat(kLeastLevelAt, least);
+    runBody(c, body);
+    storeFloat(kLeastLevelAt, frametime::kLeastLevel);
+}
 
 /* ---- 0x66F00 (r3 a broken piece, r4 the contact, r5 what it touches) ----
  * +0x320 what it broke off from, +0x328 the tick of its first turn, -14400 = none yet. The contact is dropped while "now" is that tick. */
@@ -982,7 +998,7 @@ __attribute__((constructor)) void install()
     const char* e = getenv("PS3_PC_FRAME_TIME");
     if (!e || !*e) e = "1";
     const bool all = e[0] == '1' && !e[1];
-    const bool ring = all || named(e, "ring"), fades = all || named(e, "fades"), doppler = all || named(e, "doppler"), pieces = all || named(e, "pieces");
+    const bool ring = all || named(e, "ring"), fades = all || named(e, "fades"), levels = all || named(e, "levels"), doppler = all || named(e, "doppler"), pieces = all || named(e, "pieces");
     const bool blows = all || named(e, "blows"), look = all || named(e, "look"), bursts = all || named(e, "bursts");
     const bool stray = all || named(e, "wander"), roll = all || named(e, "turret"), sky = all || named(e, "clouds"),
                played = all || named(e, "played"), burns = all || named(e, "burns"), storm = all || named(e, "storm"),
@@ -1018,6 +1034,7 @@ __attribute__((constructor)) void install()
     if (ring) ppu_hook_set(0x00150FF0, ringLargest);
     if (s_stick || s_log) ppu_hook_set(0x001523C0, stickFilter);
     if (fades) { ppu_hook_set(0x0028E6F8, soundFade); ppu_hook_set(0x0028F218, soundFade); }
+    if (levels) ppu_hook_set(0x002887E0, soundLevel);
     if (doppler) ppu_hook_set(0x00289FB8, soundPitch);
     if (pieces) ppu_hook_set(0x00066F00, pieceTouches);
     if (blows) ppu_hook_set(0x002AA138, blowMoment);
@@ -1054,8 +1071,8 @@ __attribute__((constructor)) void install()
         ppu_hook_set(0x001210E8, shotFired);
         ppu_hook_set(0x002AED80, healthSet);
     }
-    fprintf(stderr, "[frametime] ring %d, stick %d, fades %d, doppler %d, pieces %d, blows %d, look %d, bursts %d, choice %d, wander %d, turret %d, sleep %d, clouds %d, played %d, waits %d, realwaits %d, burns %d, storm %d, ripples %d, loads %d, smooth %d, shake %d, rumble %d, map %d, hurts %d, arrivals %d, sways %d, flash %d, aims %d, looks %d, cover %d, tilt %d, rests %d, particles %d, arcs %d, cars %d, chains %d, log %d\n", ring, s_stick, fades,
-            doppler, pieces, blows, look, bursts, s_choice, stray, roll, s_sleep, sky, played, s_waits, s_realWaits, burns, storm, ripples, loads, smooth, shake, rumble, map, hurts, arrivals, s_sways, s_flash, aims, seen, cover, tilt, s_rests, all || named(e, "particles"), all || named(e, "arcs"), all || named(e, "cars"), all || named(e, "chains"), s_log != 0);
+    fprintf(stderr, "[frametime] ring %d, stick %d, fades %d, levels %d, doppler %d, pieces %d, blows %d, look %d, bursts %d, choice %d, wander %d, turret %d, sleep %d, clouds %d, played %d, waits %d, realwaits %d, burns %d, storm %d, ripples %d, loads %d, smooth %d, shake %d, rumble %d, map %d, hurts %d, arrivals %d, sways %d, flash %d, aims %d, looks %d, cover %d, tilt %d, rests %d, particles %d, arcs %d, cars %d, chains %d, log %d\n", ring, s_stick, fades,
+            levels, doppler, pieces, blows, look, bursts, s_choice, stray, roll, s_sleep, sky, played, s_waits, s_realWaits, burns, storm, ripples, loads, smooth, shake, rumble, map, hurts, arrivals, s_sways, s_flash, aims, seen, cover, tilt, s_rests, all || named(e, "particles"), all || named(e, "arcs"), all || named(e, "cars"), all || named(e, "chains"), s_log != 0);
 }
 
 }   /* namespace */

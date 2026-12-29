@@ -3,12 +3,15 @@
 
     python tools/edition.py --elf EBOOT.elf --title-id BCES00220 --out work/edition
 
-The port was written with the American disc's program (titles/BCUS98119.json): its hooks, its PC functions (natives/) and what it
-reads of the game's memory are addresses in that one. Another edition's program is the same source compiled again: every function
+The port was written with the program of titles/BCUS98119.json: its hooks, its PC functions (natives/) and what it
+reads of the game's memory are addresses in that one. (The copy it came from calls itself the American disc, BCUS98119, and so it is called
+"American" here and in the sources. But the disc's label beside it says BCES-00609, and the public lists of programs have it as the European
+discs' 1.00. The real American disc's is another program, and comes through here like every other edition.) Another edition's program is the same source compiled again: every function
 and constant may lie a little further on, and a few functions are really different.
 
 Writes <out>/title.json (the keys of titles/BCUS98119.json) and <out>/report.txt, and for a program whose addresses moved the lists
-that belong to it. tools/rebuild.py --title-file <out>/title.json does the rest: it calls mirror(), which copies engine/, natives/ and
+that belong to it. <out>/program.shape says how that program is built, in hashes, as the .shape file below does: no code, no data. A report
+brings it along (tools/report.ps1), so an edition that nobody of the port's makers has can be fitted all the same. tools/rebuild.py --title-file <out>/title.json does the rest: it calls mirror(), which copies engine/, natives/ and
 port/ to <out>/src with the addresses in them changed, and builds the game's library from there. So the American program is built from the
 sources as they are, and no address costs anything while the game runs. A program with the same bytes under another title ID is the American one.
 
@@ -351,6 +354,14 @@ class Shape:
         self.blobs = {at: name for name, at, _ in self.spu}
         self.index = {a: i for i, a in enumerate(starts)}
         self.tables = dict(zip(_sums(s["tables"]), _sums(s["hold"])))
+        # A file's own table is reached through one entry of the program's: the address 32 KB behind that table's beginning. What lies there belongs
+        # to another file, or is nothing. So such an entry holds no address of anything, and goes by its own file, not by what is where it points.
+        # holds: what the other entries hold
+        contents, aims = self.toc - 0x8000, set()
+        for _, _, _, refs in self.functions:
+            into = [a for _, a in refs if a in self.tables and a < contents]
+            aims |= {a for _, a in refs if a >= contents and any(-0x8000 <= x - self.tables.get(a, 0) < 0x8000 for x in into)} if into else set()
+        self.holds = {a: w for a, w in self.tables.items() if a not in aims}
         self.constants = {a: (n, s["bytes"][8 * i:8 * i + 8]) for i, (a, n) in enumerate(zip(_sums(s["constants"]), s["lengths"]))}
 
     def around(self, a):
@@ -375,12 +386,27 @@ def reviewed():
         return {(int(x[0], 16), x[1]) for x in (line.split() for line in f) if x and x[0][0] != "#"}
 
 
+def write_shape(p, path):
+    with open(path, "wb") as f:
+        f.write(zlib.compress(json.dumps(learn(p), separators=(",", ":")).encode(), 9))
+
+
 def shape():
     with open(SHAPE, "rb") as f:
         return Shape(json.loads(zlib.decompress(f.read())))
 
 
 # ---- the two side by side -----------------------------------------------------------------------------------------------------
+def most(said):
+    """{answer: (are the bytes there the right ones?, sure witnesses, all witnesses)} -> the answer that counts, None: it is not certain"""
+    said = {y: n for y, n in said.items() if n[0]} or said
+    if len(said) == 1:
+        return next(iter(said))
+    first = max(said, key=lambda y: said[y])
+    sure, every = (sum(n[k] for y, n in said.items() if y != first) for k in (1, 2))
+    return first if said[first][1] > 4 * sure and said[first][2] > every else None
+
+
 class Match:
     """Which function of another program is which of the American one, and where an address went.
 
@@ -390,11 +416,13 @@ class Match:
 
     def __init__(self, us, p):
         self.us, self.p, self.new = us, p, p.functions()
+        self.places = [x[0] for x in self.new]
         self.there = {x[0]: j for j, x in enumerate(self.new)}
         self.same, self.like, self.changed, self.more, self.unsure = {}, {}, {}, [], set()
         a, b = [x[2] for x in us.functions], [x[2] for x in self.new]
         count = collections.Counter(a), collections.Counter(b)
         alone = {h for h, n in count[0].items() if n == count[1][h] == 1}
+        self.alone = {i for i, h in enumerate(a) if h in alone}                # nothing else looks like these: they are what they are taken for
         for i, j, n in difflib.SequenceMatcher(None, a, b, autojunk=False).get_matching_blocks():      # the same order
             if n > 1 or n and a[i] in alone:
                 self.same.update(zip(range(i, i + n), range(j, j + n)))
@@ -454,33 +482,81 @@ class Match:
             mine = {a for _, a in us.functions[i][3]}
             self.more += [(self.back(y), y) for y in {a for _, a in self.new[j][3]} if self.back(y) in mine]
         self._ask()
-        starts = [x[0] for x in self.new]
-        # an address that two of the American ones would have become, or one that went another way than what lies beside it and has one witness
+        # not certain: an address with two answers; one that two of the American ones would have become (the one keeps it that has the same bytes
+        # there, or that far more say so of); one that nobody certain speaks of
         k = sorted(x for x, said in self.asked.items() if len(said) == 1)
-        went = [self.data(x) - x for x in k]
-        here = collections.Counter(self.data(x) for x in k)
-        self.unsure = {x for x, said in self.asked.items() if len(said) > 1} | {x for x in k if here[self.data(x)] > 1} | {
-            x for x, a, b, c in zip(k[1:], went, went[1:], went[2:]) if b not in (a, c) and x >= us.code_end and sum(self.asked[x].values()) == 1}
+        went, here = [self.data(x) - x for x in k], collections.defaultdict(dict)
+        for x in k:
+            here[self.data(x)][x] = (self.alike_there(x, self.data(x)), self.sure[x], self.asked[x][self.data(x)])
+        self.unsure = {x for x, said in self.asked.items() if len(said) > 1 or x >= us.code_end and not self.sure[x]}
+        self.unsure |= {x for xs in here.values() if len(xs) > 1 for x in xs.keys() - {most(xs)}}
+        # went another way than what lies beside it, and has one witness
+        lone = {x for x, a, b, c in zip(k[1:], went, went[1:], went[2:]) if b not in (a, c) and x >= us.code_end and sum(self.asked[x].values()) == 1}
+        # what reads something else than the others do that read the same in the American program: another function, or one that was changed
+        # (and what only looks like one of several, with nothing that says which)
+        self.strays = {i for i, j in self.same.items() if i not in self.certain and not self.sure[us.starts[i]] or any(
+            self.data(x) not in (None, y) for (_, x), (_, y) in zip(us.functions[i][3], self.new[j][3]))}
         # constants with other bytes, and numbers in the files' tables that are others
-        self.other = {a for a, (n, h) in us.constants.items() if a < p.load[1][1] and (self.data(a) is None or constant(p, starts, self.data(a), n) != h)}
-        for a, holds in us.tables.items():
+        self.other = {a for a, (n, h) in us.constants.items() if a < p.load[1][1] and (self.data(a) is None or constant(p, self.places, self.data(a), n) != h)}
+        for a, holds in us.holds.items():
             first = a if a in self.asked else a - 4
             if holds >> 32 and (self.data(first) is None or number_hash(p.u32(self.data(first) + a - first) or 0) != holds):
                 self.other.add(first)
+            elif not holds >> 32 and self.data(a) is not None and self.data(holds) not in (None, p.u32(self.data(a))):
+                self.other.add(a)                                              # it holds the address of something else here
+        self.unsure |= lone & self.other                                       # (and what lies there is something else, too)
+
+    def alike_there(self, x, y):
+        """Does y have the bytes that the American program has at x: those of a constant, or a number in a file's table?"""
+        n, h = self.us.constants.get(x, (0, None))
+        if h and x < self.p.load[1][1] and constant(self.p, self.places, y, n) != h:
+            return False
+        holds = self.us.holds.get(x, 0)
+        return not holds >> 32 or number_hash(self.p.u32(y) or 0) == holds
+
+    def _certain(self):
+        """The matched functions that cannot be taken for others: nothing else looks like them, or they stand between two such ones with as many
+        functions between those as in the American program."""
+        ends = sorted(i for i in self.alone if i in self.same)
+        certain = set(ends)
+        for a, b in zip(ends, ends[1:]):
+            by = self.same[a] - a
+            if self.same[b] - b == by:
+                certain.update(i for i in range(a + 1, b) if self.same.get(i) == i + by)
+        return certain
 
     def _ask(self):
-        """asked[address] = {the address there: how often}, from every matched function"""
-        self.asked = collections.defaultdict(collections.Counter)
+        """asked[address] = {the address there: how often}, from every matched function; sure[address] = how many of them are certain.
+        Where they do not agree, far more of the sure ones decide (most()). Some functions look the same and one of them was taken for another, or
+        one reads something else in this program: the more read an address, the more likely that is, and it is the wrong one that has to go."""
+        every, sure = collections.defaultdict(collections.Counter), collections.defaultdict(collections.Counter)
+        self.certain = self._certain()
+        self.asked, self.sure = collections.defaultdict(collections.Counter), collections.Counter()
+
+        def settle(x):
+            y = most({y: (len(every[x]) == 1 or self.alike_there(x, y), sure[x][y], n) for y, n in every[x].items()})
+            self.asked[x] = every[x] if y is None else collections.Counter({y: every[x][y]})
+            self.sure[x] = sure[x][y] if y is not None else 0
+
         for i, j in self.same.items():
             for (_, x), (_, y) in zip(self.us.functions[i][3], self.new[j][3]):
-                self.asked[x][y] += 1
+                every[x][y] += 1
+                sure[x][y] += i in self.certain
         for x, y in self.more:
-            self.asked[x][y] += 1
-        for x, holds in self.us.tables.items():
+            every[x][y] += 1
+            sure[x][y] += 1
+        for x in list(every):
+            settle(x)
+        held = set()
+        for x, holds in self.us.holds.items():
             if holds < 1 << 32 and len(self.asked.get(x, ())) == 1:
                 y = self.p.u32(next(iter(self.asked[x])))
                 if y is not None:
-                    self.asked[holds][y] += 1
+                    every[holds][y] += 1
+                    sure[holds][y] += self.sure[x] > 0
+                    held.add(holds)
+        for x in held:
+            settle(x)
 
     def back(self, y):
         """the American address of one in this program, None: not known"""
@@ -581,6 +657,11 @@ LANGUAGE = {1: ("english", "English"), 2: ("french", "French"), 3: ("spanish", "
 
 # Where the only call of a function returns to, and that function. The one that calls may be another one here: the call is found all the same.
 ONLY_CALLS = {0x00192E30: 0x00078AA0}
+
+# What the port only wraps: its function does something of its own, and the game's own one runs inside it as it is. So that one has to be the
+# same function, but a number or a variable that it reads may be another one: what the port itself reads there is asked for by its own address.
+# (The port cannot do without these: a copy is not refused for a number that only the game's own code reads)
+WRAPPED = {0x00078AA0, 0x0009D0D8, 0x003AA840}
 
 # ---- which PC functions use a variable -------------------------------------------------------------------------------------------
 PIECE = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'""", re.S)
@@ -764,6 +845,7 @@ class Edition:
         self.off, self.natives_off, self.spu, self.spu_off, self.lost = [], {}, {}, [], set()
         self.used, self.sites, self.nothing, self.hooks_off, self.missing, self.languages = collections.defaultdict(set), {}, {}, set(), [], []
         self.plain = self.sha == self.title["eboot_elf_sha256"]
+        self.known = self.plain and title_id == US                             # the very copy the port was written with
         if self.plain:
             return
         try:
@@ -797,7 +879,11 @@ class Edition:
     def fits(self, x):
         """Is the function at this place the one the port was written for, and is what it reads?"""
         i, wrong = self.us.around(x), self.wrong
-        return i in self.m.good and not any(a in wrong or self.us.tables.get(a) in wrong for _, a in self.us.functions[i][3])
+        return i in self.m.good and i not in self.m.strays and not any(a in wrong or self.us.holds.get(a) in wrong for _, a in self.us.functions[i][3])
+
+    def hooked(self, x):
+        """Can the port's function be put around the game's at this place?"""
+        return self.fits(x) or x in WRAPPED and self.us.around(x) in self.m.good
 
     def where(self, x):
         return self.blobs.get(x) or self.sites.get(x) or self.m.address(x)
@@ -864,7 +950,7 @@ class Edition:
                         self.used[a].add(path)
         self._only_calls()
         code = {a for a in self.used if us.lo <= a < us.code_end}
-        self.lost = {a for a in self.used if self.where(a) is None or a in code and a not in self.sites and not self.fits(a)}
+        self.lost = {a for a in self.used if self.where(a) is None or a in code and a not in self.sites and not self.hooked(a)}
         self.lost_calls = {a for a in calls if self.m.called(a) is None}
         for part in PARTS:
             if any(a in self.lost if isinstance(a, int) else any(a in self.used[b] for b in self.lost) for a in part[2]):
@@ -907,7 +993,7 @@ class Edition:
 
     def engine_file(self):
         """edition.txt for the engine, which is the same program for every edition (port/edition.cpp says what the lines mean)"""
-        said = ["title %s" % self.title_id, "edition %s" % (self.region() if self.title_id != US else self.title["edition"])]
+        said = ["title %s" % self.title_id, "edition %s" % (self.title["edition"] if self.known else self.region())]
         if self.sha != self.title["eboot_elf_sha256"]:
             said += ["program %s" % ppu_hash(self.p)] + ["at %08X %08X" % (a, self.engine_address(a)) for a in engine_addresses(self.root)]
             said += ["off %s" % part[0] for part in self.off] + ["language %s %s" % n for n in self.languages]
@@ -982,7 +1068,7 @@ class Edition:
 
         def one(x):
             a = int(x[1], 16)
-            a = self.m.called(a) if name == ".heat.txt" else self.where(a) if self.fits(a) else None
+            a = self.m.called(a) if name == ".heat.txt" else self.where(a) if self.hooked(a) else None
             return "" if a is None else "%08X%s" % (a, x[2])
         return "".join(line if line[0] == "#" else re.sub(r"\b(00[0-9A-F]{6})(\w*)", one, line.partition("#")[0]).rstrip() + "\n" for line in text.splitlines(True))
 
@@ -990,7 +1076,7 @@ class Edition:
         """title.json and what belongs to it. Returns the title file's contents."""
         os.makedirs(out, exist_ok=True)
         t = json.loads(json.dumps(self.title))
-        if self.title_id != US:
+        if not self.known:
             t.update(title_id=self.title_id, edition=self.region(), heat=US + ".heat.txt")
             t["saves"].update(prefix=self.title_id + "_INFAMOUS_", missions=self.title_id + "_INF1_MISSION_")
         if self.sha != self.title["eboot_elf_sha256"]:
@@ -1023,16 +1109,17 @@ class Edition:
         us, m = self.us, self.m
         if us.lo <= a < us.code_end:
             i = us.around(a)
-            what = "changed, here %08X" % m.new[m.changed[i]][0] if i in m.changed else "not found" if i not in m.good else "what it reads is not the same"
+            what = "changed, here %08X" % m.new[m.changed[i]][0] if i in m.changed else "not found" if i not in m.good else (
+                "looks like others" if i in m.same and i not in m.certain and not m.sure[us.starts[i]] else "what it reads is not the same")
             return " (in the function %08X: %s)" % (us.starts[i], what)
         said = m.asked.get(a, {})
-        by = sorted({s for s, _, _, refs in us.functions for _, x in refs if x == a or us.tables.get(x) == a})
+        by = sorted({s for s, _, _, refs in us.functions for _, x in refs if x == a or us.holds.get(x) == a})
         return " (%s; %d functions name it: %s)" % (", ".join("%08X %d times" % x for x in sorted(said.items())[:4]) or "nobody says where", len(by), " ".join("%08X" % x for x in by[:4]))
 
     def report(self):
         """What was found: for the log of Setup, and for a report about an edition nobody has tried."""
         if self.sha == self.title["eboot_elf_sha256"]:
-            return "The program is the American disc's.\n"
+            return "The program is the one the port was written with.\n"
         m, us = self.m, self.us
         count = collections.Counter(x[2] for x in us.functions)
         moved = collections.Counter(self.where(a) - a for a in self.used if a not in self.lost)
@@ -1044,7 +1131,7 @@ class Edition:
                 "addresses the port uses: %d; moved by: %s" % (len(self.used), ", ".join("%d: %d" % x for x in sorted(moved.items())))]
         said += ["not found, and the port cannot do without: %08X, for %s%s" % (a, ", ".join(sorted(self.used[a])), self.about(a)) for a in self.missing]
         said += ["not found: %08X, for %s%s" % (a, ", ".join(sorted(self.used[a])), self.about(a)) for a in sorted(self.lost - set(self.missing))]
-        said += ["the disc's languages: %s" % (", ".join(n[1] for n in self.languages) or "not found, the menu offers the American disc's")]
+        said += ["the disc's languages: %s" % (", ".join(n[1] for n in self.languages) or "not found, the menu offers English, French and Spanish")]
         said += ["off: %s" % part[1] for part in self.off]
         said += ["off: the PC function %s (%08X), because %s" % (n, a, "%08X is another one here" % why if why else "a variable of it was not found")
                  for a, (n, why) in sorted(self.natives_off.items())]
@@ -1108,6 +1195,16 @@ def save(path, text):
         f.write(text)
 
 
+def for_report(elf, to):
+    try:                                                                       # (what is no program of the PS3's has none)
+        with open(elf, "rb") as f:
+            p = Program(f.read())
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        write_shape(p, to)
+    except Exception as e:                                                     # noqa: BLE001 (Setup does not stop for it)
+        print("no %s: %s" % (os.path.basename(to), e))
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--elf")
@@ -1124,15 +1221,14 @@ def main():
         ap.error("--elf <decrypted program>")
     if a.learn:
         with open(a.elf, "rb") as f:
-            p = Program(f.read())
-        with open(SHAPE, "wb") as f:
-            f.write(zlib.compress(json.dumps(learn(p), separators=(",", ":")).encode(), 9))
+            write_shape(Program(f.read()), SHAPE)
         return 0
     if not a.out or not re.fullmatch(r"[A-Z]{4}\d{5}", a.title_id):
         ap.error("--out <folder> and --title-id like BCES00220")
-    title = os.path.join(a.out, "title.json")
-    if os.path.isfile(title):
-        os.remove(title)
+    title, mine = os.path.join(a.out, "title.json"), os.path.join(a.out, "program.shape")
+    for old in (title, mine):
+        if os.path.isfile(old):
+            os.remove(old)
     try:
         e = Edition(a.elf, a.title_id)
         e.write(a.out)
@@ -1140,8 +1236,11 @@ def main():
         if getattr(x, "report", ""):
             os.makedirs(a.out, exist_ok=True)
             save(os.path.join(a.out, "report.txt"), x.report)
+        for_report(a.elf, mine)
         print(x)
         return 3
+    if not e.plain:
+        for_report(a.elf, mine)
     print(e.report().strip())
     print("This edition can be used: %s." % ("the program is the one the port was made for" if e.plain else "every address the port needs is there"))
     return 0

@@ -355,6 +355,7 @@ static void text(Scene* sc, int op, const float* col, const char* str,
  * white on it. */
 static const float kPlate[3] = { 0.19f, 0.21f, 0.26f };
 static const float kPressed[3] = { 0.93f, 0.85f, 0.30f };   /* its D-pad's yellow */
+static int s_zoom = 1;                                      /* pixels to a unit of a scene; only the draw thread draws */
 static float dark_colour(const Prim* p, float sd, float out[3])  /* returns 0 for a part that only colours what is there */
 {
     const int shape = p->type != P_TEXT && p->type != P_SEG && p->type != P_RING;
@@ -370,23 +371,25 @@ static void render(uint8_t* px, uint32_t row, const IconBox* b, const Scene* sc)
     float base[3] = { 1, 1, 1 };
     if (DARK) memcpy(base, kPlate, sizeof base);
     else for (int i = 0; i < sc->n; i++) if (sc->p[i].op == OP_FILL) { base[0] = sc->p[i].r; base[1] = sc->p[i].g; base[2] = sc->p[i].bl; break; }
-    const int x0 = b->x0 - 1 < 0 ? 0 : b->x0 - 1, y0 = b->y0 - 1 < 0 ? 0 : b->y0 - 1;
-    const int x1 = b->x1 + 1 >= (int)ATLAS_W ? (int)ATLAS_W - 1 : b->x1 + 1;
-    const int y1 = b->y1 + 1 >= (int)ATLAS_H ? (int)ATLAS_H - 1 : b->y1 + 1;
+    const int z = s_zoom;
+    const float one = 1.0f / (float)z;
+    const int x0 = b->x0 - 1 < 0 ? 0 : (b->x0 - 1) * z, y0 = b->y0 - 1 < 0 ? 0 : (b->y0 - 1) * z;
+    const int x1 = (b->x1 + 2) * z > (int)ATLAS_W ? (int)ATLAS_W - 1 : (b->x1 + 2) * z - 1;
+    const int y1 = (b->y1 + 2) * z > (int)ATLAS_H ? (int)ATLAS_H - 1 : (b->y1 + 2) * z - 1;
     for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++) {
-            const float fx = (float)x + 0.5f, fy = (float)y + 0.5f;
+            const float fx = ((float)x + 0.5f) * one, fy = ((float)y + 0.5f) * one;
             float pr = 0, pg = 0, pb = 0, pa = 0;
             for (int i = 0; i < sc->n; i++) {
                 const Prim* p = &sc->p[i];
                 const float sd = prim_sd(sc, p, fx, fy);
-                float k = clampf(0.5f - sd, 0, 1);
+                float k = clampf(0.5f - sd * (float)z, 0, 1);
                 if (p->clip && k > 0) {
                     float o = p->cx0 - fx, t;
                     if ((t = fx - p->cx1) > o) o = t;
                     if ((t = p->cy0 - fy) > o) o = t;
                     if ((t = fy - p->cy1) > o) o = t;
-                    k *= clampf(0.5f - o, 0, 1);
+                    k *= clampf(0.5f - o * (float)z, 0, 1);
                 }
                 if (k <= 0) continue;
                 if (DARK) {
@@ -614,14 +617,14 @@ static void render_dpad(uint8_t* px, uint32_t row, const IconBox* b, int arm)
 {
     Scene sc; sc.n = sc.ns = 0;
     g_dpad(&sc, b, arm);
-    const int x0 = b->x0 - 1, y0 = b->y0 - 1, x1 = b->x1 + 1, y1 = b->y1 + 1;
+    const int z = s_zoom, x0 = (b->x0 - 1) * z, y0 = (b->y0 - 1) * z, x1 = (b->x1 + 2) * z - 1, y1 = (b->y1 + 2) * z - 1;
     for (int y = y0; y <= y1; y++)
         for (int x = x0; x <= x1; x++) {
             float a = 0;
             int pressed = 0;
             for (int i = 0; i < sc.n; i++) {
                 const Prim* p = &sc.p[i];
-                const float k = clampf(0.5f - rrect_sd(p, x + 0.5f, y + 0.5f), 0, 1) * (DARK ? 1.0f : p->r);
+                const float k = clampf(0.5f - rrect_sd(p, (x + 0.5f) / z, (y + 0.5f) / z) * z, 0, 1) * (DARK ? 1.0f : p->r);
                 if (k > 0 && p->r == 1.0f) pressed = 1;
                 a = k + a * (1 - k);
             }
@@ -696,68 +699,75 @@ static void draw_pad_input(uint8_t* px, uint32_t row, const IconBox* b, int in)
     render_scene(px, row, b, &sc);
 }
 
-static void draw_xbox(uint8_t* px, uint32_t row, const PadInputMap* m)
+/* One button of the page (or a picture of its own), 0 = nothing drawn, the original stays. */
+static int draw_xbox_box(uint8_t* px, uint32_t row, const IconBox* b, const PadInputMap* m)
 {
     static const int natural_dpad[] = { [PIM_UP] = 11, [PIM_DOWN] = 12, [PIM_LEFT] = 13, [PIM_RIGHT] = 14 };
-    for (int i = 0; i < N_BOXES; i++) {
-        const IconBox* b = &BOXES[i];
-        if (b->kind == K_STICK || b->kind == K_DPAD_ALL) continue;   /* sticks and the D-pad look alike */
-        const int in = first_bit(m->pad[b->ctl]);
-        if (in < 0) continue;                                       /* unbound: the original stays */
-        if (b->kind == K_DPAD_DIR && in == natural_dpad[b->ctl]) continue;
-        draw_pad_input(px, row, b, in);
+    if (b->kind == K_STICK || b->kind == K_DPAD_ALL) return 0;       /* sticks and the D-pad look alike */
+    const int in = first_bit(m->pad[b->ctl]);
+    if (in < 0) return 0;                                           /* unbound */
+    if (b->kind == K_DPAD_DIR && in == natural_dpad[b->ctl]) return 0;
+    draw_pad_input(px, row, b, in);
+    return 1;
+}
+
+static void draw_xbox(uint8_t* px, uint32_t row, const PadInputMap* m)
+{
+    for (int i = 0; i < N_BOXES; i++) draw_xbox_box(px, row, &BOXES[i], m);
+}
+
+static int draw_keyboard_box(uint8_t* px, uint32_t row, const IconBox* b, const PadInputMap* m, int mouse_camera)
+{
+    Scene sc; sc.n = sc.ns = 0;
+    const float x0 = b->x0, y0 = b->y0, x1 = b->x1 + 1, y1 = b->y1 + 1;
+    const float w = x1 - x0, h = y1 - y0;
+    if (b->kind == K_STICK || b->kind == K_DPAD_ALL) {
+        const int base = b->kind == K_DPAD_ALL ? PIM_UP : b->ctl;   /* up, then down/left/right */
+        int c[4];
+        if (b->kind == K_DPAD_ALL) { c[0] = PIM_UP; c[1] = PIM_LEFT; c[2] = PIM_DOWN; c[3] = PIM_RIGHT; }
+        else { c[0] = base; c[1] = base + 2; c[2] = base + 1; c[3] = base + 3; }   /* LS_UP, LS_LEFT, LS_DOWN, LS_RIGHT */
+        if (b->ctl == PIM_RS_UP && mouse_camera) { g_mouse(&sc, b, 0, 0, NULL); render_scene(px, row, b, &sc); return 1; }
+        char l[4][8]; int any = 0;
+        for (int k = 0; k < 4; k++) {
+            const int vk = first_key(m, c[k]);
+            if (vk >= 0) { key_label((unsigned)vk, 0, l[k], sizeof l[k]); any = 1; } else snprintf(l[k], sizeof l[k], " ");
+        }
+        if (!any) return 0;
+        g_cluster(&sc, b, l[0], l[1], l[2], l[3]);
+        render_scene(px, row, b, &sc);
+        return 1;
     }
+    const int c = b->ctl;
+    const uint32_t mb = m->mouse[c];
+    const int vk = first_key(m, c);
+    if (mb && (mouse_camera || vk < 0)) {
+        const int bit = first_bit(mb);
+        int button = 0, wheel = 0; char extra[8] = "";
+        if (mb & PIM_MOUSE_WHEEL_UP) wheel = 1;
+        else if (mb & PIM_MOUSE_WHEEL_DOWN) wheel = 2;
+        if (bit == 0) button = 1; else if (bit == 1) button = 2; else if (bit == 2) button = 4;
+        else if (bit >= 3 && bit < 8) snprintf(extra, sizeof extra, "%d", bit + 1);
+        IconBox mb_box = *b;
+        if (DARK && b->kind == K_SHOULDER) { mb_box.y0 -= 5; mb_box.y1 += 5; }   /* a low plate there, with room above and below */
+        g_mouse(&sc, &mb_box, wheel ? 0 : button, wheel, extra);
+        render_scene(px, row, &mb_box, &sc);
+        return 1;
+    }
+    if (vk < 0) return 0;
+    char l[12];
+    const int wide = w > h * 1.15f;
+    key_label((unsigned)vk, wide, l, sizeof l);
+    if (b->kind == K_STARTSEL) g_key(&sc, x0, y0 + h * 0.18f, x1, y1 - h * 0.18f, l, h * 0.42f);
+    else if (b->kind == K_SHOULDER) g_key(&sc, x0, y0, x1, y1, l, h * 0.62f);
+    else if (b->kind == K_STICK_CLICK) g_key(&sc, x0 + 2, y0 + 2, x1 - 2, y1 - 2, l, h * 0.55f);
+    else g_key(&sc, x0 + 0.5f, y0 + 0.5f, x1 - 0.5f, y1 - 0.5f, l, h * 0.58f);
+    render_scene(px, row, b, &sc);
+    return 1;
 }
 
 static void draw_keyboard(uint8_t* px, uint32_t row, const PadInputMap* m, int mouse_camera)
 {
-    for (int i = 0; i < N_BOXES; i++) {
-        const IconBox* b = &BOXES[i];
-        Scene sc; sc.n = sc.ns = 0;
-        const float x0 = b->x0, y0 = b->y0, x1 = b->x1 + 1, y1 = b->y1 + 1;
-        const float w = x1 - x0, h = y1 - y0;
-        if (b->kind == K_STICK || b->kind == K_DPAD_ALL) {
-            const int base = b->kind == K_DPAD_ALL ? PIM_UP : b->ctl;   /* up, then down/left/right */
-            int c[4];
-            if (b->kind == K_DPAD_ALL) { c[0] = PIM_UP; c[1] = PIM_LEFT; c[2] = PIM_DOWN; c[3] = PIM_RIGHT; }
-            else { c[0] = base; c[1] = base + 2; c[2] = base + 1; c[3] = base + 3; }   /* LS_UP, LS_LEFT, LS_DOWN, LS_RIGHT */
-            if (b->ctl == PIM_RS_UP && mouse_camera) { g_mouse(&sc, b, 0, 0, NULL); render_scene(px, row, b, &sc); continue; }
-            char l[4][8]; int any = 0;
-            for (int k = 0; k < 4; k++) {
-                const int vk = first_key(m, c[k]);
-                if (vk >= 0) { key_label((unsigned)vk, 0, l[k], sizeof l[k]); any = 1; } else snprintf(l[k], sizeof l[k], " ");
-            }
-            if (!any) continue;
-            g_cluster(&sc, b, l[0], l[1], l[2], l[3]);
-            render_scene(px, row, b, &sc);
-            continue;
-        }
-        const int c = b->ctl;
-        const uint32_t mb = m->mouse[c];
-        const int vk = first_key(m, c);
-        if (mb && (mouse_camera || vk < 0)) {
-            const int bit = first_bit(mb);
-            int button = 0, wheel = 0; char extra[8] = "";
-            if (mb & PIM_MOUSE_WHEEL_UP) wheel = 1;
-            else if (mb & PIM_MOUSE_WHEEL_DOWN) wheel = 2;
-            if (bit == 0) button = 1; else if (bit == 1) button = 2; else if (bit == 2) button = 4;
-            else if (bit >= 3 && bit < 8) snprintf(extra, sizeof extra, "%d", bit + 1);
-            IconBox mb_box = *b;
-            if (DARK && b->kind == K_SHOULDER) { mb_box.y0 -= 5; mb_box.y1 += 5; }   /* a low plate there, with room above and below */
-            g_mouse(&sc, &mb_box, wheel ? 0 : button, wheel, extra);
-            render_scene(px, row, &mb_box, &sc);
-            continue;
-        }
-        if (vk < 0) continue;
-        char l[12];
-        const int wide = w > h * 1.15f;
-        key_label((unsigned)vk, wide, l, sizeof l);
-        if (b->kind == K_STARTSEL) g_key(&sc, x0, y0 + h * 0.18f, x1, y1 - h * 0.18f, l, h * 0.42f);
-        else if (b->kind == K_SHOULDER) g_key(&sc, x0, y0, x1, y1, l, h * 0.62f);
-        else if (b->kind == K_STICK_CLICK) g_key(&sc, x0 + 2, y0 + 2, x1 - 2, y1 - 2, l, h * 0.55f);
-        else g_key(&sc, x0 + 0.5f, y0 + 0.5f, x1 - 0.5f, y1 - 0.5f, l, h * 0.58f);
-        render_scene(px, row, b, &sc);
-    }
+    for (int i = 0; i < N_BOXES; i++) draw_keyboard_box(px, row, &BOXES[i], m, mouse_camera);
 }
 
 void rsx_button_icons_draw(uint8_t* rgba, uint32_t row_bytes, int mode,
@@ -1071,6 +1081,9 @@ static const ButtonImage kImages[PS3_BTNIMG_COUNT] = {
 #define RING_SIZE 64
 #define RING_SCALE 2
 static const uint32_t kRings[PS3_BTNIMG_RING_LAST - PS3_BTNIMG_COUNT] = { 0x9555dda6u, 0xb0d721d6u, 0x8fcbc010u, 0x6c5876feu, 0x8484c603u, 0xab75e88du };
+#if !PS3_TITLE_INF2
+#include "inf1_button_images.inc"
+#endif
 static int s_dot;
 void rsx_button_icons_dot(int on) { __atomic_store_n(&s_dot, on, __ATOMIC_RELAXED); }
 /* the dot, in the ring's own place: 6 picture elements across of the ring's 44, on a soft dark one, so a bright wall does not swallow it.
@@ -1090,7 +1103,8 @@ int rsx_button_icons_image(uint32_t fmt, uint32_t w, uint32_t h, const uint8_t* 
 {
     const uint32_t f = fmt & 0x9Fu;
 #if !PS3_TITLE_INF2
-    if (f == 0x88u && w == ATLAS_W && h == ATLAS_H && blocks) return inf1_page_is(blocks, bytes) ? PS3_BTNIMG_PAGE : 0;
+    if (f != 0x88u || !blocks) return 0;
+    return w == ATLAS_W && h == ATLAS_H ? (inf1_page_is(blocks, bytes) ? PS3_BTNIMG_PAGE : 0) : inf1_image_is(w, h, blocks, bytes);
 #endif
     if ((f != 0x86u && f != 0x88u) || w != h || (w != 32u && w != 64u) || !blocks) return 0;
     const uint32_t need = (w / 4u) * (h / 4u) * (f == 0x86u ? 8u : 16u);
@@ -1117,6 +1131,12 @@ void rsx_button_icons_image_size(int image, uint32_t* w, uint32_t* h)
                        (image >= PS3_BTNIMG_RING_BACK && image <= PS3_BTNIMG_RING_LAST) ? (uint32_t)(RING_SIZE * RING_SCALE) : 0u;
     if (w) *w = image == PS3_BTNIMG_PAGE ? ATLAS_W : n;
     if (h) *h = image == PS3_BTNIMG_PAGE ? ATLAS_H : n;
+#if !PS3_TITLE_INF2
+    if (image >= PS3_BTNIMG_INF1 && image <= PS3_BTNIMG_INF1_LAST) {
+        if (w) *w = kInf1Images[image - PS3_BTNIMG_INF1].w * 2u * INF1_ZOOM;
+        if (h) *h = kInf1Images[image - PS3_BTNIMG_INF1].h * 2u * INF1_ZOOM;
+    }
+#endif
 }
 
 static const float kBlack[3] = { 0, 0, 0 };
@@ -1358,6 +1378,8 @@ int rsx_button_icons_image_render(int image, int mode, const void* map, int mous
 int rsx_button_icons_image_draw(int image, uint8_t* rgba)
 {
 #if !PS3_TITLE_INF2
+    if (image >= PS3_BTNIMG_INF1 && image <= PS3_BTNIMG_INF1_LAST)
+        return rgba ? inf1_image_draw(image, rgba, __atomic_load_n(&s_effective, __ATOMIC_RELAXED), &s_map, s_mouse_cam) : 0;
     if (image == PS3_BTNIMG_PAGE) return rgba ? inf1_page_draw(rgba, __atomic_load_n(&s_effective, __ATOMIC_RELAXED), &s_map, s_mouse_cam) : 0;
 #endif
     if (image > PS3_BTNIMG_COUNT) {

@@ -288,7 +288,7 @@ The game goes on behind it. Use it with a controller, the keyboard or the mouse:
 | **Trophies** | all 50, unlocked and locked |
 | **About** | the version and what is in it |
 
-**The game itself** has English, French and Spanish text with English voices on the US disc. Another edition has its own languages: English, French, Italian, German, Spanish and Dutch on the European disc.
+**The game itself** has the languages of your copy. The European disc with its update has English, French, Italian, German, Spanish and Dutch.
 
 ## Cheats
 
@@ -370,14 +370,14 @@ a disc. The port can't give you the game, and please don't ask for it in the iss
 
 | Your copy | |
 |---|---|
-| **US disc** (`BCUS98119`) | Works. It is the one we play and test with. |
-| **European disc** (`BCES00220`) | Setup builds its program, and the game plays, saves and loads, on Windows and Linux. But we do not have this disc: we tried it with the US disc's files. Setup adds the game's official update 01.02 by itself (8 MB, from Sony). |
-| **PlayStation Store version** (`NPUA80480`) | v0.1.0 refused it. Since v0.1.1 Setup is far less strict, but we do not have this copy and wait for somebody to confirm it. |
+| **European disc** (`BCES00220`, `BCES00609`) | Works. It is the one we play and test with. For `BCES00220` Setup adds the game's official update 01.02 by itself (8 MB, from Sony). |
+| **US disc** (`BCUS98119`) | Up to v0.1.1 Setup refused it by mistake ("This file of the game is not whole"). That is fixed since v0.1.2. We do not have this disc and wait for somebody to confirm it. |
+| **PlayStation Store version** (`NPUA80480`) | Up to v0.1.1 Setup refused it by mistake ("did not find everything in the program"). That is fixed since v0.1.2. We do not have this copy either and wait for somebody to confirm it. |
 | **Asian and Japanese discs** | Nobody has tried one yet. Setup takes them and looks at the game's program first. If the port does not fit it, it says so and builds nothing. |
 
 A folder has to be decrypted. The license of a Store copy (`.rap`) is in RPCS3's `dev_hdd0/home/00000001/exdata`. Saves belong to their edition: a European copy does not see the saves of an American one.
 
-**You have one that is not the US disc?** Tell us how it went, please. The report says how well the port fits it.
+**Setup refuses your copy, or it is not a European disc?** Tell us how it went, please, and attach the report (**REPORT A PROBLEM**). It says which places in your game's program did not fit, and nothing of the game is in it. That is enough for us to add your copy.
 
 **The game uses the wrong one of two graphics cards.**
 Add the line `PS3RECOMP_VK_DEVICE=0` (or 1, 2) to `settings.ini`. `game.log` lists the cards.
@@ -414,11 +414,11 @@ It is stable in our tests. But few people have played it so far, and nobody has 
   hour and a half in one go, with a script at the controller. Many missions have not been played.
 - **Fights, debris and effects above 60 pictures a second.** What we found is corrected, and in what we measured nothing is
   left that differs, but nobody has looked at all of it.
-- **Other graphics cards on Windows.** We test on an NVIDIA RTX 2070 SUPER; Intel's built-in graphics (UHD 770) ran well in short tests. Nobody has tried an
-  AMD card or an RTX 40 or 50 yet. The fault in NVIDIA's driver that stopped the inFAMOUS 2 port on some RTX 40 cards is avoided here, too.
+- **Other graphics cards on Windows.** We test on an NVIDIA RTX 2070 SUPER; Intel's built-in graphics (UHD 770) ran well in short tests. A player runs it
+  on an RTX 5080. Nobody has told us of an AMD card or an RTX 40 yet. The fault in NVIDIA's driver that stopped the inFAMOUS 2 port on some RTX 40 cards is avoided here, too.
 - **Windows 10,** a PC with 8 GB of memory, a slow hard disk, a real processor without AVX2, a real old PC with four cores. The port is
   prepared for all of them, but none has tried it.
-- **Every copy but the US disc.** The European disc was only tried with the US disc's files, the others not at all: see [Which copies work?](#which-copies-work)
+- **Every copy but the European disc:** see [Which copies work?](#which-copies-work)
 - **Setup with a real disc image.**
 - **The new save list,** with pictures and more than nine saves: tested with many saves, but little in the game itself.
 - **Speakers in 5.1 and 7.1,** and most kinds of controllers.

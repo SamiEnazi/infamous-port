@@ -387,7 +387,7 @@ def is_open(title_id):
 def program(game, title, state, near):
     """The program of the copy in this folder (what a disc has as PS3_GAME), decrypted, when the port works with it"""
     right = title["eboot_elf_sha256"]
-    if game_copy.sfo(game).get("TITLE_ID") == title["title_id"]:        # the disc the port was written with
+    if game_copy.sfo(game).get("TITLE_ID") == title["title_id"]:        # perhaps the program the port was written with: its hash says it
         if sha256(ELF) != right:
             usr = os.path.join(game, "USRDIR")
             source = next((p for n in ("EBOOT.elf", "EBOOT.BIN") if sha256(p := os.path.join(usr, n)) == right), os.path.join(usr, "EBOOT.BIN"))
@@ -555,7 +555,7 @@ def setup(a):
 
     step(2, "The game's files")
     near = state["game"] or DISC            # what belongs to the copy lies beside where it came from
-    if in_folder and not own and about["title_id"] != title["title_id"]:
+    if in_folder and not own:
         program(os.path.join(source, "PS3_GAME") if about["kind"] == "disc" else source, title, state, near)     # (before 5.7 GB are copied for nothing)
     if own:
         say("  there already" + (": a link to your copy, which must stay where it is" if linked else ""))

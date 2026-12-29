@@ -1,5 +1,25 @@
 # What is new
 
+## v0.1.2: American discs and the Store version, music at high frame rates, the right buttons
+
+**More copies of the game**
+- **Every American disc (BCUS98119) was refused** ("This file of the game is not whole", or Setup said that the game is incomplete). That was our mistake: the disc that
+  the port was made with calls itself American, but is a European one, and Setup expected its exact file sizes of every American disc. Now each file says itself how long it has to be.
+- **The PlayStation Store version (NPUA80480) was refused** ("the port did not find everything in the program that it needs"), although 95 of 100 functions of its program
+  are the very same. What looks for the port's addresses in a program took one kind of pointer for the address of a thing. In a program whose files lie further apart these
+  contradicted each other, and what is read there was given up. The American disc's program would probably have met the same.
+- It believes a function that looks like others only where something says which one it is: a wrong address is worse than none.
+- An American disc's own program is looked at like that of every other copy, before the 5.7 GB are copied.
+- Setup still refuses your copy? The report (REPORT A PROBLEM) now brings along how its program is built, in hashes: nothing of the game, but enough to add it.
+
+**Sound**
+- **Music that comes in slowly stayed silent** above about 100 pictures a second, first of all in the crater at the very beginning. The game tells its sound driver a volume only when
+  it moved by a thousandth since the picture before, and in short pictures it moves by less. That limit goes by the length of a picture now.
+
+**Keys instead of PlayStation buttons**
+- The round button that appears beside a person or a thing you can use showed the PlayStation's triangle, circle, cross and square to everybody. It shows your key, your mouse
+  button or your Xbox button now, as the texts did before. So do L1, R1 and L2 there.
+
 ## v0.1.1: installs on more PCs, more copies, better logs
 
 **Installs on more PCs**

@@ -3649,8 +3649,8 @@ static u32 eng_texture_upload(u32 location, u32 offset, u32 fmt, u32 w, u32 h,
      * Redrawing in place (s_upload_into: no texture to be had) is not done
      * for them: the old one may be the RGBA8 picture -- kept until the next
      * change. The first game's whole page of prompts (512x256 DXT5, a hash of
-     * 4096 bytes) goes the same way. */
-    if (!cube && depth <= 1 && ((w == h && (w == 32u || w == 64u)) || (!PS3_TITLE_INF2 && w == 512u && h == 256u)) &&
+     * 4096 bytes) and its low pictures (32x16) go the same way. */
+    if (!cube && depth <= 1 && ((w == h && (w == 32u || w == 64u)) || (!PS3_TITLE_INF2 && ((w == 512u && h == 256u) || (w == 32u && h == 16u)))) &&
         (lv[0].tl.fmt == RSX_TEXFMT_BC1 || lv[0].tl.fmt == RSX_TEXFMT_BC3)) {
         const int img = rsx_button_icons_image(fmt, w, h, src + lv[0].offset, lv[0].tl.face_bytes);
         if (img) {

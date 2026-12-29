@@ -26,8 +26,9 @@ How much memory it needs, and how long Setup takes on a slow PC, nobody has meas
   longest for an hour and a half in one go.
 - **A PC that is not like ours:** an AMD card on Windows, Windows 10, a laptop, a processor with four cores, 8 GB of memory, a hard disk.
 - **More than 60 pictures a second** in fights, with things that break and fly, and in the missions with a timer.
-- **Any copy that is not the US disc:** European, Asian, Japanese, from the PlayStation Store. We have only the US disc. How well your game's program fits is
-  in the zip that the report makes, as `edition.txt`.
+- **Any copy that is not a European disc:** American, Asian, Japanese, from the PlayStation Store. We have only a European disc. How well your game's program fits is
+  in the zip that the report makes, as `edition.txt`. `edition.shape` beside it is how that program is built: lengths, addresses and hashes of its functions, no code and no
+  data. With it the port can be fitted to a copy that we do not have.
 - **Setup with a disc image.**
 - **`inFAMOUS.exe`,** *Add to Steam*, and an update when there is one.
 - **Controllers** and speakers in 5.1 or 7.1.

@@ -17,7 +17,8 @@ says so and names the file (its NPD block). The port has no licenses.
 
 An update that the player has is used: its package, or RPCS3's dev_hdd0/game/<title ID>. It goes where a PS3 has it, into
 game/dev_hdd0/game/<title ID>. For a disc in firmware.json's "updates" that update is the rule, and it comes from Sony when it is not there.
-The American disc is used as it is: the port was written with it.
+The program in titles/BCUS98119.json is used as it is: the port was written with it. That copy calls itself the American disc, but its program
+is the European one, 1.00: a title ID says nothing about the program, only its hash does. The real American disc is an edition like the others.
 
 tools/edition.py says whether the port can work with a program, and writes work/edition/title.json for the build: it does so again at every
 build. What belongs to the copy is beside it in copy.json, for the start: the same keys, with the sizes of its archives and its saves' names.
@@ -114,17 +115,17 @@ def us_title():
         return json.load(f)
 
 
-def archives(game, title_id):
-    """{path below USRDIR: bytes} of the game's large files. They tell a whole, decrypted copy from one that is neither"""
-    top = os.path.join(game, "USRDIR")
-    if title_id == US:
-        want = {a["path"]: a["bytes"] for a in us_title()["archives"]}
-    else:
-        want = {os.path.relpath(p, top).replace("\\", "/"): 0 for p in
-                sorted(glob.glob(os.path.join(glob.escape(top), "cache", "psarc", "**", "*.psarc*"), recursive=True))}
+def archives(game):
+    """{path below USRDIR: bytes} of the game's large files. They tell a whole, decrypted copy from one that is neither. How long each has to
+    be it says itself: every pressing of the disc has other ones"""
+    top, known = os.path.join(game, "USRDIR"), {a["path"]: a["bytes"] for a in us_title()["archives"]}
+    want = {os.path.relpath(p, top).replace("\\", "/"): 0 for p in
+            sorted(glob.glob(os.path.join(glob.escape(top), "cache", "psarc", "**", "*.psarc*"), recursive=True))}
     if not want:
         raise No(f"The game's large files are missing: there is no archive in {os.path.join(top, 'cache', 'psarc')}")
-    for n, size in want.items():
+    if any(n in want for n in known):                       # (one without the other: a copy that was cut off)
+        want.update(dict.fromkeys(known, 0))
+    for n in want:
         p = os.path.join(top, *n.split("/"))
         if not os.path.isfile(p):
             raise No(f"A file of the game is missing: {p}")
@@ -134,10 +135,10 @@ def archives(game, title_id):
                 raise No(f"This file of the game is still encrypted or damaged: {p} . A decrypted copy is needed.")
             f.seek(0)
             try:
-                need = size or archive_length(f)
+                need = has if has == known.get(n) else archive_length(f)
             except (struct.error, ZeroDivisionError):
                 need = has + 1
-        if has < need or size and has != size:
+        if has < need:
             raise No(f"This file of the game is not whole: {p} . It has {has} bytes instead of {need}.")
         want[n] = has
     return want
@@ -287,7 +288,7 @@ def look_folder(path):
     program = program_of(game)
     if not program:
         raise No(f"The game's program is missing: {os.path.join(game, 'USRDIR', 'EBOOT.BIN')}")
-    archives(game, title_id)
+    archives(game)
     return dict(kind=kind, path=folder, title_id=title_id, title=s.get("TITLE", ""), version=version(s), bytes=0, license=license_of(program))
 
 
@@ -348,7 +349,7 @@ def take_package(path):
         if not s:
             raise No(f"No game came out of this package: {path}")
         must_be_this_game(s.get("TITLE", ""), s.get("TITLE_ID", ""))
-        archives(got, s.get("TITLE_ID", ""))
+        archives(got)
         names = [os.path.relpath(os.path.join(top, f), got) for top, _, fs in os.walk(got) for f in fs]
         for n in sorted(names, key=lambda n: n == "PARAM.SFO"):            # (last: it says that all is there)
             os.makedirs(os.path.dirname(os.path.join(to, n)), exist_ok=True)
@@ -436,10 +437,10 @@ def log_report(file, said="", most=300):
 
 
 def program(game, rap="", near="", hdds=()):
-    """The program of a copy that is not the American disc, decrypted, and what the port needs to know of it"""
+    """The program of a copy, decrypted, and what the port needs to know of it"""
     s, elf, out = sfo(game), at("eboot", "EBOOT.elf"), at("work", "edition")
     title_id, title_file, copy_file, report = s.get("TITLE_ID", ""), *(os.path.join(out, n) for n in ("title.json", "copy.json", "report.txt"))
-    sizes, ver = archives(game, title_id), version(s)
+    sizes, ver = archives(game), version(s)
     near = near or (os.path.dirname(game) if os.path.basename(game) == "PS3_GAME" else game)
     hdds = hdd_around(near) + list(hdds)
     update = "" if title_id == US else get_update(title_id, ver, beside(near), hdds)

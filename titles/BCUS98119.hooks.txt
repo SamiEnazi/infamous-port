@@ -81,6 +81,7 @@
 001523C0   # stick_filter
 0028E6F8   # sound_group_fade
 0028F218   # sound_groups_fade
+002887E0   # sound_volume_to_driver
 00289FB8   # sound_voice_update
 00066F00   # piece_touches
 002AA138   # blow_moment

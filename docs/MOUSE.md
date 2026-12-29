@@ -47,7 +47,9 @@ An `input.toml` that the menu saved before this keeps its keys; "Reset to defaul
 
 The prompts are letters of a font (U+F080 to U+F094); their page is a 512x256 DXT5 texture, the same in all twelve language packages.
 `engine/libs/video/inf1_button_atlas.inc` knows it by its contents and draws keys, mouse buttons or an Xbox pad's buttons in their places,
-for the device used last (`PS3_BUTTON_ICONS=auto|playstation|xbox|keyboard`; `playstation` is the game's page as it is). The picture of a
+for the device used last (`PS3_BUTTON_ICONS=auto|playstation|xbox|keyboard`; `playstation` is the game's page as it is).
+Eleven more pictures are textures of their own in `core.xpp`: the four round buttons beside what can be used, as plates and as bare symbols, and
+L1, R1 and L2 (`inf1_button_images.inc`, known by their contents as well, drawn at four times the size). The picture of a
 whole controller on the game's controls page is another texture and stays.
 
 ## Who has the mouse

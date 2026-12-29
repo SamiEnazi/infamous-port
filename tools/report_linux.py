@@ -196,6 +196,11 @@ def main():
     with zipfile.ZipFile(path, "x", zipfile.ZIP_DEFLATED) as z:
         for n, t in files.items():
             z.writestr(n, hide(t))
+        # how a program is built that the port does not know yet, in hashes: no text of this PC's and nothing of the game (tools/edition.py)
+        shape = os.path.join(ROOT, "work", "edition", "program.shape")
+        if os.path.isfile(shape) and os.path.getsize(shape) < 8 << 20:
+            z.write(shape, "edition.shape")
+            files["edition.shape"] = ""
     print(hide(files["pc.txt"]))
     print(f"The report: {path}")
     print(f"In it: {', '.join(files)}" + (f". Not there: {', '.join(none)}" if none else ""))

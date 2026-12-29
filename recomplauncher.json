@@ -7,7 +7,7 @@
     {
       "id": "game",
       "label": "Your inFAMOUS for the PS3: the folder that holds PS3_GAME, a disc image (.iso), or a copy from the PlayStation Store (its folder or .pkg)",
-      "help": "The US disc (BCUS98119) is the one that is tested. Setup looks at any other copy and says so when it does not work yet. A folder has to be a decrypted copy, as RPCS3 plays it. The game is copied into the port's folder (5.7 GB); your copy stays as it is and is not needed afterwards. No RPCS3 is needed.",
+      "help": "The European disc is the one that is tested. Setup looks at any other copy and says so when it does not work yet. A folder has to be a decrypted copy, as RPCS3 plays it. The game is copied into the port's folder (5.7 GB); your copy stays as it is and is not needed afterwards. No RPCS3 is needed.",
       "role": "game",
       "formats": [{"type": "folder"}, {"type": "file", "extensions": ["iso", "pkg"]}]
     },

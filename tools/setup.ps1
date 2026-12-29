@@ -160,7 +160,7 @@ function Add-Key($About, [hashtable]$State) {
 function Get-Program([string]$Ps3Game, $Title, [hashtable]$State, [string]$Near) {
     $elf = Join-Path $root "eboot\EBOOT.elf"; $right = $Title.eboot_elf_sha256
     Start-Tools
-    if ((Read-Sfo (Join-Path $Ps3Game "PARAM.SFO")).TITLE_ID -eq $Title.title_id) {       # the disc the port was written with
+    if ((Read-Sfo (Join-Path $Ps3Game "PARAM.SFO")).TITLE_ID -eq $Title.title_id) {       # perhaps the program the port was written with: its hash says it, the title ID does not
         $have = (Test-Elf $elf) -and (Get-FileSha $elf) -eq $right
         if (-not $have) {
             $usr = Join-Path $Ps3Game "USRDIR"; $new = "$elf.us"
@@ -307,7 +307,7 @@ try {
 
     Step 2 "The game's files"
     $near = if ($state.game) { $state.game } else { $disc }            # what belongs to the copy lies beside where it came from
-    if ($folder -and -not $own -and $about.title_id -ne $title.title_id) {      # (before 5.7 GB are copied for nothing)
+    if ($folder -and -not $own) {      # (before 5.7 GB are copied for nothing)
         Get-Program $(if ($about.kind -eq "disc") { Join-Path $from "PS3_GAME" } else { $from }) $title $state $near
     }
     if ($own) { Say "  there already" }

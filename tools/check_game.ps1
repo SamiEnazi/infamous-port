@@ -40,6 +40,30 @@ function Read-Head([string]$Path, [int]$Count) {
     try { , (Read-At $f 0 $Count) } finally { $f.Close() }
 }
 function Get-Big([byte[]]$B, [int]$At, [int]$Count) { [decimal]$v = 0; for ($i = 0; $i -lt $Count; $i++) { $v = $v * 256 + $B[$At + $i] }; $v }
+# How long one of the game's archives has to be, from its own table: the end of the file in it that begins last. -1: its table is not whole
+# (tools\game_copy.py, archive_length, reads all of them)
+function Get-ArchiveLength([string]$Path) {
+    $f = New-Object IO.FileStream ($Path, "Open", "Read", "ReadWrite, Delete")
+    try {
+        $h = Read-At $f 0 32; if ($h.Length -lt 32) { return -1 }
+        $table = [long](Get-Big $h 12 4); $entry = [int](Get-Big $h 16 4); $n = [int](Get-Big $h 20 4); $block = [long](Get-Big $h 24 4)
+        if ($table -lt 32 -or $table -gt 64MB -or $entry -lt 30 -or -not $block -or 32 + [long]$n * $entry -gt $table) { return -1 }
+        $t = Read-At $f 32 ([int]($table - 32)); if ($t.Length -lt $table - 32) { return -1 }
+        $wide = 2; while ([Math]::Pow(256, $wide) -lt $block) { $wide++ }
+        $last = -1; [long]$start = -1
+        for ($i = 0; $i -lt $n; $i++) {
+            $e = $i * $entry + 25; [long]$s = $t[$e] * 4294967296 + $t[$e + 1] * 16777216 + $t[$e + 2] * 65536 + $t[$e + 3] * 256 + $t[$e + 4]
+            if ($s -gt $start) { $start = $s; $last = $i }
+        }
+        if ($last -lt 0) { return $table }
+        $e = $last * $entry; $k = $n * $entry + [long](Get-Big $t ($e + 16) 4) * $wide; $end = $start
+        for ($left = [long](Get-Big $t ($e + 20) 5); $left -gt 0; $left -= $block) {
+            if ($k + $wide -gt $t.Length) { return -1 }
+            $size = [long](Get-Big $t ([int]$k) $wide); $end += $(if ($size) { $size } else { $block }); $k += $wide
+        }
+        [Math]::Max($end, $table)
+    } finally { $f.Close() }
+}
 function Get-Text([byte[]]$B, [int]$At, [int]$Count) { $latin.GetString($B, $At, [Math]::Max(0, [Math]::Min($Count, $B.Length - $At))).Split([char]0)[0].Trim() }
 
 # The texts of a PARAM.SFO, an empty table when it is none
@@ -145,15 +169,17 @@ function Test-Folder([string]$Path) {
         Stop-No "This is only an update, or what the disc has installed, not the game. Choose your copy of the disc."
     }
     if (-not $program) { Stop-No "This copy is not whole: USRDIR\EBOOT.BIN is missing. Copy the game again." }
-    # the large files tell a whole, decrypted copy from one that is neither
-    $known = "$root\titles\$id.json"; $want = [ordered]@{}
-    if ([IO.File]::Exists($known)) { foreach ($a in ([IO.File]::ReadAllText($known) | ConvertFrom-Json).archives) { $want[$a.path.Replace("/", "\")] = [long]$a.bytes } }
-    elseif ([IO.Directory]::Exists("$usr\cache\psarc")) { foreach ($f in [IO.Directory]::GetFiles("$usr\cache\psarc", "*.psarc*", "AllDirectories")) { $want[$f.Substring($usr.Length + 1)] = [long]0 } }
+    # The large files tell a whole, decrypted copy from one that is neither. How long each has to be it says itself: every pressing of the disc has other ones
+    $known = @{}; $want = [ordered]@{}
+    foreach ($a in ([IO.File]::ReadAllText("$root\titles\BCUS98119.json") | ConvertFrom-Json).archives) { $known[$a.path.Replace("/", "\")] = [long]$a.bytes }
+    if ([IO.Directory]::Exists("$usr\cache\psarc")) { foreach ($f in [IO.Directory]::GetFiles("$usr\cache\psarc", "*.psarc*", "AllDirectories")) { $want[$f.Substring($usr.Length + 1)] = $true } }
+    if (@($known.Keys | Where-Object { $want.Contains($_) }).Count) { foreach ($n in $known.Keys) { $want[$n] = $true } }         # (one without the other: it was cut off)
     if (-not $want.Count) { Stop-No "This copy is not whole: the game's large files (USRDIR\cache\psarc) are missing. Copy the game again." }
-    foreach ($n in $want.Keys) {
+    foreach ($n in @($want.Keys)) {
         if (-not [IO.File]::Exists("$usr\$n")) { Stop-No "This copy is not whole: $n is missing. Copy the game again." }
         if ($latin.GetString((Read-Head "$usr\$n" 4)) -ne "PSAR") { Send "encrypted" "yes"; Stop-No "The files in this copy are still encrypted, or damaged ($n). The port needs a decrypted copy, as RPCS3 plays it, or the disc's .iso with its key file." }
-        if ($want[$n] -and (New-Object IO.FileInfo "$usr\$n").Length -ne $want[$n]) { Stop-No "This copy is not whole: $n does not have its right size. Copy the game again." }
+        $has = (New-Object IO.FileInfo "$usr\$n").Length; $needs = if ($has -eq $known[$n]) { $has } else { Get-ArchiveLength "$usr\$n" }
+        if ($needs -lt 0 -or $has -lt $needs) { Stop-No "This copy is not whole: $n does not have its right size. Copy the game again." }
     }
     Send "encrypted" "no"
     Assert-License (Get-LicenseOf $program) $k.Dir

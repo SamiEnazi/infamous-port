@@ -40,6 +40,14 @@ static inline float lookShare(float seconds)
     return seconds > 0.0f ? seconds * 30.0f : 0.0f;
 }
 
+/* ---- levels: how far a sound's volume has to be from the frame before for the sound driver to be told ----
+ * The game's 0.001 in a frame of 1/30 s and longer, that much less in a shorter one: a fade is told or not told by how fast it goes, not by how
+ * long a frame is. `seconds`: the frame's real length (in slow motion the PS3's frames had fewer of the world's seconds, too). Never 0: a volume
+ * that stays must not be told */
+const float kLeastLevel = 0.001f;
+
+static inline float leastLevel(float seconds) { return seconds > 0.0f && seconds < 0.0333f ? kLeastLevel * (seconds * 30.0f) : kLeastLevel; }
+
 /* ---- bursts: how many ticks later an effect's phase of births has to have begun ----
  * The game lets births come at a rate for `seconds`: in the frame in which the phase begins, and in each one after it up to the first
  * that finds the time over. Those are ceil(seconds / frame) + 1 frames, so at least one whole frame's births: 1/30 s of them at 30 frames

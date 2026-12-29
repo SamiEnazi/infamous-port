@@ -9,6 +9,7 @@ import contextlib
 import io
 import json
 import os
+import random
 import re
 import shutil
 import struct
@@ -32,12 +33,13 @@ TURN = (0x0007BE38, 0x0007D840)                                     # this one g
 class Moved:
     """The American program linked again with those changes. to(address) = where it is now, by the way it was made, not by looking for it"""
 
-    def __init__(self, data):
+    def __init__(self, data, order=None, tables=None):
         self.p = p = ed.Program(data)
+        self.tables, self.aims = {}, set()
         self.functions = f = p.functions()
         starts = [x[0] for x in f]
         a, b = (starts.index(x) for x in TURN)
-        order = [*range(a), b, *range(a, b), *range(b + 1, len(f))]
+        order = order(len(f)) if order else [*range(a), b, *range(a, b), *range(b + 1, len(f))]
         self.starts, self.new, at = starts, {}, p.lo
         for i in order:
             self.new[i] = at
@@ -45,12 +47,16 @@ class Moved:
         self.code_end = at
         d = bytearray(data)
         self.d, off = d, lambda va: next(o + va - lo for lo, hi, o in p.load if lo <= va < hi)
+        if tables:                                                  # the source files' own tables in another order
+            self.move_tables(tables)
         # the constants, and what they and the variables point to. Letters of 16 bits look like addresses: only what something begins at
         begins = {*starts, *(a for x in f for _, a in x[3]), *(p.u32(a) or 0 for x in f for _, a in x[3] if p.in_table(a))}
         for lo, hi in ((p.code_end, p.first_end), p.load[1][:2]):
             for va in range(lo, hi - 3, 4):
                 w = p.u32(va)
-                if p.lo <= w < p.end and (w in begins if lo == p.code_end else True):
+                if va in self.aims:                                 # to the middle of a file's table: goes where that table goes
+                    d[off(va):off(va) + 4] = struct.pack(">I", self.to(w - 0x8000) + 0x8000)
+                elif p.lo <= w < p.end and (w in begins if lo == p.code_end else True):
                     d[off(va):off(va) + 4] = struct.pack(">I", self.to(w))
         for x in f:                                                 # jump tables: the entries count from the table
             for _, a in x[3]:
@@ -59,6 +65,10 @@ class Moved:
                     to = a + p.u32(a) - (1 << 32)
                     d[off(a):off(a) + 4] = struct.pack(">I", self.to(to) - self.to(a) + (1 << 32))
                     a += 4
+        if self.tables:
+            old = bytes(d[off(p.own[0]):off(p.own[0]) + p.own[1] - p.own[0]])
+            for a, b, to in self.tables.values():
+                d[off(to):off(to) + b - a] = old[a - p.own[0]:b - p.own[0]]
         for at, size in extract_spu_images.find_spu_images(data):  # (no addresses in there)
             d[at:at + size] = data[at:at + size]
         consts = bytes(d[off(p.code_end):off(p.first_end - 1) + 1])
@@ -89,8 +99,23 @@ class Moved:
                 end = self.code_end if va + size == p.code_end else self.to(va + size) if va + size < p.first_end else p.first_end + RODATA
                 struct.pack_into(">QQQ", d, h + 16, self.to(va), off(p.lo) + self.to(va) - p.lo, end - self.to(va))
 
+    def move_tables(self, shuffle):
+        """Every source file's table begins 32 KB before where its entry in the program's own table points to."""
+        p = self.p
+        self.aims = {a for a in range(p.contents[0], p.contents[1], 4) if p.own[0] <= (p.u32(a) or 0) - 0x8000 < p.own[1]}
+        begins = sorted({p.own[0], *(p.u32(a) - 0x8000 for a in self.aims)})
+        pieces = list(zip(begins, begins[1:] + [p.own[1]]))
+        order, at = shuffle(pieces), p.own[0]
+        for a, b in order:
+            self.tables[a] = (a, b, at)
+            at += b - a
+        self.begins = begins
+
     def to(self, a):
         p = self.p
+        if self.tables and p.own[0] <= a < p.own[1]:
+            first, _, at = self.tables[self.begins[bisect.bisect_right(self.begins, a) - 1]]
+            return at + a - first
         if p.lo <= a < p.code_end:
             i = bisect.bisect_right(self.starts, a) - 1
             return self.new[i] + a - self.starts[i]
@@ -155,6 +180,31 @@ class Editions(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(os.path.join(self.d, "out"))), ["edition.txt", "report.txt", "title.json"])      # nothing else: titles/ and the sources as they are
         with open(os.path.join(self.d, "out", "edition.txt"), encoding="utf-8") as f:
             self.assertEqual(f.read(), "title BCUS98119\nedition %s\n" % self.title["edition"])         # no address: the engine has them
+
+    def test_another_program_under_the_american_id(self):
+        """The real American disc: the ID of the port's own copy, but not its program"""
+        code, said = self.run_main(self.made.d, ed.US)
+        self.assertEqual((code, said), (0, "This edition can be used: every address the port needs is there."))
+        out = os.path.join(self.d, "out")
+        with open(os.path.join(out, "title.json"), encoding="utf-8") as f:
+            t = json.load(f)
+        self.assertEqual((t["title_id"], t["edition"], t["saves"]["prefix"]), (ed.US, "US disc", "BCUS98119_INFAMOUS_"))
+        self.assertNotEqual(t["eboot_elf_sha256"], self.title["eboot_elf_sha256"])
+        with open(os.path.join(out, "edition.txt"), encoding="utf-8") as f:
+            self.assertEqual(f.read().split("\n")[1], "edition US disc")
+
+    def test_what_a_report_brings_along(self):
+        """program.shape: enough to fit the port to a program that only its player has, and nothing of the program itself"""
+        with open(os.path.join(ed.TITLES, ed.US + ".shape"), "rb") as f:
+            mine = f.read()
+        path = os.path.join(self.d, "x.shape")
+        ed.for_report(self.file(self.data), path)
+        with open(path, "rb") as f:
+            self.assertEqual(json.loads(ed.zlib.decompress(f.read())), json.loads(ed.zlib.decompress(mine)))
+        os.remove(path)
+        with contextlib.redirect_stdout(io.StringIO()):
+            ed.for_report(self.file(b"no program"), path)
+        self.assertFalse(os.path.exists(path))
 
     def test_the_same_program_under_another_id(self):
         e = self.of(self.data, "BCAS20074")
@@ -249,12 +299,16 @@ class Editions(unittest.TestCase):
         self.assertIn("at 0006D8E8 FF06D8E8", said)                            # and nobody ever comes by there
 
     def other_variable(self, variable, by=4):
-        """One of the functions that use a variable takes another one: which it is, is not certain any more"""
+        """Half of the functions that use a variable take another one: which it is, is not certain any more"""
         m = self.made
         users = [x for x in m.functions if any(a == variable for _, a in x[3])]
         self.assertGreater(len(users), 1)
-        s, _, _, refs = users[0]
-        return m.word(s + 4 * next(k for k, a in refs if a == variable), lambda w: w & 0xFFFF0000 | (w + by) & 0xFFFF)
+        d = bytearray(m.d)
+        for s, _, _, refs in users[::2]:
+            at = m.to(s + 4 * next(k for k, a in refs if a == variable)) - m.p.load[0][0] + m.p.load[0][2]
+            w = struct.unpack_from(">I", d, at)[0]
+            struct.pack_into(">I", d, at, w & 0xFFFF0000 | (w + by) & 0xFFFF)
+        return d
 
     def test_a_variable_that_only_pc_functions_use(self):
         """Not found: its PC functions are off, the game's own run, and everything else stays."""
@@ -287,6 +341,59 @@ class Editions(unittest.TestCase):
             self.assertRegex(f.read(), r"(?m)^not found, and the port cannot do without: 003AA840, for port/title_hooks\.cpp")
         self.assertRegex(said, r"^The port cannot use this edition of inFAMOUS yet \(BCES00220\): .*\.$")
         self.assertFalse(os.path.exists(os.path.join(self.d, "out", "title.json")))
+
+    def test_a_program_that_was_made_much_later(self):
+        """The files' tables in another order, one function in a hundred at another place, one in twenty another one: some that look alike are taken
+        for others. That must neither lead to a wrong address nor cost the port the addresses that many functions read."""
+        chance = random.Random(1)
+
+        def order(n):
+            away = {i for i in range(1, n) if chance.random() < 0.01}
+            order = [i for i in range(n) if i not in away]
+            for i in sorted(away):
+                order.insert(chance.randrange(1, len(order)), i)
+            return order
+
+        made = Moved(self.data, order, lambda x: [x[0], *chance.sample(x[1:], len(x) - 1)])
+        needed = {made.starts[bisect.bisect_right(made.starts, a) - 1] for a in self.of(self.made.d).used if made.p.lo <= a < made.p.code_end}
+        d, changed = bytearray(made.d), set()
+        for s, n, _, refs in made.functions:
+            taken = {k for k, _ in refs}
+            free = [k for k in range(n) if k not in taken and made.p.u32(s + 4 * k) >> 26 in (14, 32, 36)]     # addi, lwz, stw
+            if s not in needed and free and chance.random() < 0.05:
+                at = made.to(s + 4 * chance.choice(free)) - made.p.load[0][0] + made.p.load[0][2]
+                struct.pack_into(">I", d, at, struct.unpack_from(">I", d, at)[0] ^ 4)
+                changed.add(s)
+        self.assertGreater(len(changed), 500)
+        e = self.of(d)
+        found = {a: e.where(a) for a in e.used if a not in e.lost}
+        self.assertEqual({a: x for a, x in found.items() if x != made.to(a)}, {})
+        self.assertEqual({i: j for i, j in e.m.same.items() if i not in e.m.strays and i in e.m.alone and e.m.new[j][0] != made.new[i]}, {})
+        self.assertLess(len(e.lost), len(e.used) // 50)
+        # (it names three functions that nothing tells apart)
+        self.assertEqual(({part[0] for part in e.off} - {"test-play"}, e.missing), (set(), []), [(hex(a), e.about(a)) for a in sorted(e.lost)])
+
+    def test_a_wrong_twin_does_not_outvote_the_others(self):
+        """One of many functions reads another variable than the others: the variable stays, and that function is not trusted any more."""
+        m, variable = self.made, 0x00760C04
+        users = [x for x in m.functions if any(a == variable for _, a in x[3])]
+        self.assertGreater(len(users), 10)
+        s, _, _, refs = one = next(x for x in users if len({a for _, a in x[3] if a >= m.p.code_end}) == 2)      # (it reads nothing else in there)
+        e = self.of(m.word(s + 4 * next(k for k, a in refs if a == variable), lambda w: w & 0xFFFF0000 | (w + 4) & 0xFFFF))
+        self.assertEqual(e.where(variable), m.to(variable))
+        self.assertFalse(e.fits(s))
+        self.assertEqual([hex(x[0]) for x in users if x is not one and not e.fits(x[0])], [])
+
+    def test_the_port_wraps_a_function_that_reads_another_number(self):
+        """The clock, the loader: the game's own code runs inside the port's, so its numbers may be others. A PC function in its place may not."""
+        m, us = self.made, ed.shape()
+        number = next(a for _, a in us.functions[us.around(0x00078AA0)][3] if us.tables.get(a, 0) >> 32)
+        d, (lo, _, at) = bytearray(m.d), m.p.load[1]
+        d[at + number - lo + 3] ^= 1
+        e = self.of(d)
+        self.assertFalse(e.fits(0x00078AA0))
+        self.assertEqual((e.missing, e.where(0x00078AA0)), ([], m.to(0x00078AA0)))
+        self.assertIn("\n%08X\n" % m.to(0x00078AA0), e.lines(".hooks.txt"))
 
     def test_two_answers_are_none(self):
         """One function that takes another variable: the variable the port needs is not certain any more."""

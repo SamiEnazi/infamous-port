@@ -956,6 +956,23 @@ static void rests()
     }
 }
 
+static void levels()
+{
+    printf("levels: music that comes in by 0.1 a second: how loud the sound driver has it after 5 s\n");
+    for (int fps : kWhole) {
+        float game = 0.0f, here = 0.0f, was = 0.0f;
+        for (int i = 1; i <= 5 * fps; i++) {
+            const float v = 0.1f * (float)i / (float)fps, moved = fabsf(v - was);
+            if (!(moved < kLeastLevel)) game = v;
+            if (!(moved < leastLevel(1.0f / (float)fps))) here = v;
+            was = v;
+        }
+        CHECK(fabsf(here - 0.5f) < 0.001f && (fps > 60) == (game == 0.0f), "%4d a second: the game %.3f, here %.3f", fps, (double)game, (double)here);
+    }
+    CHECK(leastLevel(1.0f / 30.0f) == kLeastLevel && leastLevel(1.0f / 15.0f) == kLeastLevel && leastLevel(0.0f) == kLeastLevel && leastLevel(NAN) == kLeastLevel &&
+          leastLevel(1.0f / 1000.0f) > 0.0f, "30 a second and fewer, a clock that stands, no number: the game's own; never 0");
+}
+
 int main(void)
 {
     printf("pieces: ticks of flight before the first hit\n");
@@ -1026,6 +1043,7 @@ int main(void)
     looks();
     tilt();
     rests();
+    levels();
     printf(s_fails ? "%d FAILED\n" : "all ok\n", s_fails);
     return s_fails != 0;
 }

@@ -64,6 +64,14 @@ function New-Game([string]$At, [string]$Title, [string]$Id, [string]$Category = 
     New-File "$At\USRDIR\EBOOT.BIN" (New-Program $Content)
     New-File "$At\USRDIR\cache\psarc\install1\one.psarc_s" (Get-Bytes $Archive)
 }
+# an archive with two files of one and a half blocks, as the game's are: it says itself how long it has to be. The file that begins last stands first
+function New-Archive([int]$Behind = 0) {
+    $m = New-Object IO.MemoryStream; $table = 32 + 2 * 30 + 4 * 2; $put = { param([byte[]]$b) $m.Write($b, 0, $b.Length) }
+    & $put (Get-Bytes "PSAR"); & $put ([byte[]](0, 1, 0, 4)); & $put (Get-Bytes "zlib"); foreach ($v in $table, 30, 2, 65536, 0) { & $put (Get-BigBytes $v 4) }
+    foreach ($e in @(0, ($table + 66036)), @(2, $table)) { & $put (New-Object byte[] 16); & $put (Get-BigBytes $e[0] 4); & $put (Get-BigBytes 98304 5); & $put (Get-BigBytes $e[1] 5) }
+    foreach ($v in 0, 700, 0, 500) { & $put (Get-BigBytes $v 2) }           # (0: a whole block)
+    & $put (New-Object byte[] (66036 + 66236 + $Behind)); , $m.ToArray()
+}
 # a disc image out of (path, bytes) pairs: ISO 9660, every folder in one sector
 function New-Iso([string]$At, $Files, [string]$DiscId) {
     $dirs = [ordered]@{ "" = @{} }; $next = 20
@@ -126,6 +134,10 @@ try {
     New-Game "$c\two\PS3_GAME" "inFAMOUS 2" "BCES01143"; Look "$c\two" @{ result = "^no$"; problem = "inFAMOUS 2 \(BCES01143\)" }
     New-Game "$c\locked\PS3_GAME" "inFAMOUS" "BCES00220" "DG" "xxxxxxxx"; Look "$c\locked" @{ result = "^no$"; encrypted = "yes"; problem = "still encrypted" }
     New-Game "$c\short\PS3_GAME" "inFAMOUS" "BCUS98119" "DG" "PSAR"; Look "$c\short" @{ result = "^no$"; problem = "right size" }
+    foreach ($x in @("whole", 0, "^ok$"), @("longer", 2048, "^ok$"), @("cut", -1, "^no$"), @("table", -132200, "^no$")) {       # another pressing of the American disc
+        $at = "$c\pressing $($x[0])"; New-Game "$at\PS3_GAME" "inFAMOUS" "BCUS98119"; $b = New-Archive ([Math]::Max(0, $x[1])); if ($x[1] -lt 0) { [Array]::Resize([ref]$b, $b.Length + $x[1]) }
+        New-File "$at\PS3_GAME\USRDIR\cache\psarc\install1\one.psarc_s" $b; Look $at @{ result = $x[2]; problem = $(if ($x[2] -eq "^no$") { "right size" } else { "" }) }
+    }
     New-Game "$c\part\PS3_GAME" "inFAMOUS" "BCUS98119"; [IO.File]::Delete("$c\part\PS3_GAME\USRDIR\EBOOT.BIN"); Look "$c\part" @{ result = "^no$"; problem = "EBOOT\.BIN is missing" }
     New-File "$c\save\PARAM.SFO" (New-Sfo "inFAMOUS" "BCUS98119" "SD"); Look "$c\save" @{ result = "^no$"; problem = "a save" }
     New-File "$c\update\PARAM.SFO" (New-Sfo "inFAMOUS" "BCUS98119" "GD"); Look "$c\update" @{ result = "^no$"; problem = "only an update" }
