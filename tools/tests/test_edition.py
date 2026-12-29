@@ -71,6 +71,14 @@ class Moved:
                 d[off(to):off(to) + b - a] = old[a - p.own[0]:b - p.own[0]]
         for at, size in extract_spu_images.find_spu_images(data):  # (no addresses in there)
             d[at:at + size] = data[at:at + size]
+        head = next(h for h in p.heads if h[0] == 0x60000002)       # the libraries' lists: the places they name lie among the constants, too
+        at, end = struct.unpack_from(">II", data, head[2] + 24)
+        lists = [head[3] + k for k in (16, 20, 24, 28)]
+        while at < end:
+            lists += [at + k for k in (16, 20, 24)]                 # a library's name, its functions' IDs, their places
+            at += p.bytes(at, 1)[0] or 44
+        for va in lists:
+            d[off(va):off(va) + 4] = struct.pack(">I", self.to(p.u32(va)))
         consts = bytes(d[off(p.code_end):off(p.first_end - 1) + 1])
         code = {}
         for i, (s, n, _, refs) in enumerate(f):
@@ -91,6 +99,9 @@ class Moved:
             h = phoff + 56 * i
             if struct.unpack_from(">I", d, h)[0] == 1 and p.load[0][0] == struct.unpack_from(">Q", d, h + 16)[0]:
                 for at in (32, 40):
+                    struct.pack_into(">Q", d, h + at, struct.unpack_from(">Q", d, h + at)[0] + RODATA)
+            if struct.unpack_from(">I", d, h)[0] == 0x60000002:
+                for at in (8, 16, 24):
                     struct.pack_into(">Q", d, h + at, struct.unpack_from(">Q", d, h + at)[0] + RODATA)
         for i in range(shnum):
             h = shoff + 64 * i
@@ -321,7 +332,7 @@ class Editions(unittest.TestCase):
         rows = lambda text: {x[2] for x in ed.ROW.finditer(text)}
         old = ed.read(ed.ROOT, ed.MAIN_THREAD)
         self.assertEqual(rows(old) - rows(e.rewritten(ed.MAIN_THREAD, old)), {n for n, _ in e.natives_off.values()})
-        self.assertRegex(e.report(), r"(?m)^off: the PC function path_search \(.*because a variable of it was not found$")
+        self.assertRegex(e.report(), r"(?m)^off: the PC function path_search \(.*because a variable or a function of it was not found$")
         self.assertEqual(self.run_main(self.other_variable(variable))[0], 0)
 
     def test_the_main_loop_may_be_another(self):
@@ -370,8 +381,8 @@ class Editions(unittest.TestCase):
         self.assertEqual({a: x for a, x in found.items() if x != made.to(a)}, {})
         self.assertEqual({i: j for i, j in e.m.same.items() if i not in e.m.strays and i in e.m.alone and e.m.new[j][0] != made.new[i]}, {})
         self.assertLess(len(e.lost), len(e.used) // 50)
-        # (it names three functions that nothing tells apart)
-        self.assertEqual(({part[0] for part in e.off} - {"test-play"}, e.missing), (set(), []), [(hex(a), e.about(a)) for a in sorted(e.lost)])
+        # (these name functions that others look like and that nobody calls by name: where such a one has changed its place, nothing tells them apart)
+        self.assertEqual(({part[0] for part in e.off} - {"test-play", "city"}, e.missing), (set(), []), [(hex(a), e.about(a)) for a in sorted(e.lost)])
 
     def test_a_wrong_twin_does_not_outvote_the_others(self):
         """One of many functions reads another variable than the others: the variable stays, and that function is not trusted any more."""

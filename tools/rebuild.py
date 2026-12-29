@@ -90,9 +90,9 @@ def write_if_new(path, text):
             f.write(text)
 
 
-def edition(path):
+def edition(path, absent=frozenset()):
     """The title file of another edition's program. What tools/edition.py finds is found again each time: a new version of the port has other
-    sources, and so has the program they are made for."""
+    sources, and so has the program they are made for. absent: functions that its translation does not have (step_module)."""
     global SOURCES
     import edition as ed
     path = os.path.join(ROOT, path)
@@ -101,14 +101,14 @@ def edition(path):
     check_program(t)
     folder = os.path.dirname(path)
     try:
-        e = ed.Edition(ELF, t["title_id"])
+        e = ed.Edition(ELF, t["title_id"], absent=absent)
         t = e.write(folder)
     except ed.Unusable as x:
         raise StepError(str(x))
     t["folder"] = folder
     if "sources" in t:
         SOURCES = os.path.join(folder, t["sources"])
-        t["mirror"] = lambda: e.mirror(SOURCES)
+        t["mirror"], t["untranslated"] = lambda: e.mirror(SOURCES), e.untranslated
         t["mirror"]()
     return t
 
@@ -536,6 +536,12 @@ def build_engine(t):
 
 
 def step_module(t):
+    if "untranslated" in t:                                                     # does our own code call something that this program's translation has not?
+        with open(os.path.join(PORT, "recompiled", "ppu_recomp.h"), encoding="utf-8") as f:
+            absent = t["untranslated"](f.read())
+        if absent:
+            print("    the translation has no function for %s: the PC functions that call them are off" % ", ".join("%08X" % a for a in sorted(absent)))
+            edition(os.path.join(t["folder"], "title.json"), absent)
     write_native_images()
     out = run("module", [PY, "-I", "-X", "utf8", os.path.join(ROOT, "tools", "build_module.py"), "--port", PORT,
                          "--engine", os.path.join(SOURCES, "engine"), "--sources", SOURCES, "--out", os.path.join(BUILD, "module-obj"), "--dll-dir", BUILD, "--jobs", BUILD_JOBS]

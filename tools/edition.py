@@ -94,6 +94,7 @@ class Program:
         self.toc = self.u32(entry + 4)
         self.first_end, self.data = self.load[0][1], self.load[1][0]
         self.end = max(va + size for t, _, _, va, _, _, size, _ in heads if t == 1)
+        self.jumps = {a: n for n, a in self.library().items()}
 
     def bytes(self, va, n):
         for lo, hi, off in self.load:
@@ -104,6 +105,26 @@ class Program:
     def u32(self, va):
         b = self.bytes(va, 4)
         return int.from_bytes(b, "big") if len(b) == 4 else None
+
+    def library(self):
+        """{ID of a function of the PS3's libraries: the code here that jumps to it}. The program lists them by ID, the same in every program; the jumps
+        themselves all look alike, and which place of the list each one reads depends on what else is in it."""
+        head, ids = next((self.d[off:off + 40] for t, _, off, _, _, size, _, _ in self.heads if t == 0x60000002 and size >= 40), b""), {}
+        at, end = struct.unpack_from(">II", head, 24) if len(head) == 40 else (0, 0)
+        while at < end:                                                        # one library after another
+            h = self.bytes(at, 44)
+            if len(h) < 44:
+                break
+            (n,), (names, places) = struct.unpack_from(">H", h, 6), struct.unpack_from(">II", h, 20)
+            ids.update({places + 4 * i: self.u32(names + 4 * i) for i in range(n)})
+            at += h[0] or 44
+        found, words = {}, struct.unpack(">%dI" % ((self.code_end - self.lo) // 4), self.bytes(self.lo, self.code_end - self.lo))
+        for i, w in enumerate(words[:-2]):                                     # li r12, 0; oris r12, r12, high; lwz r12, low(r12)
+            if w == 0x39800000 and words[i + 1] >> 16 == 0x658C and words[i + 2] >> 16 == 0x818C:
+                place = ((words[i + 1] & 0xFFFF) << 16) + ((words[i + 2] & 0xFFFF ^ 0x8000) - 0x8000)
+                if place in ids:
+                    found.setdefault(ids[place], self.lo + 4 * i)
+        return found
 
     def in_table(self, a):
         """an address of the linker's: what lies there is another address"""
@@ -117,7 +138,7 @@ class Program:
         for i, w in enumerate(words):
             if w & 0xFC000001 == 0x48000001:                                   # bl
                 starts.add(_target(w, lo + 4 * i))
-        starts = {s for s in starts | {lo} if lo <= s < hi}
+        starts = {s for s in starts | {lo, *self.jumps} if lo <= s < hi}
         while True:                                                            # and what a function jumps to at its end
             order, more = sorted(starts), set()
             for k, s in enumerate(order):
@@ -128,7 +149,9 @@ class Program:
             if more <= starts:
                 break
             starts |= more
-        return [(s, (e - s) // 4) + self._look(s, words[(s - lo) // 4:(e - lo) // 4]) for s, e in zip(order, order[1:] + [hi])]
+        # a jump to the PS3's libraries is the function it reaches, whichever place of the list it reads
+        reaches = {s: (hashlib.sha1(b"library %08X" % n).hexdigest()[:10], []) for s, n in self.jumps.items()}
+        return [(s, (e - s) // 4) + (reaches.get(s) or self._look(s, words[(s - lo) // 4:(e - lo) // 4])) for s, e in zip(order, order[1:] + [hi])]
 
     def indirect(self, f):
         """where in a function a call through a pointer stands (bctrl, blrl)"""
@@ -332,7 +355,7 @@ def learn(p):
     kept = [w if p.lo <= w < p.end else number_hash(w) for w in hold]
     used, starts = constants(p, [a for x in f for _, a in x[3]] + hold), [x[0] for x in f]
     return {"program": hashlib.sha256(p.d).hexdigest(), "code": [p.lo, p.code_end], "first_end": p.first_end, "data": p.data, "end": p.end, "toc": p.toc,
-            "starts": _steps(starts), "hash": "".join(x[2] for x in f), "alike": "".join(meaning(p, x, lambda a: a) for x in f),
+            "starts": _steps(starts), "jumps": _steps(sorted(p.jumps)), "hash": "".join(x[2] for x in f), "alike": "".join(meaning(p, x, lambda a: a) for x in f),
             "refs": [len(x[3]) for x in f], "words": [n for x in f for n in _steps([r[0] for r in x[3]])], "to": _steps([r[1] for x in f for r in x[3]]),
             "indirect": [_steps(p.indirect(x)) for x in f], "spu": spu_parts(p), "tables": _steps(tables), "hold": _steps(kept),
             "constants": _steps([a for a, _ in used]), "bytes": "".join(constant(p, starts, a, n) for a, n in used), "lengths": [n for _, n in used]}
@@ -353,6 +376,7 @@ class Shape:
         self.indirect, self.spu = [_sums(x) for x in s["indirect"]], s["spu"]
         self.blobs = {at: name for name, at, _ in self.spu}
         self.index = {a: i for i, a in enumerate(starts)}
+        self.jumps = set(_sums(s.get("jumps", [])))                            # those to functions of the PS3's libraries (0.1.2's reports have none)
         self.tables = dict(zip(_sums(s["tables"]), _sums(s["hold"])))
         # A file's own table is reached through one entry of the program's: the address 32 KB behind that table's beginning. What lies there belongs
         # to another file, or is nothing. So such an entry holds no address of anything, and goes by its own file, not by what is where it points.
@@ -468,7 +492,8 @@ class Match:
                 k = next((k for k in range(i + 1, min(i + 9, len(a))) if k in self.same), None)
                 j = j if j is not None and k is not None and self.same[k] - j == k - i else None
             if j is not None and j < len(b) and j not in taken:
-                self.changed[i] = whole[i] = j
+                if us.starts[i] not in us.jumps and self.new[j][0] not in p.jumps:
+                    self.changed[i] = whole[i] = j
                 taken.add(j)
         for i, j in whole.items():
             self.came.setdefault(self.new[j][0], us.starts[i])
@@ -605,8 +630,10 @@ class Match:
         return x + self.data(a) - a if None not in (self.data(a), self.data(b)) and self.data(a) - a == self.data(b) - b else None
 
     def called(self, x):
-        """the same for a function that is only called: it may have changed inside"""
+        """the same for a function that is only called: it may have changed inside. Not one that only looks like others: that would be another one"""
         i = self.us.index.get(x)
+        if i in self.strays:
+            return None
         return self.address(x) or (self.new[self.changed[i]][0] if i in self.changed and self.data(x) else None)
 
 
@@ -756,9 +783,9 @@ def definitions(text, header=False):
     return None if spaces else found
 
 
-def uses_of(lost, texts):
-    """Which PC functions use one of these variables, themselves or through what they call: ({row's name}, {(file, address, name) of a hook}).
-    None: something that is no function for one of the game's does, too, so it cannot be left out."""
+def uses_of(lost, texts, gone=frozenset()):
+    """Which PC functions use one of these variables or call one of these functions (gone: "func_..."), themselves or through what they call:
+    ({row's name}, {(file, address, name) of a hook}). None: something that is no function for one of the game's does, too, so it cannot be left out."""
     files, hooks = {}, []
     for f, text in texts.items():
         if f.startswith("natives/main/"):
@@ -775,7 +802,7 @@ def uses_of(lost, texts):
                 starts = bool(words & made) if starts == "object" else starts
                 if names <= everywhere | here[f] and not starts:
                     continue
-                if addresses & lost or (words - {ONLY_CHECKS}) & (everywhere | here[f]) - names:
+                if addresses & lost or words & gone or (words - {ONLY_CHECKS}) & (everywhere | here[f]) - names:
                     if starts or not names:
                         return None
                     (everywhere if open_ else here[f]).update(names)
@@ -833,16 +860,17 @@ def engine_addresses(root):
 
 
 class Edition:
-    """One program, and what the port has to be like for it. plain: the sources fit as they are."""
+    """One program, and what the port has to be like for it. plain: the sources fit as they are. absent: American addresses of functions that the
+    port's own code calls and that this program's translation turned out not to have (untranslated())"""
 
-    def __init__(self, elf, title_id, root=ROOT):
+    def __init__(self, elf, title_id, root=ROOT, absent=frozenset()):
         with open(elf, "rb") as f:
             data = f.read()
-        self.title_id, self.root = title_id, root
+        self.title_id, self.root, self.absent, self.calls = title_id, root, frozenset(absent), {}
         self.sha = hashlib.sha256(data).hexdigest()
         with open(os.path.join(TITLES, US + ".json"), encoding="utf-8") as f:
             self.title = json.load(f)
-        self.off, self.natives_off, self.spu, self.spu_off, self.lost = [], {}, {}, [], set()
+        self.off, self.natives_off, self.spu, self.spu_off, self.lost, self.lost_calls = [], {}, {}, [], set(), set()
         self.used, self.sites, self.nothing, self.hooks_off, self.missing, self.languages = collections.defaultdict(set), {}, {}, set(), [], []
         self.plain = self.sha == self.title["eboot_elf_sha256"]
         self.known = self.plain and title_id == US                             # the very copy the port was written with
@@ -951,7 +979,8 @@ class Edition:
         self._only_calls()
         code = {a for a in self.used if us.lo <= a < us.code_end}
         self.lost = {a for a in self.used if self.where(a) is None or a in code and a not in self.sites and not self.hooked(a)}
-        self.lost_calls = {a for a in calls if self.m.called(a) is None}
+        self.lost_calls = {a for a in calls if self.m.called(a) is None or a in self.absent}
+        self.calls = {int(x, 16) for f, text in texts.items() if f.startswith("natives/main/") for x in re.findall(r"\bfunc_(00[0-9A-F]{6})\b", PIECE.sub(" ", text))}
         for part in PARTS:
             if any(a in self.lost if isinstance(a, int) else any(a in self.used[b] for b in self.lost) for a in part[2]):
                 self.off.append(part)
@@ -959,11 +988,13 @@ class Edition:
         self.off_here = {a for part in self.off for a in part[2] if isinstance(a, int)}
         # a PC function that contains the work of a changed one is off (below), and so is one that uses a variable that was not found
         data = {a for a in self.lost - code if any(f.startswith("natives/main/") for f in self.used[a])}
-        users = uses_of(data, texts) if data else (set(), set())
+        gone = frozenset("func_%08X" % a for a in self.lost_calls & self.calls)            # (and one that calls a function that is not here; the rest are comments)
+        users = uses_of(data, texts, gone) if data or gone else (set(), set())
         if users:
             self.nothing = {a: 0x1000 + 16 * i | a & 15 for i, a in enumerate(sorted(data))}      # (in functions that never run; small: it has to compile)
         self.missing = sorted({a for a in self.lost for f in self.used[a] if not (f in self.off_files or f in CALLERS and a in self.off_here or f.startswith("natives/spu/")
-                                                                                 or f.startswith("natives/main/") and (a in code or users))})
+                                                                                 or f.startswith("natives/main/") and (a in code or users))}
+                              | {a for a in self.lost_calls & self.calls if not users})
         if self.missing:
             raise Unusable(self.sorry("the port did not find everything in the program that it needs"))
         named = {int(x, 16) for f, text in texts.items() if f.startswith("natives/") for x in re.findall(r"\b(?:0x)?(00[0-9A-Fa-f]{6})\b", text)}
@@ -1016,13 +1047,22 @@ class Edition:
         for f, a, name in self.hooks_off:
             if f == path:
                 text = text.replace("ppu_hook_set(0x%08X, %s)" % (a, name), "ppu_hook_set(0x%08X, %s)" % (NOWHERE | a, name))
+        stands = sorted({"func_%08X" % (NOWHERE | a) for a in self.lost_calls if "func_%08X" % a in text}) if path.startswith("natives/main/") else []
         if path == MAIN_THREAD:
             text = ROW.sub(lambda x: "" if int(x[1], 16) in self.natives_off else x[0], text)
             text += "".join("void func_%08X(ppu_context*) { __builtin_trap(); }   /* only functions that are off call it */\n" % (NOWHERE | a) for a in sorted(self.lost_calls))
         if path.startswith("natives/spu/") and self.spu_off:
             gone = "|".join(self.spu_off), "|".join(n.split("_")[-1] for n in self.spu_off)
             text = re.sub(r"^(?:SPU_NATIVE\((?:%s)\b|ANIM_MODULE\(0x(?:%s)\b).*\n" % gone, "", text, flags=re.M | re.I)
-        return TOKEN.sub(one, text)
+        text = TOKEN.sub(one, text)
+        if stands:                                                             # (the lines keep their numbers)
+            text = "struct ppu_context; %s\n#line 1\n" % " ".join("void %s(ppu_context*);" % n for n in stands) + text
+        return text
+
+    def untranslated(self, header):
+        """The functions that the port's own code calls and that the translated program does not declare: the American addresses. header: ppu_recomp.h"""
+        there = set(re.findall(r"\bfunc_([0-9A-F]{8})\(", header))
+        return {a for a in self.calls - self.lost_calls if "%08X" % self.m.called(a) not in there}
 
     def mirror(self, to):
         """engine/, natives/ and port/ as this program needs them, in <to>. A file that comes out the same keeps its time: nothing compiles again."""
@@ -1131,11 +1171,13 @@ class Edition:
                 "addresses the port uses: %d; moved by: %s" % (len(self.used), ", ".join("%d: %d" % x for x in sorted(moved.items())))]
         said += ["not found, and the port cannot do without: %08X, for %s%s" % (a, ", ".join(sorted(self.used[a])), self.about(a)) for a in self.missing]
         said += ["not found: %08X, for %s%s" % (a, ", ".join(sorted(self.used[a])), self.about(a)) for a in sorted(self.lost - set(self.missing))]
+        said += ["not found: the function %08X, which is only called%s" % (a, " (of the PS3's libraries)" if a in us.jumps else self.about(a))
+                 for a in sorted(self.lost_calls)]
         said += ["the disc's languages: %s" % (", ".join(n[1] for n in self.languages) or "not found, the menu offers English, French and Spanish")]
         said += ["off: %s" % part[1] for part in self.off]
-        said += ["off: the PC function %s (%08X), because %s" % (n, a, "%08X is another one here" % why if why else "a variable of it was not found")
+        said += ["off: the PC function %s (%08X), because %s" % (n, a, "%08X is another one here" % why if why else "a variable or a function of it was not found")
                  for a, (n, why) in sorted(self.natives_off.items())]
-        said += ["off: %s's own %s (%08X), because a variable of it was not found" % (f, n, a) for f, a, n in sorted(self.hooks_off)]
+        said += ["off: %s's own %s (%08X), because a variable or a function of it was not found" % (f, n, a) for f, a, n in sorted(self.hooks_off)]
         said += ["off: the PC code for the SPU program %s" % n for n in self.spu_off]
         said += ["changed function: %08X, here %08X" % (us.starts[i], m.new[j][0]) for i, j in sorted(m.changed.items())]
         return "\n".join(said) + "\n"

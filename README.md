@@ -161,6 +161,9 @@ old PC: if you play on one, your numbers are welcome.
 
 That's all. The first start picks the quality for your PC. **Alt+Enter** makes it fullscreen, **F2** opens the menu.
 
+**You want it in Steam?** Open `inFAMOUS.exe` and press **ADD TO STEAM**. It asks before it closes Steam for a moment, and makes the pictures from your own copy. By hand: in Steam *Games* >
+*Add a Non-Steam Game* > *Browse*, then `Play inFAMOUS.cmd`. On Linux and the Steam Deck: *Install inFAMOUS* > *Add to Steam*.
+
 **You use [RecompLauncher](https://recomplauncher.com)?** Every release is made for it, on Windows and Linux: it asks for your game, runs Setup with a progress bar,
 has the main settings on the game's page and keeps your saves through updates. As long as the port is not in its list, take the three steps above.
 
@@ -371,8 +374,8 @@ a disc. The port can't give you the game, and please don't ask for it in the iss
 | Your copy | |
 |---|---|
 | **European disc** (`BCES00220`, `BCES00609`) | Works. It is the one we play and test with. For `BCES00220` Setup adds the game's official update 01.02 by itself (8 MB, from Sony). |
-| **US disc** (`BCUS98119`) | Up to v0.1.1 Setup refused it by mistake ("This file of the game is not whole"). That is fixed since v0.1.2. We do not have this disc and wait for somebody to confirm it. |
-| **PlayStation Store version** (`NPUA80480`) | Up to v0.1.1 Setup refused it by mistake ("did not find everything in the program"). That is fixed since v0.1.2. We do not have this copy either and wait for somebody to confirm it. |
+| **US disc** (`BCUS98119`) | v0.1.1 refused it, and in v0.1.2 building the game stopped with an error. Both were our mistakes and are fixed since v0.1.3. We do not have this disc and wait for somebody to confirm that it plays. |
+| **PlayStation Store version** (`NPUA80480`) | Up to v0.1.1 Setup refused it by mistake ("did not find everything in the program"). That is fixed since v0.1.3. We do not have this copy either and wait for somebody to confirm it. |
 | **Asian and Japanese discs** | Nobody has tried one yet. Setup takes them and looks at the game's program first. If the port does not fit it, it says so and builds nothing. |
 
 A folder has to be decrypted. The license of a Store copy (`.rap`) is in RPCS3's `dev_hdd0/home/00000001/exdata`. Saves belong to their edition: a European copy does not see the saves of an American one.

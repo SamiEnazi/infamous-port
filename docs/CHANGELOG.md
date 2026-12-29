@@ -1,5 +1,19 @@
 # What is new
 
+## v0.1.3: American discs build
+
+**More copies of the game**
+- **Building the game from an American disc stopped with an error** in v0.1.2 ("use of undeclared identifier `func_FF55D64C`", Setup: "compiling the game"). The game calls the
+  PS3's system library through small jumps that all look the same. In the American program they lie in another order, and Setup did not know which one is which. It goes by
+  the number now that every library function has on the PS3, the same in every copy. The Store version would probably have met the same.
+- **What a copy's program does not have is left out, and the game still builds.** Before it compiles, Setup compares what the port's own code calls with what is there. Where something
+  is missing, the game's own code does that work.
+- The report says which of these jumps were not found.
+
+**For everybody who works on the port**
+- `tools/tests/test_edition_compiles.py`: the port's own code goes through the compiler for programs that differ from ours as other pressings do. Our test copies were too much alike,
+  so nothing here had ever met this error.
+
 ## v0.1.2: American discs and the Store version, music at high frame rates, the right buttons
 
 **More copies of the game**
