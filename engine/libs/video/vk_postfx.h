@@ -59,7 +59,7 @@ int   vk_postfx_aniso(void);                 /* the level in effect (1 when the 
 enum { VK_POSTFX_UP_FSR = 0, VK_POSTFX_UP_CAS = 1, VK_POSTFX_UP_BILINEAR = 2 };
 void  vk_postfx_set_upscale(int mode);       /* VK_POSTFX_UP_* */
 int   vk_postfx_upscale(void);
-void  vk_postfx_set_render_scale(float s);   /* 1 .. 4 in twelfths: the next start's */
+void  vk_postfx_set_render_scale(float s);   /* 1 .. 4, in steps of a line (1/720): the next start's */
 float vk_postfx_render_scale(void);          /* the scale in effect this session (1 = 720p; [up] 0.5 .. 4) */
 /* [res] the backend: the setting read at start, and the scale it runs at. */
 float vk_postfx_render_scale_wanted(void);
@@ -151,6 +151,11 @@ int   vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, ui
 int   vk_postfx_apply_window(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h,
                              uint32_t dst_w, uint32_t dst_h, VkImage win, uint32_t idx,
                              VkImage* out, uint32_t* out_w, uint32_t* out_h);
+/* (PS3_VK_PRESENT_DIRECT) The two above keep their sets for one picture, `src`, and wait for the card when it becomes another. With a
+ * number (not 0) the next call's `src` is one that takes turns with others, told apart by view and number: no wait. Only while
+ * vk_postfx_any_picture() is 1: then the present scales, or does nothing. */
+void  vk_postfx_src_serial(uint32_t serial);
+int   vk_postfx_any_picture(void);
 /* The swapchain is made again or goes (the device idle, before its images are destroyed): its format, and 1 = its images
  * can be colour attachments. */
 void  vk_postfx_swapchain(VkFormat fmt, int color_ok);

@@ -28,6 +28,8 @@
 #include "ppu_recomp.h"
 #include "ps3emu/ppu_hooks.h"
 #include "ps3emu/ps3_cheats.h"
+#include "ps3emu/pc_saves.h"
+#include "ps3emu/ps3_play_line.h"
 #include "cheats.h"
 #include "player_options.h"
 
@@ -51,12 +53,17 @@ float readFloat(uint32_t at) { return asFloat(vm_read32(at)); }
 void writeFloat(uint32_t at, float f) { vm_write32(at, asWord(f)); }
 bool address(uint32_t a) { return a >= 0x10000u && a < 0xC0000000u; }
 
+/* A game that can be saved. The game counts its play time only from the moment the difficulty is chosen, which is after the escape over the
+ * bridge: the whole opening of a new game is played before. What the save holds is not touched there. */
 bool loaded()
 {
     if (!vm_read32(kScenario)) return false;
     for (uint32_t i = 0; i < 3; i++) { const uint32_t t = vm_read32(kPlayTimes + 4 * i); if (t && t < 0x7F800000u) return true; }
     return false;
 }
+
+/* Somebody plays: that, or a new game in which the player has had the camera. Enough for what only stands in memory */
+bool played() { return loaded() || (vm_read32(kScenario) && pc_playtime_plays()); }
 
 /* A function of the game's is called between two of its steps; all registers are put back afterwards. */
 struct Call {
@@ -325,6 +332,50 @@ void sides()
     eachFrame(SIDES, false);
 }
 
+/* For the log: which side he is on and what was bought, when that has changed. What people do after a hit goes by it (a good hero's shock
+ * wave leaves them hanging in the air for three seconds, for one), so a report has to say it. Only reads: any thread */
+void sayHero()
+{
+    static char s_last[400];
+    if (!loaded()) return;
+    char t[400];
+    const bool rule = vm_read8(kSideCounts) == 1;
+    int n = snprintf(t, sizeof t, "%s, %s, bought", rankName(readFloat(kState + 0x18)), rule ? "his side's powers" : "the powers of both sides");
+    for (uint32_t i = 0; i < 20 && n < (int)sizeof t - 12; i++)
+        if (const uint32_t bits = vm_read32(kState + 0x24 + 4 * i)) n += snprintf(t + n, sizeof t - n, " %u:%X", i, bits);
+    if (!strcmp(t, s_last)) return;
+    memcpy(s_last, t, sizeof t);
+    fprintf(stderr, "[port] the hero: %s\n", t);
+}
+
+/* Who hangs in the air: the game makes people light for some seconds in two ways, and the log counts both. One where the bodies float and this line is
+ * missing has another reason. Two ways at once would keep the light weight as the one from before: such a body never comes down (looked for, too).
+ *   001ED030   a good hero's improved shock wave: r3 who, f1 seconds
+ *   001ED288   the scripts' APPLY_TK_FLOAT: r3 who, f1 a share of the weight, f2 seconds */
+const uint32_t kStunned = EA(0x001ED030), kLifted = EA(0x001ED288);
+constexpr uint32_t STUN_UNTIL = 0xF4C, LIFT_UNTIL = 0xF24;
+constexpr uint32_t kNotLight = (uint32_t)-14400;
+struct Light { std::atomic<uint32_t> times, twice; std::atomic<float> seconds; } s_stunned, s_lifted;
+void lighter(ppu_context* c, ppu_hook_body body, Light& l, uint32_t other, double seconds)
+{
+    const uint32_t who = (uint32_t)c->gpr[3];
+    l.times.fetch_add(1, std::memory_order_relaxed);
+    l.seconds.store((float)seconds, std::memory_order_relaxed);
+    if (const uint32_t until = vm_read32(who + other); until && until != kNotLight) l.twice.fetch_add(1, std::memory_order_relaxed);
+    ppu_hook_call(c, body);
+}
+void stunned(ppu_context* c, ppu_hook_body body) { lighter(c, body, s_stunned, LIFT_UNTIL, c->fpr[1]); }
+void lifted(ppu_context* c, ppu_hook_body body)  { lighter(c, body, s_lifted, STUN_UNTIL, c->fpr[2]); }
+void sayLight()
+{
+    static int s_lines;
+    const uint32_t a = s_stunned.times.exchange(0), b = s_lifted.times.exchange(0), both = s_stunned.twice.exchange(0) + s_lifted.twice.exchange(0);
+    if (!(a | b) || s_lines++ >= 40) return;
+    fprintf(stderr, "[port] made light by the game, so they hang in the air: %u by a shock wave (%.1f s), %u by its scripts (%.1f s), %u by both at once\n",
+            a, (double)s_stunned.seconds.load(), b, (double)s_lifted.seconds.load(), both);
+}
+void sayMore() { sayHero(); sayLight(); }
+
 /* ---- Unlock all powers ----
  * +0x24 of what the save holds: a number for each of 20 powers, bit 0 he has it, the others what was bought for it; the game counts ten bits
  * of each. These are the bits that saves of a finished story have between them. 0010D898 (r3 the state, r4 which power, r5 bits, r6 the
@@ -564,7 +615,7 @@ int applyLock(ps3_cheat* c)     { s_lockSide = (int)c->value; hooksUpdate(); ret
 int onlyInGame()
 {
     if (inGame()) return 1;
-    ps3_cheats_notice("Load a game first.", 4.0);
+    ps3_cheats_notice(s_runs.load(std::memory_order_acquire) && played() ? "Not yet: first the game has to ask for the difficulty." : "Load a game first.", 4.0);
     return 0;
 }
 int applyXp(ps3_cheat* c)
@@ -668,7 +719,7 @@ void cheats_frame_on(ppu_context* ctx)
     if (what & FIRST) { s_runs.store(true, std::memory_order_release); eachFrame(FIRST, false); }
     if (what & SIDES) sides();
     if (what & COLOUR) sparks();
-    if (!loaded() || vm_read32(kWorldChanges)) return;
+    if (!played() || vm_read32(kWorldChanges)) return;
     if (what & AT_LOAD) { eachFrame(AT_LOAD, false); ps3_cheats_env(); }
     if (what & ASKED) asked(ctx);
     if (const uint32_t hero = what & (ENERGY | AIR | BATTERY | POWERS) ? heroNow(ctx) : 0) {
@@ -691,6 +742,9 @@ void cheats_init(void)
     ps3_cheats_set_refresh(refresh);
     ps3_cheats_set_note("XP, karma and powers changed here are real: the game writes them into your save the next time it saves. "
                         "Copy your saves first, or start another game in a slot of its own, if you want to keep a clean one.");
+    ps3_play_line_more = sayMore;
+    if (ppu_hook_exists(kStunned) && !ppu_hook_get(kStunned)) ppu_hook_set(kStunned, stunned);
+    if (ppu_hook_exists(kLifted) && !ppu_hook_get(kLifted)) ppu_hook_set(kLifted, lifted);
     eachFrame(FIRST, true);
     const char* wish = getenv("PS3_CHEATS");
     if (wish && *wish) eachFrame(AT_LOAD, true);

@@ -6,6 +6,7 @@
  * PS3_TEST_MISSION=<mission>[:<checkpoint>]   names as in cache/oid_manifest.txt, capitals do not matter, or their numbers there (0 = the first line)
  * PS3_TEST_WARP=<x>,<y>,<z>[,<degrees>]       the game's centimetres. He falls from there, which costs this hero nothing. A mission goes first
  * PS3_TEST_MISSION_S=8       so long the world has to stand first (with PS3_TEST_STEP in seconds of the world)
+ * PS3_TEST_OPENING=1         also from the opening of a new game on, which has no play time yet: as soon as the player has had the camera
  * PS3_TEST_MISSION_FLAGS=0x02     how the game changes over. 0x02: as when a player starts a mission of the story at its sign. 0x23: the
  *                            world is loaded anew as well, as at the end of the first mission. 0x10 is never passed on: it lets the
  *                            script that asked wait for the end of the change, and here no script asks. The game then puts "no script"
@@ -39,6 +40,7 @@
 #include "ps3emu/ps3_edition.h"
 #include "ppu_recomp.h"
 #include "ps3emu/ppu_hooks.h"
+#include "ps3emu/pc_saves.h"
 #include "player_options.h"
 #include "streets.h"
 
@@ -159,6 +161,7 @@ void writeTasks(const char* path)
     fprintf(stderr, "[story] %d tasks written to %s\n", tasks(), path);
 }
 
+bool s_opening;                                                 /* PS3_TEST_OPENING=1: also in a new game that has not asked for the difficulty yet */
 bool loaded()
 {
     if (!vm_read32(kStory)) return false;
@@ -350,7 +353,7 @@ void step(ppu_context* c, ppu_hook_body body)
     static double s_stands, s_first, s_next, s_went;            /* since when the world stands; the first and the next try; when the last one was taken */
     if (s_before) s_before(c, body); else ppu_hook_call(c, body);
     const double t = now();
-    if (!loaded()) { s_stands = 0; return; }
+    if (!loaded() && !(s_opening && vm_read32(kStory) && pc_playtime_plays())) { s_stands = 0; return; }
     if (s_setKarma) karma();
     tellMission(c);
     if (vm_read32(kChanges) || vm_read8(kBusy)) {
@@ -409,6 +412,7 @@ void test_story_init(bool orders)
     if (!ppu_hook_exists(kStep)) { fprintf(stderr, "[story] no hook slot at %08X, this game module was built from an older hooks.txt: not used\n", kStep); return; }
     if (const char* e = text("PS3_TEST_MISSION_S")) s_after = atof(e);
     if (const char* e = text("PS3_TEST_MISSION_FLAGS")) s_flags = (uint32_t)strtoul(e, nullptr, 0) & ~kCallerWaits;
+    s_opening = text("PS3_TEST_OPENING") != nullptr;
     if (file) s_tasksFile = file;
     if (what) { s_setKarma = true; s_karma = fminf(fmaxf((float)atof(what), -800.0f), 800.0f); }
     if (text("PS3_TEST_STORY")) s_watch.store(true, std::memory_order_relaxed);

@@ -439,6 +439,8 @@ static s32 sysutil_language(void)
  * English), and the CELL_SYSUTIL_LANG_* the title was told (-1 until it asked). */
 void ps3_sysutil_host_language(char* out, size_t n) { if (out && n) sysutil_host_language(out, n); }
 s32 ps3_sysutil_language_in_use(void) { return s_sysutil_lang; }
+/* The same before the title asks (port/languages.cpp). */
+s32 ps3_sysutil_language(void) { return sysutil_language(); }
 
 s32 cellSysutilGetSystemParamInt(s32 id, u32 value_ea)
 {

@@ -1,6 +1,6 @@
 """The Linux side of the build scripts, looked at from any system: which tools they find, what they tell CMake, clang and the linker.
-With made-up folders; the last test compiles three made-up functions for Linux when there is a clang with ld.lld. (Whether the real
-sources compile for Linux: tools/linux_check.py.)
+With made-up folders; a few tests compile made-up functions for Linux when there is a clang with ld.lld. (Whether the real sources
+compile for Linux: tools/linux_check.py.)
     python -I tools/tests/test_linux.py
 """
 import argparse
@@ -9,6 +9,7 @@ import importlib
 import io
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -20,18 +21,23 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
 sys.path.insert(0, HERE)
 import build_module  # noqa: E402
+import counts  # noqa: E402
 import game_copy  # noqa: E402
+import fetch_linux  # noqa: E402
+import itanium_names  # noqa: E402
 import linux_build  # noqa: E402
+import lld_xml  # noqa: E402
 import made_up  # noqa: E402
 import port_paths  # noqa: E402
+import rebuild  # noqa: E402
 import recomplauncher  # noqa: E402
 import report_linux  # noqa: E402
 import run_linux  # noqa: E402
 import setup_linux  # noqa: E402
 import start_linux  # noqa: E402
 
-CLANG, LLD, NM = (shutil.which(n) or shutil.which(n, path=os.path.join(port_paths.get("llvm", required=False) or "", "bin"))
-                  for n in ("clang", "ld.lld", "llvm-nm"))
+CLANG, LLD, NM, OBJDUMP = (shutil.which(n) or shutil.which(n, path=os.path.join(port_paths.get("llvm", required=False) or "", "bin"))
+                           for n in ("clang", "ld.lld", "llvm-nm", "llvm-objdump"))
 
 
 class Case(unittest.TestCase):
@@ -45,6 +51,73 @@ class Case(unittest.TestCase):
         with open(f, "w", encoding="utf-8", newline="\n") as h:
             h.write(text)
         return f
+
+
+class BuildTools(Case):
+    """What Setup downloads has to start on systems that lack libxml2.so.2 (SteamOS, Arch, Ubuntu from 25.10 on)"""
+
+    def test_stand_in(self):
+        import struct
+        lld_xml.put_beside(self.d)
+        path = os.path.join(self.d, "lib", "libxml2.so.2")
+        with open(path, "rb") as f:
+            b = f.read()
+        self.assertEqual(b[:5], b"\x7fELF\2")
+        for k in range(4):                                     # nothing points behind the end of the file, and what is loaded lies as it is mapped
+            kind, _, at, to, _, size, _, align = struct.unpack_from("<IIQQQQQQ", b, 64 + 56 * k)
+            self.assertLessEqual(at + size, len(b))
+            self.assertEqual((to - at) % max(align, 1), 0, kind)
+        for n in ("xmlReadMemory", "xmlFree", "LIBXML2_2.4.30", "LIBXML2_2.6.0"):
+            self.assertIn(n.encode() + b"\0", b)
+        self.assertEqual(lld_xml.elf_hash("GLIBC_2.2.5"), 0x09691A75)       # (as in every program for Linux)
+        if sys.platform == "linux":
+            import ctypes
+            lib = ctypes.CDLL(path)
+            self.assertEqual([lib.xmlNewDoc(), lib.xmlReadMemory()], [0, 0])
+            self.assertTrue(ctypes.c_void_p.in_dll(lib, "xmlFree").value)
+
+    def test_all_that_lld_asks_for(self):
+        """The names in the linker that is there now; a newer LLVM may want more"""
+        lld = os.path.join(port_paths.get("llvm", required=False) or "", "bin", "lld")
+        if not os.path.isfile(lld):
+            self.skipTest("no LLVM for Linux here")
+        import re
+        with open(lld, "rb") as f:
+            names = set(re.findall(rb"\0(xml[A-Z][A-Za-z0-9]+)(?=\0)", f.read()))
+        self.assertLessEqual({n.decode() for n in names}, {n for n, _ in lld_xml.FUNCTIONS} | {lld_xml.POINTER[0]})
+
+    def test_a_tool_that_does_not_start(self):
+        said = "ld.lld: error while loading shared libraries: libxml2.so.2: cannot open shared object file"
+        with mock.patch.object(fetch_linux.subprocess, "run", return_value=mock.Mock(returncode=127, stdout="", stderr=said)):
+            with self.assertRaises(SystemExit) as e:
+                fetch_linux.tools_start(["/x/ld.lld"])
+        self.assertIn("libxml2.so.2", str(e.exception))
+
+    def test_a_failed_build_in_few_words(self):
+        r = mock.Mock(stdout="[1/2] a.c\nFAILED: libSDL3.so\nclang " + "x.o " * 5000 + "\nld.lld: error while loading shared libraries: libxml2.so.2\n", stderr="ninja: build stopped")
+        with mock.patch.object(fetch_linux.port_paths, "ROOT", self.d):
+            w = fetch_linux.why(r, "sdl3")
+        self.assertIn("libxml2.so.2", w)
+        self.assertLess(len(w), 500)
+        with open(os.path.join(self.d, "work", "logs", "sdl3.log")) as f:
+            self.assertIn("x.o x.o", f.read())
+
+    def test_what_went_well_is_not_the_error(self):
+        r = mock.Mock(stdout="[1/3] x.xml\nx.xml:3: validity error : No declaration\n[2/3] a.c\nFAILED: a.c.o\nclang a.c\na.c:7:1: error: unknown type name 'b'\n", stderr="")
+        with mock.patch.object(fetch_linux.port_paths, "ROOT", self.d):
+            w = fetch_linux.why(r, "sdl3")
+        self.assertTrue(w.startswith("a.c:7:1: error: unknown type name 'b' ("), w)
+
+    def test_a_part_of_sdl3_that_does_not_compile(self):
+        at = "FAILED: [code=1] CMakeFiles/SDL3-shared.dir/src/"
+        def without(files, off=()):
+            return fetch_linux.sdl_without("[1/9] a.c\n" + "\n".join(at + f + "\nerror: unknown type" for f in files) + "\nninja: build stopped", list(off))
+        self.assertEqual(without(["video/kmsdrm/SDL_kmsdrmvideo.c.o", "video/kmsdrm/SDL_kmsdrmmouse.c.o"]), ["-DSDL_KMSDRM=OFF"])
+        self.assertEqual(without(["video/wayland/SDL_waylandvideo.c.o", "camera/v4l2/SDL_camera_v4l2.c.o"]), ["-DSDL_WAYLAND=OFF", "-DSDL_CAMERA=OFF"])
+        self.assertEqual(without(["video/wayland/SDL_waylandvideo.c.o"], ["-DSDL_X11=OFF"]), [])                        # no way to a window would be left
+        self.assertEqual(without(["video/kmsdrm/SDL_kmsdrmvideo.c.o"], ["-DSDL_KMSDRM=OFF"]), [])                       # left out, and still
+        self.assertEqual(without(["video/kmsdrm/SDL_kmsdrmvideo.c.o", "SDL.c.o"]), [])                                  # not a part
+        self.assertEqual(fetch_linux.sdl_without("ninja: error: rebuilding 'build.ninja': subcommand failed", []), [])
 
 
 class Paths(Case):
@@ -89,11 +162,170 @@ class Engine(Case):
         self.assertIn("-DCMAKE_BUILD_RPATH=$ORIGIN", c)
         self.assertTrue(any(x.startswith("-DCMAKE_C_FLAGS_RELEASE=") and x.endswith(' "-fprofile-use=/a b/x"') for x in c))
         self.assertFalse([x for x in c if "/clang:" in x or "clang-cl" in x or ".exe" in x])
+        self.assertIn('-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG -g -ffunction-sections "-fprofile-use=/a b/x"', c)
+        self.assertIn('-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG -ffunction-sections "-fprofile-use=/a b/x"', c)
+        self.assertIn("-DPS3RECOMP_ENGINE_ISA=", c)
+
+    def test_avx2(self):
+        """v3 for all of the engine, and nowhere without the two flags that keep the results"""
+        t = dict(cc="/l/clang", cxx="/l/clang++", lld="/l/ld.lld", cmake="/c/cmake", ninja="/n/ninja")
+        c = linux_build.configure_cmd(t, "/r", "/r/engine", "/r/work/port", "/b", self.d, "/py", " -DX", "", "v3")
+        self.assertIn("-DPS3RECOMP_ENGINE_ISA=v3", c)
+        for lang in ("C", "CXX"):
+            flags = next(x for x in c if x.startswith(f"-DCMAKE_{lang}_FLAGS_RELEASE=")).split()
+            self.assertLess(flags.index("-march=x86-64-v3"), flags.index("-mno-fma"))
+            self.assertIn("-ffp-contract=off", flags)
+            self.assertIn("-DX", flags)
+
+    def test_which_processor(self):
+        new = "processor\t: 0\nflags\t\t: fpu sse4_1 sse4_2 avx f16c fma movbe abm bmi1 avx2 bmi2\n"
+        self.assertEqual(linux_build.processor_level(self.put("new", new)), "v3")
+        self.assertEqual(linux_build.processor_level(self.put("old", new.replace(" avx2", ""))), "")
+        self.assertEqual(linux_build.processor_level(self.put("no_lzcnt", new.replace(" abm", ""))), "")
+        self.assertEqual(linux_build.processor_level(self.put("arm", "processor : 0\nFeatures : fp asimd\n")), "")
+        self.assertEqual(linux_build.processor_level(os.path.join(self.d, "none")), "")
+        with mock.patch.object(linux_build, "processor_level", return_value="v3"):
+            for said, isa in (("", "v3"), ("auto", "v3"), ("v3", "v3"), ("0", "")):
+                with mock.patch.dict(os.environ, {"PORT_ENGINE_ISA": said}):
+                    self.assertEqual(linux_build.engine_isa(), isa)
+            with mock.patch.dict(os.environ, {"PORT_ENGINE_ISA": "v4"}):
+                self.assertRaises(linux_build.Missing, linux_build.engine_isa)
+        with mock.patch.object(linux_build, "processor_level", return_value=""), mock.patch.dict(os.environ, {"PORT_ENGINE_ISA": ""}):
+            self.assertEqual(linux_build.engine_isa(), "")
+
+    def test_thin_lto(self):
+        """the switch of the Windows build in the words of this one"""
+        seen = []
+        t = dict(cc="/l/clang", cxx="/l/clang++", lld="/l/ld.lld", cmake="/c/cmake", ninja="/n/ninja")
+        with mock.patch.multiple(rebuild, write_title_values=lambda t: None, configure=lambda cmd, env: seen.append(cmd), compile_engine=lambda cmd, env: "",
+                                 DEPS=self.d, BUILD=self.d, BUILD_JOBS="7"), \
+             mock.patch.multiple(linux_build, tools=lambda: t, processor_level=lambda: "", sdl3_library=lambda deps: None), \
+             mock.patch.object(port_paths, "get", return_value=self.d), mock.patch("sys.stdout", io.StringIO()):
+            for lto in ("", "1"):
+                with mock.patch.dict(os.environ, {"PORT_ENGINE_LTO": lto, "PORT_COUNTS": "0", "PORT_ENGINE_PGO": "", "PORT_ENGINE_ISA": ""}):
+                    rebuild.step_engine_linux({})
+            with mock.patch.dict(os.environ, {"PORT_ENGINE_PGO": "gen"}):
+                self.assertRaises(rebuild.StepError, rebuild.step_engine_linux, {})
+        flags = [next(x for x in c if x.startswith("-DCMAKE_CXX_FLAGS_RELEASE=")) for c in seen]
+        links = [next(x for x in c if x.startswith("-DCMAKE_EXE_LINKER_FLAGS_RELEASE=")) for c in seen]
+        self.assertNotIn("lto", flags[0] + links[0])
+        self.assertTrue(flags[1].endswith(" -flto=thin"))
+        self.assertTrue(links[1].endswith(" -Wl,--thinlto-jobs=7"))
+        self.assertNotIn("/opt:", links[1])
+
+    @unittest.skipUnless(CLANG and LLD and OBJDUMP, "no clang with ld.lld and llvm-objdump here")
+    def test_nothing_is_fused(self):
+        """a * b + c stays a multiply and an add: in one file, and across files when the linker compiles (ThinLTO). A function that asks for
+        the instruction has it, and one compiled for an older processor gets nothing of a newer one"""
+        a = self.put("a.c", "float times(float a, float b) { return a * b; }\n"
+                            "float both(float a, float b, float c) { return a * b + c; }\n"
+                            "__attribute__((target(\"fma\"))) float asked(float a, float b, float c) { return __builtin_fmaf(a, b, c); }\n")
+        b = self.put("b.c", "float times(float, float);\nfloat across(float a, float b, float c) { return times(a, b) + c; }\n")
+        old = self.put("old.c", "unsigned bits(unsigned x) { return __builtin_bswap32(x) + 1; }\n"
+                                "float first(const float* p) { return p[0] * p[1] + p[2]; }\n")
+        base = [CLANG, "--target=x86_64-linux-gnu", "-fPIC", "-O2", "-ffunction-sections"] + linux_build.V3_FLAGS.split()
+        for lto in ([], ["-flto=thin"]):
+            objects = []
+            for src, more in ((a, []), (b, []), (old, ["-march=x86-64"])):
+                objects.append(src + ".o")
+                subprocess.run(base + lto + more + ["-c", src, "-o", objects[-1]], check=True)
+            so = os.path.join(self.d, "x.so")
+            subprocess.run([LLD, "-shared", "-Bsymbolic", "--thinlto-jobs=2", "-o", so] + objects, check=True)
+            code = subprocess.run([OBJDUMP, "-d", "--no-show-raw-insn", so], capture_output=True, text=True, check=True).stdout
+            code = dict(re.findall(r"^[0-9a-f]+ <(\w+)>:\n((?:.+\n)*)", code, re.M))
+            self.assertIn("vfmadd", code["asked"])
+            for f in ("both", "across"):
+                self.assertNotIn("vfm", code[f], lto)
+                self.assertIn("vaddss", code[f], lto)
+            if lto:                                                # (it did look across)
+                self.assertIn("vmulss", code["across"])
+            for f in ("bits", "first"):
+                self.assertNotRegex(code[f], r"\tv[a-z]|movbe", lto)
 
     def test_missing(self):
         with mock.patch.object(port_paths, "get", return_value=self.d):
             with self.assertRaises(linux_build.Missing):
                 linux_build.tools()
+
+
+class Names(Case):
+    """The counts of our C++ functions were made on Windows; Linux has other names for them (tools/itanium_names.py)"""
+    SOURCE = """
+#include "vec.h"
+struct context { unsigned long long r[4]; };
+extern "C" void plain(context* c) { c->r[0] = 1; }
+int free_one(int a, unsigned b, const char* s) { return a + b + s[0]; }
+static __attribute__((noinline)) int hidden(context* c, context* d) { return c->r[1] != d->r[1]; }
+namespace game {
+typedef void (*Body)(context*);
+struct Node { unsigned at; float weight() const; void set(float f); static int all(const Node& n); };
+struct Mat4 { vec row[4]; };
+enum Kind { kOne, kTwo };
+extern const Body kFunctions[3];
+bool draw(context* c) { return c->r[2] != 0; }
+float Node::weight() const { return (float)at; }
+void Node::set(float f) { at = (unsigned)f; }
+int Node::all(const Node& n) { return n.at; }
+Mat4 motion(context* c, Node n, Node m, int joint) { Mat4 o = {}; o.row[0][0] = (float)(n.at + m.at + joint + c->r[0]); return o; }
+bool spread(context* c, Node n, vec* a, vec* b) { *a = *b; return c->r[0] == n.at; }
+int planes(const context* c, bool all, double d, Kind k) { return all + (int)d + k + (int)c->r[0]; }
+bool block(const context* c, unsigned a, int b, const unsigned (*rows)[4]) { return c->r[0] == rows[1][2] + a + b; }
+unsigned char bytes(unsigned char* a, signed char b, short s, unsigned short t, __INT64_TYPE__, __UINT64_TYPE__) { return *a + b + s + t; }
+static __attribute__((noinline)) bool only_here(context* c, Node n) { return c->r[3] == n.at; }
+namespace {
+struct Commands { unsigned write; Commands(unsigned a, unsigned b); void close(); template <int N> void set(int first, const vec (&rows)[N], Body full, unsigned at); };
+struct Search { Commands* out; bool step(int i, unsigned a, unsigned b); int mark(int) const; };
+template <typename T, int N> struct ByAddress { T* all[N]; T& at(unsigned a); };
+__attribute__((noinline)) Commands::Commands(unsigned a, unsigned b) { write = a * b; }
+__attribute__((noinline)) void Commands::close() { write++; }
+template <int N> __attribute__((noinline)) void Commands::set(int first, const vec (&rows)[N], Body full, unsigned at) { write += first + (int)rows[N - 1][0] + at; full(0); }
+__attribute__((noinline)) bool Search::step(int i, unsigned a, unsigned b) { return out->write == i + a + b; }
+__attribute__((noinline)) int Search::mark(int i) const { return out->write + i; }
+template <typename T, int N> __attribute__((noinline)) T& ByAddress<T, N>::at(unsigned a) { return *all[a & (N - 1)]; }
+__attribute__((noinline)) bool write(context* c, Commands& out, const Search& s, const Search& t, Commands& more) { return c->r[0] == out.write + more.write + s.out->write + t.out->write; }
+template <int I> __attribute__((noinline)) void hook(context* c, Body body) { if (!draw(c)) { c->r[1] = I; body(c); } }
+}
+bool all(context* c, Body body)
+{
+    Commands o((unsigned)c->r[0], (unsigned)c->r[1]);
+    Search s = {&o};
+    static ByAddress<Commands, 4096> table;
+    vec rows[3] = {};
+    hook<62>(c, body); hook<0>(c, body); hook<-3>(c, body);
+    o.close(); o.set(4, rows, body, 7);
+    table.at(5).close();
+    return s.step(1, 2, 3) + s.mark(2) + write(c, o, s, s, o) + only_here(c, Node{1}) + hidden(c, c);
+}
+}
+"""
+    VEC = "typedef float vec __attribute__((vector_size(16)));\n"
+
+    def defined(self, target):
+        """the names of the functions of SOURCE, with "x.cpp;" in front of those only the file sees: as the counts have them"""
+        self.put("x.cpp", self.SOURCE)
+        # Windows' own name for a vector of four floats is the name of the union that Microsoft's header makes of it
+        self.put("vec.h", self.VEC)
+        r = subprocess.run([CLANG, "--target=" + target, "-O2", "-fno-exceptions", "-S", "-emit-llvm", "-o", "-", "x.cpp"], cwd=self.d, capture_output=True, check=True)
+        return {("x.cpp;" if "internal" in how else "") + name for how, name in re.findall(r'^define ([^@\n]*)@"?([^"(\n]+)"?\(', r.stdout.decode(), re.M)
+                if not name.startswith("_GLOBAL__")}
+
+    @unittest.skipUnless(CLANG, "no clang here")
+    def test_as_clang_does(self):
+        windows, linux = self.defined("x86_64-pc-windows-msvc"), self.defined("x86_64-linux-gnu")
+        self.assertGreater(len(linux), 20)
+        self.assertEqual(sorted(itanium_names.linux(n) for n in windows), sorted(linux))
+
+    def test_all_of_ours(self):
+        """every name that goes out with the port can be read, but for lambdas and destructors: they are left out"""
+        for n, _, _ in counts.read(counts.LIBRARY):
+            if "<lambda_" in n or "??1" in n:
+                self.assertRaises(ValueError, itanium_names.linux, n)
+            else:
+                self.assertRegex(itanium_names.linux(n), r"^([\w.]+;)?[A-Za-z_]\w*$")
+
+    def test_what_is_not_known(self):
+        for n in ("?x", "?f@@YAXPEIAH@Z", "?f@@YAX$$QEAH@Z", "??1Thing@@QEAA@XZ", "?f@@YAXH@Zmore", "?f@@YAX9@Z"):
+            self.assertRaises(ValueError, itanium_names.linux, n)
 
 
 class Order(Case):
@@ -471,6 +703,10 @@ class Setup(Case):
             setup_linux.compile_game(argparse.Namespace(jobs=1), {"title_id": "BCUS98119"}, state)
             setup_linux.save_state(state)
             self.assertEqual(steps, list(setup_linux.STEPS))
+            self.assertTrue(setup_linux.is_built())
+            level = linux_build.processor_level()
+            with mock.patch.object(linux_build, "processor_level", return_value="" if level else "v3"):
+                self.assertFalse(setup_linux.is_built())           # the folder came to a PC of another kind
             self.assertTrue(setup_linux.is_built())
             self.put("engine/runtime/a.c", "another")
             self.assertFalse(setup_linux.is_built())

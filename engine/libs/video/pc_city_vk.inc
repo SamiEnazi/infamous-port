@@ -537,6 +537,7 @@ static int cv_sets_make(void)
 static void cv_forgotten(uint32_t material, uint32_t passes);
 static void cv_stop(void);
 static int cv_bind_depth(VkCommandBuffer cmd, uint32_t two, VkBuffer visible, VkDeviceSize offset, VkDeviceSize bytes);
+static int cv_solid(uint32_t bucket);
 static void cv_start(void)
 {
     if (!pc_city_on() || !s_city_on || !pc_city_cull_mode() || !vk_city_ms_ok()) { s_cv.state = -1; return; }
@@ -584,7 +585,7 @@ static void cv_start(void)
     city_set_bindless(s_cv.bindless);
     city_set_pipeline_ready(cv_pipe_ready);
     city_set_forgotten(cv_forgotten);
-    { static const struct pc_city_depth_ops z = { cv_bind_depth }; pc_city_cull_depth_ops(&z); }
+    { static const struct pc_city_depth_ops z = { cv_bind_depth, cv_solid }; pc_city_cull_depth_ops(&z); }
     { const struct pc_city_memory m = { size[CV_VTX], size[CV_IDX], cv_write, cv_done, NULL }; pc_city_set_memory(&m); }
     pc_city_src_start();
     g_wws_draw_learn = pc_city_wants;
@@ -714,6 +715,25 @@ int pc_city_vk_bind_bucket(VkCommandBuffer cmd, uint32_t pass, uint32_t bucket)
     }
     pvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     return 1;
+}
+/* (CITY_VIEW_EARLY) will the bucket's draws come, and do they replace all a pixel holds? What pc_city_vk_bind_bucket asks; every channel of
+ * every target; a stencil value written whole, whatever was there. (None of them blends: cv_pipe_get.) */
+static int cv_solid(uint32_t bucket)
+{
+    const struct pc_city_view* v = pc_city_view_get();
+    if (s_cv.state <= 0 || bucket >= v->bucket_count[CITY_PASS_MAIN]) return 0;
+    const struct city_bucket* B = &v->buckets[CITY_PASS_MAIN][bucket];
+    if (!cv_variant(B->pipeline)) return 0;
+    if (!s_cv.bindless) {
+        const u32 m = B->texture_set;
+        if (m >= CITY_CAP_MAT || !s_cv.hold[CITY_PASS_MAIN][m].on || !s_cv.hold[CITY_PASS_MAIN][m].set || !pc_city_material(m)) return 0;
+    }
+    const rsx_be_render_state* rs = &s_cv.pipe[B->pipeline].rs;
+    u32 more = 0;
+    for (u32 i = 1; i < s_ct.n; i++) more |= 0xFu << 4u * i;
+    for (u32 i = 0; i < 32u; i += 8u) if (!(rs->color_mask >> i & 0xFFu)) return 0;
+    return (rs->color_mask_mrt & more) == more && rs->stencil_enable && rs->s_func == 0x0207u && rs->s_zpass == 0x1E01u && (rs->s_write_mask & 0xFFu) == 0xFFu &&
+           (!rs->stencil_two_sided || (rs->bs_func == 0x0207u && rs->bs_zpass == 0x1E01u));     /* ALWAYS, REPLACE */
 }
 /* the depth-only draws in front of the main picture's: the pass's own offset, as its draws have it */
 static int cv_bind_depth(VkCommandBuffer cmd, uint32_t two, VkBuffer visible, VkDeviceSize offset, VkDeviceSize bytes)

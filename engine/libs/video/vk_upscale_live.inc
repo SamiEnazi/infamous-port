@@ -264,7 +264,7 @@ static void vk_live_wide(int* clear)
                                   VK_IMAGE_ASPECT_COLOR_BIT);
 }
 
-static u32 s_live_was_q, s_live_nfail;   /* the last rebuild: the scale before it (twelfths); targets that could not be made */
+static u32 s_live_was_q, s_live_nfail;   /* the last rebuild: the scale before it (lines); targets that could not be made */
 static void vk_live_rebuild(void)
 {
     s_live_nfail = 0;
@@ -274,7 +274,7 @@ static void vk_live_rebuild(void)
     vk_postfx_views_gone();                         /* the display image and the split's input go: their handles may come back */
     const double t0 = (double)clock() / (double)CLOCKS_PER_SEC;
     const int was_on = s_res.on, was_split = s_up.on;
-    const u32 was_q = s_live_was_q = s_res.on ? s_res.q : 12u;
+    const u32 was_q = s_live_was_q = s_res.on ? s_res.q : VK_RES_ONE;
     VK_LOG("[live] a resolution / upscaler change: rebuilding between frames (render scale %.2f, mode %d%%, upscaler %d)\n",
            (double)vk_postfx_render_scale_wanted(), vk_postfx_upscale_mode(), vk_postfx_upscaler());
     /* [up] the split's own images go; its twins are remade at the next composite */
@@ -294,12 +294,12 @@ static void vk_live_rebuild(void)
     int bars_new = 0;
     vk_live_wide(&bars_new);                        /* [wide] the cameras' shape, if it is another one now */
     /* the new scale, as vk_res_init finds it */
-    u32 q = (u32)(vk_postfx_render_scale_wanted() * 12.0f + 0.5f);
-    if (q < 12u) q = 12u;
+    u32 q = (u32)(vk_postfx_render_scale_wanted() * (float)VK_RES_ONE + 0.5f);
+    if (q < VK_RES_ONE) q = VK_RES_ONE;
     q = vk_up_init_scale(q);                        /* [up] s_up from the mode and the window */
-    if (q > 48u) q = 48u;
-    if (q < 6u) q = 6u;
-    if (!was_on && q == 12u && !s_wide.on && !s_up.on) {   /* still none: the old 720p path as it was */
+    if (q > VK_RES_MOST) q = VK_RES_MOST;
+    if (q < VK_RES_LEAST) q = VK_RES_LEAST;
+    if (!was_on && q == VK_RES_ONE && !s_wide.on && !s_up.on) {   /* still none: the old 720p path as it was */
         s_up.on = 0;
         vk_postfx_split_active(0);
         vk_postfx_render_scale_active(1.0f);
@@ -308,9 +308,9 @@ static void vk_live_rebuild(void)
         VK_LOG("[live] upscaler %d, 720p: nothing to rebuild\n", vk_postfx_upscaler());
         return;
     }
-    s_res.q = q; s_res.s = (float)q / 12.0f; s_res.on = 1;
-    if (s_wide.on) { s_res.xn = q * s_wide.cw; s_res.xd = 12u * s_vk.width; s_res.sx = (float)((double)s_res.xn / (double)s_res.xd); }
-    else           { s_res.xn = q; s_res.xd = 12u; s_res.sx = s_res.s; }
+    s_res.q = q; s_res.s = (float)q / (float)VK_RES_ONE; s_res.on = 1;
+    if (s_wide.on) { s_res.xn = q * s_wide.cw; s_res.xd = VK_RES_ONE * s_vk.width; s_res.sx = (float)((double)s_res.xn / (double)s_res.xd); }
+    else           { s_res.xn = q; s_res.xd = VK_RES_ONE; s_res.sx = s_res.s; }
     if (!was_on) {
         vk_live_mark_scaled();
         if (!getenv("PS3_RES_SHADOW_FIX")) ps3_setting_setenv("PS3_RES_SHADOW_FIX", "0");
@@ -351,7 +351,7 @@ static void vk_live_rebuild(void)
     s_live_n++;
     VK_LOG("[live] internal %u%% -> %u%% of 720p (screen targets %ux%u, display image %ux%u), split %s -> %s, "
            "upscaler %s: %u targets remade%s%s in %.0f ms\n",
-           (was_q * 100u + 6u) / 12u, (q * 100u + 6u) / 12u, vk_res_px_x(s_res.gw), vk_res_px(s_res.gh), s_res.dw, s_res.dh,
+           VK_RES_PCT(was_q), VK_RES_PCT(q), vk_res_px_x(s_res.gw), vk_res_px(s_res.gh), s_res.dw, s_res.dh,
            was_split ? "on" : "off", s_up.on ? "on" : "off",
            !s_up.on ? "none (no split)" : !vk_postfx_camera() ? "FSR 1" : vk_postfx_upscaler_setting() == 3 ? (vk_dlss_active() ? "Auto: DLSS" : "Auto: FSR 3.1 (else 2.2)") :
            vk_postfx_upscaler() == 1 ? "FSR 3.1 (else 2.2)" : vk_dlss_active() ? "DLSS" :
@@ -369,7 +369,7 @@ static void vk_live_undo(void)
     int k = 0;
     for (; s_live_nfail && k < 2; k++) {
         char v[16];
-        snprintf(v, sizeof v, "%.4f", k ? 1.0 : (double)back / 12.0);
+        snprintf(v, sizeof v, "%.4f", k ? 1.0 : (double)back / (double)VK_RES_ONE);
         VK_LOG("[live] no video memory for %u target(s) at the new size: back to render scale %s, no upscaler\n", s_live_nfail, v);
         vk_postfx_set_named("PS3RECOMP_UPSCALE_MODE", "off");
         vk_postfx_set_named("PS3RECOMP_RENDER_SCALE", v);

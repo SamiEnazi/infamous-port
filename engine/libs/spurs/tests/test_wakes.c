@@ -65,8 +65,9 @@ void pc_switch_add(const char* e, const char* g, const char* w, int on, pc_switc
 static uint64_t s_pictures;
 uint64_t pc_stats_frames(void) { return s_pictures; }
 void ps3_host_place_self(int role) { (void)role; }
-int  ps3_host_cpus(void) { return 4; }
-int ps3_host_few_cpus(void) { return 1; }
+static int of_env(const char* n, int d) { const char* const e = getenv(n); return e && *e ? atoi(e) : d; }
+int  ps3_host_cpus(void) { return of_env("TEST_CPUS", 4); }                    /* 8: four cores with eight threads */
+int ps3_host_few_cpus(void) { return of_env("TEST_FEW", 1); }                  /* 0: what the dispatcher does by itself on a large processor */
 int  ps3_host_cores(void) { return 4; }
 int  ps3_host_fast_cores(void) { return 4; }
 int  ps3_host_core_scarce(void) { return s_scarce; }
@@ -288,8 +289,10 @@ static int bench(int pictures, DWORD_PTR mask)
 {
     const pc_wait_host* const host = pc_wait_host_table();
     double* const t = (double*)calloc((size_t)pictures, sizeof *t);
+    const int then = of_env("TEST_THEN", 150);          /* us the game goes on for before it waits */
     if (mask) SetProcessAffinityMask(GetCurrentProcess(), mask);
     SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL);       /* host_place.c on few cores */
+    for (int i = of_env("TEST_BUSY", 1); i > 1; i--) CreateThread(NULL, 0, drawing, NULL, 0, NULL);       /* the reader's, the recorder's, the driver's */
     HANDLE d = CreateThread(NULL, 0, drawing, NULL, 0, NULL);
     for (int p = 0; p < pictures; p++) {
         const uint64_t from = tsc();
@@ -297,7 +300,7 @@ static int bench(int pictures, DWORD_PTR mask)
         for (int part = 0; part < 6; part++) {              /* long jobs first (the scene), then many short ones (draw lists) */
             const uint32_t l = (uint32_t)part % LISTS, n = part & 1 ? 60 : 12;
             for (uint32_t i = 0; i < n; i++) { burn(part & 1 ? 2.0 + rnd(5) : 6.0 + rnd(20)); job(l, part & 1 ? 8 + rnd(20) : 200 + rnd(200), 0); tell(l); }
-            burn(150);
+            burn(then);
             while (!all_done(l)) host->counters(row_of(l), s_n[l], 0);
         }
         t[p] = (double)(tsc() - from) / s_tsc_us;
@@ -317,7 +320,7 @@ int main(int argc, char** argv)
     const int is_bench = argc > 1 && !strcmp(argv[1], "bench");
     _putenv("PS3_NATIVE_JOBS_STATS=0"); _putenv("PS3_FRAME_LOG=");
     if (!getenv("PS3_NATIVE_JOBS_THREADS")) _putenv(is_bench ? "PS3_NATIVE_JOBS_THREADS=2" : "PS3_NATIVE_JOBS_THREADS=3");
-    if (!is_bench && !getenv("PS3_NATIVE_JOBS_POOL_SPIN_US")) _putenv("PS3_NATIVE_JOBS_POOL_SPIN_US=4");       /* asleep soon, and often */
+    if (!is_bench && !of_env("PS3_PC_AWAKE", 0) && !getenv("PS3_NATIVE_JOBS_POOL_SPIN_US")) _putenv("PS3_NATIVE_JOBS_POOL_SPIN_US=4");       /* asleep soon, and often */
     setvbuf(stdout, NULL, _IONBF, 0);
     timeBeginPeriod(1);
     g_ps3_host_main_tid = GetCurrentThreadId();

@@ -7,6 +7,8 @@
  * frame before reads keeps that frame's pictures (motion vectors, reactive mask).
  * And the last pass straight into the window's picture (PS3_VK_DIRECT_OUT): only when it fills the window, the picture's
  * change of layout in front of it, and no view left of a swapchain that is gone.
+ * And pictures that take turns (PS3_VK_AA_NOCOPY, PS3_VK_PRESENT_DIRECT): each has a set of its own, nobody waits for the card, and a
+ * destroyed one's handle does not bring its set back.
  */
 #include "../vk_postfx.c"
 
@@ -40,7 +42,8 @@ static VkImageView t_win_view; static VkImage t_win_of;   /* the last view made,
 static VkResult VKAPI_PTR t_view_w(VkDevice d, const VkImageViewCreateInfo* i, const VkAllocationCallbacks* a, VkImageView* o)
 { const VkResult r = t_view(d, i, a, o); if ((uintptr_t)i->image >= 0x900 && (uintptr_t)i->image < 0x940) { t_win_view = *o; t_win_of = i->image; } return r; }
 static void VKAPI_PTR t_dfb(VkDevice d, VkFramebuffer v, const VkAllocationCallbacks* a) { (void)d; (void)v; (void)a; }
-static VkResult VKAPI_PTR t_idle(VkDevice d) { (void)d; t_frame += 8; return VK_SUCCESS; }   /* nothing is on the GPU any more */
+static int t_idles;
+static VkResult VKAPI_PTR t_idle(VkDevice d) { (void)d; t_idles++; t_frame += 8; return VK_SUCCESS; }   /* nothing is on the GPU any more */
 static void VKAPI_PTR t_sets(VkDevice d, uint32_t n, const VkWriteDescriptorSet* w, uint32_t c, const VkCopyDescriptorSet* p)
 {
     (void)d; (void)n; (void)c; (void)p;     /* binding 0: the picture a pass reads */
@@ -185,6 +188,39 @@ int main(int argc, char** argv)
     CHECK(window(1280, 720, 1920, 1080, 0x911, 1) == 1 && !t_taken, "drawn in another format");
     vk_postfx_swapchain(VK_FORMAT_UNDEFINED, 0);
     CHECK(window(1280, 720, 1920, 1080, 0x911, 1) == 1 && !t_taken, "drawn without a window");
+    /* the display buffers in turn: the passes on each itself, then the present's scale from it; now and then one is made anew and gets
+     * the handle of the one before it, and once all of them */
+    vk_postfx_set("PS3RECOMP_SHARPEN", "0.3");
+    vk_postfx_hud_after(1);
+    for (int k = 0; k < PFX_VSETS; k++) { V.at[k].one = (VkDescriptorSet)(uintptr_t)(240 + k); V.at[k].blend = (VkDescriptorSet)(uintptr_t)(260 + k); }
+    VkImageView buf[3] = { view_new(), view_new(), view_new() };
+    unsigned ser[3] = { 1, 2, 3 }, next = 4;
+    int idles = 0;
+    for (unsigned f = 0; f < 200; f++, t_frame++) {
+        const unsigned b = f % 3u;
+        if (f % 7u == 6u) {
+            view_free(buf[b]);
+            const VkImageView v = view_new();
+            CHECK(v == buf[b], "the test's own: another handle");
+            buf[b] = v; ser[b] = next++;
+        }
+        if (f == 100) {                         /* a new resolution: the caller says so */
+            t_frame += 8; vk_postfx_views_gone();
+            for (unsigned k = 0; k < 3; k++) { view_free(buf[k]); buf[k] = view_new(); ser[k] = k + 1u; }
+        }
+        VkImage out = VK_NULL_HANDLE; uint32_t ow = 0, oh = 0;
+        CHECK(vk_postfx_frame_in((VkCommandBuffer)(uintptr_t)17, (VkImage)(uintptr_t)(0x20 + b), buf[b], ser[b], 1280, 720, &out, (VkFramebuffer)(uintptr_t)9) == 1 && !out,
+              "the passes in place did not run");
+        vk_postfx_src_serial(ser[b]);
+        CHECK(vk_postfx_apply((VkCommandBuffer)(uintptr_t)17, (VkImage)(uintptr_t)(0x20 + b), buf[b], 1280, 720, 1920, 1080, &out, &ow, &oh) == 1, "not scaled");
+        if (f == 0) idles = t_idles;            /* (the first frame makes the targets) */
+    }
+    CHECK(t_idles == idles, "%d waits for the card in 199 frames", t_idles - idles);
+    vk_postfx_set("PS3RECOMP_SHARPEN", "0");
+    { VkImage out = VK_NULL_HANDLE;
+      CHECK(vk_postfx_frame_in((VkCommandBuffer)(uintptr_t)17, (VkImage)(uintptr_t)0x20, buf[0], ser[0], 1280, 720, &out, (VkFramebuffer)(uintptr_t)9) == 1 && out == P.aa_out.img,
+            "one pass alone: not into a picture of its own"); }
+    vk_postfx_src_serial(0);
     printf(t_bad ? "%d checks failed\n" : "ok\n", t_bad);
     return t_bad != 0;
 }

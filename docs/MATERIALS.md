@@ -54,6 +54,27 @@ constant are still known by name.
 the shader are compared with those taken out of it (`[materials-check]`: draws compared, how many differ, the first 40). Counters: group
 "Materials" (pc_stats); those of the old way count with the switch off, too, so both can be compared.
 
+## Steps that are written whole: PS3_PC_DRAW_WHOLE (on by default, 0 = off)
+
+The frame's memory for commands is handed out in pieces of 4 KB. A step of `natives/main/draw_materials.cpp` (a material's begin, a group, a
+part) asks for the most it may need before it writes; near the end of a piece that was too much for about one step in ten, and the game's
+version did it, a part in three levels, each of which tried its PC version again. Now such a step counts what it really needs and takes a new
+piece from the game's own function if that does not fit; a material whose vertex program has a record asks for the pointer only, not
+for all instructions. The texture that swings (parameter kind 3: turn, size and place, each a sine of the time) is worked out here as well. The
+words are the same ones, only a jump to the next piece may come a little earlier: `natives/main/tests/test_part_commands.cpp` compares
+them with the game's own functions. To measure: the lines `[main1] ... declined` of part_draw_plain, part_finish, part_set_parameters and
+material_begin should all but disappear.
+
+## Classes with nothing to draw: PS3_PC_EMPTY_CLASSES (off by default, 1 = left out, 2 = only counted)
+
+For each class (material) of a pass `materials_submit` in `natives/main/job_submit.cpp` hands in one to eight jobs that make its draw list, and
+the class is begun later for each of them: about a third find nothing. What a class has says the directory of the walk through the scene, but
+the walk's jobs stand in the same queue right in front, so it is only known if they are through by then. With 1 such a class is left out in
+shadows' views: no job, no mark, no begin, as if the pass did not have it (`natives/main/tests/test_draw_classes.cpp` compares it with the
+game's function for a pass without them). Not in the picture's views, where the static city needs classes begun that have nothing left, and
+not for classes with a copy of their program for the jobs. Off, because how often the walk is through is not measured yet: with 2 the
+group "Draw classes" (pc_stats) says for how many views it was, and how many jobs that would save. If it hardly ever is, the switch is not worth having.
+
 ## Programs that stay where they are: PS3_PC_PROGRAM_PLACES (on by default, 0 = off)
 
 A program without constants of its own lies in the loaded data and is never written again. The renderer did not know: it compared the

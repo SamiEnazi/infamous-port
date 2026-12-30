@@ -38,6 +38,7 @@
 #include "ps3emu/inf1_archive.h"
 #include "ps3emu/inf2_movie.h"
 #include "cheats.h"
+#include "detail_distance.h"
 #include "mouse_camera.h"
 #include "player_options.h"
 #include "saves.h"
@@ -77,7 +78,7 @@ static void object_pass(ppu_context* ctx, ppu_hook_body body)
  * stands still, +0x44 the clock's rate, 0 when stopped. */
 const uint32_t CLOCK_PTR = EA(0x00761F1C), CLOCK_RATE = 0x44;
 static bool s_slow_frames;
-static struct { bool saves, cheats, options, volumes, shape; } s_has;       /* the parts of the port that this edition of the game has */
+static struct { bool saves, cheats, options, volumes, shape, detail; } s_has;       /* the parts of the port that this edition of the game has */
 extern "C" unsigned long long ps3_qpc_us(void);
 
 /* PS3_LOAD_LOG=1: when the clock stops and goes on, and what is left in the loader's three queues after a slice of 5 ms or more. An
@@ -139,6 +140,7 @@ static void loader_slice(ppu_context* ctx, ppu_hook_body body)
     if (s_has.volumes) sound_volumes_frame(ctx);
     if (s_has.options) game_options_frame(ctx);
     if (s_has.shape) wide_view_frame(ctx, goes);
+    if (s_has.detail) detail_distance_frame();
     if (s_has.saves) saves_frame(goes);
     if (s_has.cheats) cheats_frame(ctx);
     static unsigned long long s_began, s_took;
@@ -256,7 +258,8 @@ static int waits_for_files(void)
 
 void title_hooks_init(void)
 {
-    s_has = { !!ps3_edition_has("saves"), !!ps3_edition_has("cheats"), !!ps3_edition_has("options"), !!ps3_edition_has("volumes"), !!ps3_edition_has("shape") };
+    s_has = { !!ps3_edition_has("saves"), !!ps3_edition_has("cheats"), !!ps3_edition_has("options"), !!ps3_edition_has("volumes"), !!ps3_edition_has("shape"),
+              !!ps3_edition_has("detail") };
     const char* every = getenv("PS3_STATS_LOG");
     s_stats_every = every ? strtoull(every, nullptr, 10) : 0;
     if (s_stats_every) pc_stats_on_frame(stats_log);
@@ -303,7 +306,7 @@ void title_hooks_init(void)
     if (ps3_edition_has("streets")) streets_init();
     if (ps3_edition_has("test-play")) test_play_init();
     if (ps3_edition_has("films")) film_player_init();
-    if (ps3_edition_has("census")) census_init();
+    if (ps3_edition_has("census")) { census_init(); people_watch_init(); }
     if (ps3_edition_has("probe")) spoons_probe_init();                /* its hooks go around these */
     if (ps3_edition_has("cheats")) cheats_init();                      /* the F2 menu's Cheats page. Last: what is switched on goes around all of them */
 }

@@ -62,7 +62,7 @@ class Case(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.d, True)
         self.env = dict(os.environ)
         self.addCleanup(lambda: (os.environ.clear(), os.environ.update(self.env)))
-        for k in ("PORT_COUNTS", "PORT_HEAT", "PORT_ENGINE_PGO", "PORT_ENGINE_LTO", "PORT_PGO", "PORT_TITLE", "PORT_ENGINE_COUNTS"):
+        for k in ("PORT_COUNTS", "PORT_HEAT", "PORT_ENGINE_PGO", "PORT_ENGINE_LTO", "PORT_PGO", "PORT_TITLE", "PORT_ENGINE_COUNTS", "PORT_COUNTS_CPP"):
             os.environ.pop(k, None)
 
     def p(self, *n):
@@ -165,14 +165,14 @@ class GoesOut(Case):
 
 
 class IsUsed(Case):
-    def ready(self, text="job.c;step 11 900 0*3 7\n", tool="tool"):
+    def ready(self, text="job.c;step 11 900 0*3 7\n", tool="tool", host="windows"):
         self.made = []
 
         def run(cmd, **k):
             self.made.append(read(cmd[-1]))
             open(cmd[cmd.index("-o") + 1], "w").close()
         self.swap(counts.subprocess, "run", run)
-        return self.quiet(counts.ready, self.put("library.txt", text), self.p("out"), tool)
+        return self.quiet(counts.ready, self.put("library.txt", text), self.p("out"), tool, host)
 
     def test_ready(self):
         a, _ = self.ready()
@@ -182,6 +182,24 @@ class IsUsed(Case):
         b, _ = self.ready("job.c;step 11 901 0*3 7\n")
         self.assertNotEqual(a, b)
         self.assertEqual(os.listdir(self.p("out")), [os.path.basename(b)])
+
+    def test_linux_names(self):
+        """C++ functions are called another way there, in the list and as what a call through a pointer reached. C ones are not"""
+        text = ("job.c;step 11 900 7\n?draw@game@@YA_NPEAUppu_context@@@Z 12 5 +0/2;0=?draw@game@@YA_NPEAUppu_context@@@Z:4,step:1;"
+                "1=x.cpp;?low@?A0x12AB@game@@YAXXZ:3\nx.cpp;?low@?A0x12AB@game@@YAXXZ 13 3\nx.cpp;??R<lambda_0>@?0??draw@game@@YAXXZ@QEBA@XZ 14 2\n")
+        w, _ = self.ready(text)
+        kept = {}
+        self.assertEqual([r[0] for r in counts.parse(self.made[0].split("\n"), kept)], [x.split()[0] for x in text.splitlines()])
+        l, said = self.ready(text, host="linux")
+        self.assertNotEqual(w, l)                                         # another file, or the names of the other system would stay
+        self.assertIn("1 functions", said)                                # (the lambda)
+        kept = {}
+        self.assertEqual(counts.parse(self.made[0].split("\n"), kept), [
+            ("job.c;step", 11, [900, 7]), ("_ZN4game4drawEP11ppu_context", 12, [5]), ("x.cpp;_ZN4game12_GLOBAL__N_13lowEv", 13, [3])])
+        self.assertEqual(kept, {("_ZN4game4drawEP11ppu_context", 12): {0: [[("_ZN4game4drawEP11ppu_context", 4), ("step", 1)],
+                                                                           [("x.cpp;_ZN4game12_GLOBAL__N_13lowEv", 3)]]}})
+        os.environ["PORT_COUNTS_CPP"] = "0"
+        self.assertEqual(os.path.basename(self.ready(text, host="linux")[0]), os.path.basename(w))         # as before
 
     def test_never_stops_a_build(self):
         self.assertEqual(counts.ready(self.p("none.txt"), self.d, "tool"), "")
@@ -208,7 +226,7 @@ class IsUsed(Case):
         self.put("port/recompiled/ppu_recomp.h", "".join(f"void func_{n}(ppu_context* ctx);\n" for n in ("00000010", "00000020", "00000030")))
         f = self.put("t.heat.txt", text)
         self.swap(counts, "heat_file", lambda t: f)
-        (h, o), said = self.quiet(bm.heat_files, argparse.Namespace(port=self.p("port"), pgo=pgo), self.p("obj"))
+        (h, o), said = self.quiet(bm.heat_files, argparse.Namespace(port=self.p("port"), pgo=pgo, host="windows"), self.p("obj"))
         return (read(h) if h else "", read(o) if o else "", said)
 
     def test_list_for_the_compiler_and_the_linker(self):

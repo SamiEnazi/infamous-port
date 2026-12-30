@@ -10,7 +10,8 @@
  * never a later step's result: nothing can feed on itself, and a glow that is one frame old cannot be seen.
  * A draw that keeps some of the target's pixels gets them copied into the new image first.
  *
- * PS3_RT_STEPS: 1 / 0; default: what the backend asks for (AMD cards). */
+ * PS3_RT_STEPS: 1 / 0; default: what the backend asks for (AMD cards on AMD's own driver; not on Mesa's RADV, which is another
+ * driver for the same cards: there the copies would only cost). */
 #define ST_IMGS 6u
 #define ST_MAX_W 320u
 #define ST_MAX_H 180u

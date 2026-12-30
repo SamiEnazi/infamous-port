@@ -30,6 +30,8 @@
  *
  *   PS3_PC_SHADOW_STILL=<0|1|2|3>     1: the far cascade, 2: the one before it too (not set: this), 3: cascade 1 as well (a trial); 0: off
  *   PS3_PC_SHADOW_STILL_LATE=<tiles>  other detail levels are drawn anew so many tiles a frame (2). 0: at once, as the game does (to compare pictures)
+ *   PS3_PC_SHADOW_STILL_LATER=<n>     what can wait (tiles ahead of the camera, older detail levels) is done n times a second at most, all cascades together
+ *                                     (with few processors 15); 0: once for each cascade in every picture that draws it (else)
  *   PS3_PC_SHADOW_STILL_BLOCKS=0      a tile with an older form in it is drawn anew at once, all tiles of a frame in one rectangle (to compare)
  *   PS3_PC_SHADOW_STILL_TEST=<frame>[:<frame>]  all maps are thrown away at the first one, the game's own way from the second on: pictures
  *                                     of one view, after a walk, with maps that grew, with new ones and without
@@ -58,6 +60,7 @@ void ppu_lean_st32(uint32_t ea, uint32_t v);                        /* a store o
 void ps3_indirect_call_to(ppu_context* ctx, uint32_t addr);
 int  inf1_shadowcache_kept(uint32_t view);
 double inf1_shadow_seconds(void);
+int ps3_host_few_cpus(void);
 mover_lines g_mover_lines;                              /* (pc_city_host.shadow_lines: the module's way here) */
 
 static inline int gok(uint32_t ea) { return ea >= 0x10000u && ea < 0xC0000000u; }
@@ -140,6 +143,7 @@ enum {
     ASK_WARM = 600, ASK_MOST = 2500,/* things looked at in one frame while the maps are being made; while they are in use */
     WARM_TILES = 6,
     AHEAD_TILES = 4, AHEAD_FAR = 15,/* tiles made ahead every other frame; how far from the camera: a window that touches it, in any direction */
+    LATER_FEW = 15,                 /* blocks of tiles that can wait, a second, on a PC with few processors (its_time) */
     SUN_RESTS = 60, FAULT_WAIT = 120, MAX_FAULTS = 5,
     JUDGED = 600                    /* frames after which the casters drawn are held against the game's */
 };
@@ -202,6 +206,8 @@ typedef struct {
     uint32_t listed, listed_to;     /* the manager our jobs of this frame went to; its place after them */
     part p[PARTS]; list movers; int lay, movers_on; map* m; shown at;
     uint32_t turn;                  /* its frames that were drawn: what comes every other time goes by them */
+    int64_t later_at; uint32_t laters;                  /* its_time: the last share of a second it had, and how many */
+    int out;                        /* it alone is the game's again (give_up) */
     int n_empty; uint16_t empty[PARTS * PART_TILES * PART_TILES]; uint32_t empty_anew[SHST_TILES_MAX];
     int unread; float ratio; int measured; double guess; int guess_game, guess_good;            /* what the game lists against what the registry counts */
     uint64_t sum_ours, sum_game; uint32_t n_judged;
@@ -224,6 +230,7 @@ static struct {
     struct { uint64_t h; int32_t item, next; } *lost;   /* compare() */
     uint64_t out[OUTS], in;
     ppu_hook_fn mark_was[MARK_HOOKS]; uint32_t unsaid; /* (since the last line in the log) */ uint64_t marked, whole, looks;           /* marks; lines looked at for one, the whole list instead, pictures */
+    double later_hz;                /* what can wait, times a second; 0: in every frame */
     double guard_hz, guard_at; float guard_chunks, guard_things;                                /* what the guards still have to do */
     /* the camera, as the walk's distance tests see it */
     float eye[3], reach[7], height, detail; uint32_t switches[4]; double travel; int have_eye;
@@ -245,6 +252,15 @@ static void stop(const char* why)
     S.off = 1;
     for (int i = 0; i < CASCADES; i++) S.c[i].want = 0;
     fprintf(stderr, "[shstill] still shadow maps are off: %s\n", why);
+}
+/* Cascade 1 is one more than what is kept as a rule: when it does not pay, the others stay */
+static void give_up(cascade* k, const char* why)
+{
+    const int i = (int)(k - S.c);
+    if (i < USUAL) { stop(why); return; }
+    if (k->out) return;
+    k->out = 1; k->want = k->now = 0;
+    fprintf(stderr, "[shstill] %s is drawn the game's way from here on: %s\n", kCascade[i], why);
 }
 /* calls a function of the game's and leaves the registers as they were */
 static uint32_t call(ppu_context* c, uint32_t f, uint32_t r3, uint32_t r4)
@@ -1203,7 +1219,7 @@ static void count(cascade* k)
             char why[200];
             snprintf(why, sizeof why, "%.0f casters a frame were drawn (%s), the game would have drawn %.0f", (double)k->sum_ours / JUDGED, kCascade[i],
                      (double)k->sum_game / JUDGED);
-            stop(why);
+            give_up(k, why);
         }
         k->n_judged = 0; k->sum_ours = k->sum_game = 0;
     }
@@ -1407,6 +1423,20 @@ static int ahead_of(const map* m, uint16_t in[PARTS][PART_TILES * PART_TILES], c
     return at;
 }
 
+/* May the cascade do something now that can wait? In play there is nearly always some: two thirds of all casters drawn for the kept cascades (docs/SHADOWS.md,
+ * "What can wait"), and a view of our own for every such block, with its walk, lists, pass and the pauses of the graphics card round it. Nothing is
+ * missing in the picture without it: an older form of a thing stays beside the new one for longer, and a tile that was not made ahead is made when it comes
+ * into sight. So where the processors are few it goes by the clock. The second is cut into later_hz shares that go round the cascades, so that two of them
+ * seldom have theirs in the same frame; one that found no frame in its share (a slow game, a map shown again) takes one of another's. */
+static int its_time(cascade* k)
+{
+    if (!(S.later_hz > 0.0)) return 1;
+    const int64_t share = (int64_t)(S.guard_at * S.later_hz), since = share - k->later_at;          /* (guard_at: this frame) */
+    if (!since || (share % S.level != k - S.c && since <= S.level)) return 0;
+    k->later_at = share; k->laters++;
+    return 1;
+}
+
 /* Everything the frame needs, and a little ahead of it. 1: the cascade's still casters are in the map (or on their way) when its pass
  * comes; 0: they are not, the frame has to be the game's own */
 static int prepare(ppu_context* c, cascade* k, const shown* o, int fitted)
@@ -1471,8 +1501,10 @@ static int prepare(ppu_context* c, cascade* k, const shown* o, int fitted)
     if (k->now && S.blocks) {                           /* what can wait: a block in a part of its own, where one is left */
         int q = 0;
         while (q < PARTS && n_in[q]) q++;
-        if (q < PARTS) {
-            int seed = k->turn & 1u ? -1 : ahead_of(m, in, n_in), ahead = seed >= 0;
+        if (q < PARTS && its_time(k)) {
+            /* (by the clock two of three go to tiles ahead, while some are missing: they spare a turning camera the game's own frames) */
+            const int older = S.later_hz > 0.0 ? k->laters % 3u == 0u && n_old : (int)(k->turn & 1u);
+            int seed = older ? -1 : ahead_of(m, in, n_in), ahead = seed >= 0;
             if (seed < 0) for (int e = 0; e < n_old; e++) if (seed < 0 || m->t[old[e]].stale < m->t[seed].stale) seed = old[e];     /* another detail level: the oldest first */
             if (seed >= 0) { n_in[q] = block(m, in, n_in, seed, ahead ? AHEAD_TILES : 2 * S.late, ahead, in[q]); kind[q] = FOR_LATER; }
         }
@@ -1565,7 +1597,7 @@ static void frame(ppu_context* c, cascade* k, ppu_hook_body body)
         fprintf(stderr, "[shstill] TEST: all maps anew at frame %u\n", S.frame);
     }
     if (S.game_at && i == 0 && S.frame >= S.game_at) { S.game_at = 0; stop("TEST: the game's own way from here on"); }        /* .. and as the game draws it */
-    if (S.off) goto out;
+    if (S.off || k->out) goto out;
     if (waiting) { why = G_WAIT; goto out; }
     if (!g_shst.tiles) goto out;                        /* asked for in the pass (hook_lists) */
     if (!real_manager(k)) goto out;                     /* the view's first frame */
@@ -1586,7 +1618,7 @@ static void frame(ppu_context* c, cascade* k, ppu_hook_body body)
     if (!k->now) why = G_WARM;
 out:
     if (why >= 0) k->game[why]++;
-    if (S.off) ok = 0;
+    if (S.off || k->out) ok = 0;
     k->want = ok;
     if (k->m && (why == -1 || why == G_WARM) && (k->guess_game == ours || !k->guess_good || (k->turn & 15u) == 0u)) {
         k->guess = under(o, !ours); k->guess_good = !S.behind && S.n_state[NEW] == 0u;
@@ -1644,7 +1676,7 @@ static int which(uint32_t view, uint32_t light, uint32_t camera)
     if (vm_base[light + L_OWN_LIST] || (int32_t)g32(light + L_TEXELS) > 0 || g32(SETTINGS + 8u) != WINDOW) return -1;
     if (n < 3u || n > 8u || g32(view + V_FLAGS) != 2u || at >= n) return -1;
     const int i = (int)(n - 1u - at);
-    return i < S.level ? i : -1;
+    return i < S.level && !S.c[i].out ? i : -1;
 }
 static cascade* of_view(uint32_t view) { for (int i = 0; i < S.level; i++) if (S.c[i].view == view && view) return &S.c[i]; return NULL; }
 static part* own_part(uint32_t view, cascade** k)
@@ -1821,6 +1853,7 @@ void inf1_shadowstill_install(void)
     e = getenv("PS3_PC_SHADOW_STILL_TEST");
     if (e && *e) { char* t; S.redo_at = strtoul(e, &t, 10); if (*t == ':') S.game_at = strtoul(t + 1, NULL, 10); }
     e = getenv("PS3_PC_SHADOW_STILL_BLOCKS"); S.blocks = !(e && *e == '0');
+    e = getenv("PS3_PC_SHADOW_STILL_LATER"); S.later_hz = e && *e ? atof(e) : ps3_host_few_cpus() ? LATER_FEW : 0.0;
     e = getenv("PS3_PC_SHADOW_STILL_GUARD"); S.guard_hz = e && *e ? atof(e) : (double)GUARD_HZ;
     e = getenv("PS3_PC_SHADOW_STILL_LOG"); S.log = e && *e ? atoi(e) : 1;
     for (int i = 0; i < HOOKS; i++)

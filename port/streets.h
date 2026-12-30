@@ -7,6 +7,7 @@ void     streets_init(void);
 void     test_play_init(void);                   /* PS3_TEST_ORDERS, PS3_TEST_WATCH (test_play.cpp) */
 void     test_story_init(bool orders);           /* PS3_TEST_MISSION, PS3_TEST_WARP, PS3_TEST_TASKS (test_story.cpp); from test_play_init() */
 void     test_story_ask(const char* mission, const char* place);      /* "" = none; from any thread */
+void     people_watch_init(void);                /* who hangs in the air, for the log (people_watch.cpp); after census_init() */
 void     census_init(void);                      /* PS3_CENSUS (census.cpp); after test_play_init() */
 int      test_people(void);                      /* the test's number of people in force, -1: none is set */
 /* the characters the traffic (its manager) knows of and drives around: people, enemies, the player */

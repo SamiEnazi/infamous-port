@@ -386,6 +386,7 @@ class Shape:
             into = [a for _, a in refs if a in self.tables and a < contents]
             aims |= {a for _, a in refs if a >= contents and any(-0x8000 <= x - self.tables.get(a, 0) < 0x8000 for x in into)} if into else set()
         self.holds = {a: w for a, w in self.tables.items() if a not in aims}
+        self.middles = {self.tables[a]: a for a in sorted(aims)}               # {where such an entry points: the entry}
         self.constants = {a: (n, s["bytes"][8 * i:8 * i + 8]) for i, (a, n) in enumerate(zip(_sums(s["constants"]), s["lengths"]))}
 
     def around(self, a):
@@ -440,6 +441,7 @@ class Match:
 
     def __init__(self, us, p):
         self.us, self.p, self.new = us, p, p.functions()
+        self.middle = numbers()[2]
         self.places = [x[0] for x in self.new]
         self.there = {x[0]: j for j, x in enumerate(self.new)}
         self.same, self.like, self.changed, self.more, self.unsure = {}, {}, {}, [], set()
@@ -602,6 +604,9 @@ class Match:
         us, p = self.us, self.p
         if x in (us.toc, us.first_end, us.data):
             return {us.toc: p.toc, us.first_end: p.first_end, us.data: p.data}[x]
+        if x in self.middle:
+            entry = self.data(us.middles[x]) if x in us.middles else None
+            return None if entry is None else p.u32(entry)
         if us.lo <= x < us.code_end:
             i = us.around(x)
             f, into = us.functions[i], x - us.starts[i]
@@ -653,9 +658,10 @@ PARTS = (
     ("shadows-kept", "shadows that are kept between pictures", ("engine/libs/game/inf1_shadowcache.c", "engine/libs/game/inf1_shadowstill.c", "engine/libs/game/inf1_shadow_hold.h")),
     ("city", "the city kept on the graphics card", ("engine/libs/game/pc_city_game_inf1.c", "engine/libs/video/pc_city_src_inf1.c", "engine/include/ps3emu/pc_city_inf1.h")),
     ("motion", "motion vectors for DLSS and FSR", ("port/camera_view.cpp",)),
-    ("census", "counting what is on the map", ("port/census.cpp",)),
+    ("census", "counting what is on the map", ("port/census.cpp", "port/people_watch.cpp")),
     ("cheats", "cheats", ("port/cheats.cpp",)),
     ("options", "subtitles and camera speed in the menu", ("port/game_options.cpp",)),
+    ("languages", "text languages that the copy has and does not offer", ("port/languages.cpp",)),
     ("mouse", "the mouse turns the camera itself", ("port/mouse_camera.cpp",)),
     ("volumes", "volumes of music, voices and effects in the menu", ("port/sound_volumes.cpp",)),
     ("probe", "tests of the game's limits", ("port/spoons_probe.cpp",)),
@@ -664,6 +670,7 @@ PARTS = (
     ("films", "films that play by themselves", ("port/film_player.cpp",)),
     ("textures-ahead", "textures loaded ahead", ("port/texture_ahead.cpp",)),
     ("shape", "pictures of another shape than 16:9", ("port/wide_view.cpp",)),
+    ("detail", "how far away things keep their detail", ("port/detail_distance.cpp",)),
     ("shadows-far", "shadows further away", (0x00568338,)),
     ("loading", "loading that does not wait for the clock", (0x0009C9C0, 0x0009CA58, 0x0009D27C)),
     ("films-ahead", "films without waiting", (0x00760C84, 0x00762480)),
@@ -818,13 +825,13 @@ def uses_of(lost, texts, gone=frozenset()):
 
 
 def numbers():
-    """({numbers that only look like addresses}, {addresses that do not look like one}): titles/numbers.txt"""
-    kinds = {"number": set(), "address": set()}
+    """({numbers that only look like addresses}, {addresses that do not look like one}, {those of them that are a table's middle}): titles/numbers.txt"""
+    kinds = {"number": set(), "address": set(), "middle": set()}
     with open(NUMBERS, encoding="utf-8") as f:
         for x in (line.split() for line in f):
             if x and x[0][0] != "#":
                 kinds[x[1].rstrip(":")].add(int(x[0], 16))
-    return kinds["number"], kinds["address"]
+    return kinds["number"], kinds["address"] | kinds["middle"], kinds["middle"]
 
 
 def source_files(root):
@@ -1185,7 +1192,7 @@ class Edition:
 
 def check(root=ROOT):
     """What is wrong with how the sources write addresses, as a list of lines. For the port's makers, after a change."""
-    us, (plain, known), said = shape(), numbers(), []
+    us, (plain, known, _), said = shape(), numbers(), []
     back = {s + 4 * i + 4 for s, _, _, refs in us.functions for i, a in refs if us.lo <= a < us.code_end}      # where calls come back to
     back |= {s + 4 * i + 4 for s, places in zip(us.starts, us.indirect) for i in places}
     begins = {*us.starts, *back, *us.tables, *us.constants, us.toc, us.first_end, us.data}

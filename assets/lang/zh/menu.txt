@@ -413,14 +413,22 @@ en: Internal resolution
 zh: 渲染分辨率
 en: 720p
 zh: 720p
+en: 900p
+zh: 900p
+en: 1260p
+zh: 1260p
+en: 1620p
+zh: 1620p
+en: 1800p
+zh: 1800p
 en: 1080p
 zh: 1080p
 en: 1440p
 zh: 1440p
 en: 4K
 zh: 4K
-en: The game's resolution: what it is drawn at. Lower = faster, higher = sharper.
-zh: 游戏画面渲染时的分辨率。越低越快，越高越清晰。
+en: The game's resolution: what it is drawn at. Lower = faster, higher = sharper. For exactly your screen's: Upscaler quality, 100%.
+zh: 游戏画面渲染时的分辨率。越低越快，越高越清晰。想要与屏幕分辨率完全一致：把“超分辨率档位”设为 100%。
 en: Instant (a short reload). Now %u x %u.
 zh: 立即生效（短暂重新载入）。现在为 %u x %u。
 en: Now %u x %u. A restart is needed to see a change.
@@ -2617,8 +2625,8 @@ en: Medium: 1080p, SMAA, 8x filtering, High shadows, High effects.
 zh: 中：1080p、SMAA、8x 过滤、高阴影、高特效。
 en: High: 1080p, SMAA, 16x filtering, High shadows, Full effects.
 zh: 高：1080p、SMAA、16x 过滤、高阴影、完整特效。
-en: Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, Ultra shadows, Full effects. For strong PCs.
-zh: 极高：1440p、SMAA + MSAA 2x、16x 过滤、极高阴影、完整特效。适合高性能电脑。
+en: Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full effects. For strong PCs.
+zh: 极高：1440p、SMAA + MSAA 2x、16x 过滤、150% 细节、极高阴影、完整特效。适合高性能电脑。
 en: Voice volume
 zh: 语音音量
 en: Adjust the dialogue.
@@ -2705,3 +2713,17 @@ en: The disk is full.
 zh: 磁盘已满。
 en: Is its folder write protected, or in use?
 zh: 存档文件夹是否有写保护或正被占用？
+en: How far away things keep their detail, and where small things, people and cars disappear. 100% is the game's.
+zh: 物体在多远处仍保持细节，以及小物体、行人和车辆在多远处消失。100% 为游戏原设。
+en: Far parts of the city still load as you come closer.
+zh: 城市的远处部分仍会在你靠近时才加载。
+en: Messages on screen
+zh: 屏幕消息
+en: Only important
+zh: 仅重要消息
+en: Only important: errors, and answers to a key you pressed. Off: only when something could not be saved.
+zh: 仅重要消息：错误，以及对你按键的回应。关：只在有内容无法保存时显示。
+en: Trophy popup
+zh: 奖杯弹窗
+en: The sign when you earn a trophy. The Trophies page has them all either way.
+zh: 获得奖杯时出现的提示。无论开关，奖杯页面都会列出全部奖杯。

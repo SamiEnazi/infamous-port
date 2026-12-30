@@ -25,6 +25,14 @@
  *    first bind; the ring keeps that order), so the driver's descriptor work
  *    moves with the binds.
  *
+ * PS3RECOMP_VK_THREADED=3: only the present and the submits in the middle of a frame
+ * go to the worker, the RSX thread records itself. For PCs where a second busy
+ * thread costs more than it brings (a Steam Deck): the worker then has a few
+ * records a frame and sleeps in between, but the graphics card still gets its
+ * work while the frame is drawn, and a present that waits for the screen
+ * holds up nobody. The default where the worker is off by itself (Linux only,
+ * vk_tq_default_on); =0 is off altogether.
+ *
  * Idea after Ryujinx's threaded renderer (MIT); own implementation, at the
  * vkCmd level rather than at the renderer interface.
  */
@@ -33,6 +41,7 @@
 
 #include "rsx_split.h"          /* (rsx-par2) rsx_diag_*: PS3_STALL_MS sees the worker */
 #include "../../runtime/platform/host_place.h"   /* (deck) PS3_CPU_PLACE_VKW */
+#include "../../runtime/platform/host_budget.h"
 #include "rsx_tc.h"             /* (track C) PS3_RSX_BT */
 #include "../../include/ps3emu/ps3_framechain.h"
 #if defined(_WIN32) || defined(__linux__)
@@ -41,6 +50,7 @@
 #pragma comment(lib, "synchronization.lib")   /* WaitOnAddress / WakeByAddressSingle */
 #define TQ_ALIGN64 __declspec(align(64))
 #define TQ_TLS __declspec(thread)
+#define TQ_WAIT_BYTES 8u
 #else
 /* (deck) Linux: the same worker through the engine's Win32 shim (threads, WaitOnAddress, VirtualAlloc, QPC). */
 #include <x86intrin.h>
@@ -48,6 +58,9 @@
 #include "../../runtime/platform/win32_compat.h"
 #define TQ_ALIGN64 __attribute__((aligned(64)))
 #define TQ_TLS __thread
+/* A wait for a position looks at its lower half: four bytes are a futex there, eight a lock and a condition (win32_compat.c). The
+ * positions only grow: the half is the same again after 4 GB of records, and no wait is longer than 2 ms. */
+#define TQ_WAIT_BYTES 4u
 #endif
 
 #define TQ_RING_BYTES (16u << 20)    /* allocated with 4 KB of slack: a wrap filler's header may pass the end */
@@ -66,7 +79,7 @@ static PFN_vkCmdDrawIndexedIndirectCountKHR s_vk_diic;
 typedef struct { u32 op, size; VkCommandBuffer cb; } tq_hdr;   /* size: whole record, 8-aligned */
 
 static struct {
-    int on;                 /* switch read and the thunks installed */
+    int on;                 /* the vkCmd* go through the ring (0 with a worker that only presents and submits, =3) */
     int running;            /* worker thread alive */
     int direct;             /* the producer records itself (after a drain) */
     u8* ring;
@@ -96,12 +109,12 @@ static int s_tq_nodrain;                                  /* producer: the next 
 static u64 s_tq_pres_sent;                                /* producer: presents queued */
 static TQ_ALIGN64 volatile u64 s_tq_pres_done; /* worker: presents submitted */
 typedef struct { tq_hdr h; VkFence fence; VkSemaphore acq;
-                 VkImage img; VkImageView view; u32 w, ht; u64 seq; u32 hold;
+                 VkImage img; VkImageView view; u32 w, ht; u64 seq; u32 hold, serial;   /* serial: vk_present_serial */
                  u32 cap_per, cap_ok; u64 cap_rd; } tq_present_rec;   /* (cap-pacing) vk_cap_present */
 static void vk_present_exec(const tq_present_rec* r);    /* rsx_vulkan_backend.c */
 
-/* The real entry points (the worker's). */
-#define TQ_FNS(X) \
+/* The real entry points (the worker's): what is recorded, and what has to come after everything in the ring. */
+#define TQ_CMD_FNS(X) \
     X(vkCmdPipelineBarrier) X(vkCmdClearColorImage) X(vkCmdClearDepthStencilImage) \
     X(vkCmdCopyImageToBuffer) X(vkCmdCopyBufferToImage) X(vkCmdBeginRenderPass) \
     X(vkCmdEndRenderPass) X(vkCmdBindPipeline) X(vkCmdBindVertexBuffers) \
@@ -109,7 +122,12 @@ static void vk_present_exec(const tq_present_rec* r);    /* rsx_vulkan_backend.c
     X(vkCmdDraw) X(vkCmdSetStencilReference) X(vkCmdBindIndexBuffer) X(vkCmdDrawIndexed) \
     X(vkCmdSetDepthBias) X(vkCmdSetDepthBounds) X(vkCmdBlitImage) X(vkCmdCopyImage) X(vkCmdResetQueryPool) \
     X(vkCmdWriteTimestamp) X(vkBeginCommandBuffer) X(vkEndCommandBuffer) \
-    X(vkResetCommandBuffer) X(vkQueueSubmit) X(vkUpdateDescriptorSets)     X(vkDestroyImage) X(vkDestroyImageView) X(vkDestroyBuffer) X(vkFreeMemory)     X(vkDestroyFramebuffer) X(vkDestroySampler) X(vkDestroyPipeline) X(vkDestroyRenderPass)     X(vkDestroyDescriptorPool) X(vkResetDescriptorPool) X(vkDestroyQueryPool)
+    X(vkResetCommandBuffer) X(vkUpdateDescriptorSets)
+#define TQ_DRAIN_FNS(X) \
+    X(vkQueueSubmit) X(vkDestroyImage) X(vkDestroyImageView) X(vkDestroyBuffer) X(vkFreeMemory) \
+    X(vkDestroyFramebuffer) X(vkDestroySampler) X(vkDestroyPipeline) X(vkDestroyRenderPass) \
+    X(vkDestroyDescriptorPool) X(vkResetDescriptorPool) X(vkDestroyQueryPool)
+#define TQ_FNS(X) TQ_CMD_FNS(X) TQ_DRAIN_FNS(X)
 #define TQ_DECLARE(name) static PFN_##name r##name;
 TQ_FNS(TQ_DECLARE)
 #undef TQ_DECLARE
@@ -168,7 +186,7 @@ static DWORD WINAPI tq_worker(LPVOID arg)
             LONG seen = bell;
             if (__atomic_load_n(&s_tq_bell, __ATOMIC_ACQUIRE) == bell && !s_tq_quit &&
                 __atomic_load_n(&s_tq_w, __ATOMIC_ACQUIRE) - r < s_tq_wake_bytes)
-                WaitOnAddress((volatile VOID*)&s_tq_bell, &seen, sizeof seen, 2);
+                WaitOnAddress((volatile VOID*)&s_tq_bell, &seen, sizeof seen, s_tq.on ? 2 : 100);   /* (=3: every record rings) */
             InterlockedExchange(&s_tq_sleep, 0);
             ps3_fc_end();
             if (fi0) ps3_ft_span(PS3_FT_TQ_IDLE, 0, 2, 0, fi0, ps3_ft_now());
@@ -190,7 +208,7 @@ static DWORD WINAPI tq_worker(LPVOID arg)
         InterlockedExchange(&s_tq_sleep, 1);
         u64 seen = r;
         if (__atomic_load_n(&s_tq_w, __ATOMIC_ACQUIRE) == r && !s_tq_quit)
-            WaitOnAddress((volatile VOID*)&s_tq_w, &seen, sizeof seen, 2);
+            WaitOnAddress((volatile VOID*)&s_tq_w, &seen, TQ_WAIT_BYTES, 2);
         InterlockedExchange(&s_tq_sleep, 0);
         ps3_fc_end();
         if (fi0) ps3_ft_span(PS3_FT_TQ_IDLE, 0, 1, 0, fi0, ps3_ft_now());
@@ -297,7 +315,7 @@ static void tq_wait_until(volatile u64* at, u64 want)
 #endif
         InterlockedIncrement(&s_tq_waiting);
         u64 seen = __atomic_load_n(at, __ATOMIC_ACQUIRE);
-        const int slept = seen < want && !WaitOnAddress((volatile VOID*)at, &seen, sizeof seen, 2);
+        const int slept = seen < want && !WaitOnAddress((volatile VOID*)at, &seen, TQ_WAIT_BYTES, 2);
         InterlockedDecrement(&s_tq_waiting);
         if (slept) { tq_look(!looked++); tq_ring(); }      /* 2 ms and it has not moved */
     }
@@ -353,8 +371,9 @@ static void vk_tq_present_wait(u64 seq)
     if (PS3_FT_ON()) ps3_ft_span(PS3_FT_TQ_WAIT, 0, 1, 0, tw0, ps3_ft_now());   /* (jw) */
 }
 
-/* Room for one record of `bytes` (header included); NULL: record it directly. */
-static u8* tq_alloc(u32 op, u32 bytes, VkCommandBuffer cb)
+/* Room for one record of `bytes` (header included); NULL: do it directly. For what the worker does in either mode: the present
+ * and the submits of a frame's parts; tq_alloc is for everything recorded. */
+static u8* tq_room(u32 op, u32 bytes, VkCommandBuffer cb)
 {
     if (!s_tq.running || s_tq.direct || t_tq_worker) return NULL;
     bytes = (bytes + 7u) & ~7u;
@@ -384,6 +403,7 @@ static u8* tq_alloc(u32 op, u32 bytes, VkCommandBuffer cb)
     s_tq.wlocal = pos;
     return (u8*)h;
 }
+static inline u8* tq_alloc(u32 op, u32 bytes, VkCommandBuffer cb) { return s_tq.on ? tq_room(op, bytes, cb) : NULL; }
 static void tq_commit(const u8* rec)
 {
     s_tq.wlocal += ((const tq_hdr*)rec)->size;
@@ -845,7 +865,7 @@ static int vk_tq_diag(char* buf, int size)
                     (long)s_tq_sleep, s_tq.direct, (unsigned long long)s_tq_pres_done, (unsigned long long)s_tq_pres_sent);
 }
 /* F2 > Graphics > Multithreaded rendering: whether the recording worker runs in this session. */
-int vk_tq_running(void) { return s_tq.ring != NULL; }
+int vk_tq_running(void) { return s_tq.on; }
 
 /* Whether the worker is on when PS3RECOMP_VK_THREADED is not set (the menu shows it as the default). */
 int vk_tq_default_on(void)
@@ -853,14 +873,20 @@ int vk_tq_default_on(void)
 #ifdef _WIN32
     return 1;   /* default on (2026-11-08) */
 #else
-    /* (deck) Linux: on with 6 or more physical cores, off below. On the Steam Deck (RADV, 4 cores at 15 W) it
+    /* (deck) Linux: on with 6 or more physical cores. Below: on with 8 logical processors (an i7-4790K), as long as it is no
+     * handheld and no PC with a few watts (host_budget.h; PS3_LOW_POWER=1: off there, too). On the Steam Deck (RADV, 4 cores at 15 W) it
      * measured slower in the umbrella plaza, 2026-11-17: off 40.0/37.9 fps, on 38.0/36.8, on with the worker on
      * the RSX core's other CPU (PS3_CPU_PLACE_VKW=1) 37.2, with PS3RECOMP_VK_BT=1 as well 35.8. On a 6-core
      * desktop (i7-8700K at 5 GHz, RTX 3080, NVIDIA driver) it is the other way round: the draw engine (rsx_exec)
      * was the limit at ~89% of a core; with the worker it fell to ~79% (the worker ~25%), the draw-engine time in
-     * the slowest frames 19.4 -> 15.0 ms and the median fps 67 -> 91. */
-    extern int ps3_host_cores(void);
-    return ps3_host_cores() >= 6;
+     * the slowest frames 19.4 -> 15.0 ms and the median fps 67 -> 91. A desktop with 4 cores and 8 threads is still to be measured:
+     * Windows has it on there, and it was the 15 W that spoke against it. */
+    static int s_on = -1;                       /* (the menu asks for every line it draws) */
+    if (s_on < 0) {
+        const int cores = ps3_host_cores();
+        s_on = host_budget_recorder(cores, ps3_host_cpus(), cores < 6 && ps3_host_low_power());
+    }
+    return s_on;
 #endif
 }
 
@@ -868,10 +894,14 @@ static void vk_tq_install(void)
 {
     const char* e = getenv("PS3RECOMP_VK_THREADED");
     const char* b = getenv("PS3RECOMP_VK_BATCH");
-    const int on = (e && e[0]) ? e[0] != '0' : vk_tq_default_on();
+    const int set = e && e[0];
+    const int on = set ? e[0] != '0' && e[0] != '3' : vk_tq_default_on();
+    /* (PS3RECOMP_VK_BT is the backend's work on the worker: without the recording there is none) */
+    const int sends = !on && (!set || e[0] == '3') && !vk_bt_env();
     fprintf(stderr, "[RSX vulkan] multithreaded rendering (recording worker): %s (%s)\n", on ? "on" : "off",
-            (e && e[0]) ? "PS3RECOMP_VK_THREADED" : "default for this CPU");
-    if (!on || (b && b[0] == '0')) return;
+            set ? "PS3RECOMP_VK_THREADED" : "default for this CPU");
+    if ((!on && !sends) || (b && b[0] == '0')) return;
+    if (sends) fprintf(stderr, "[RSX vulkan] presents and submits on a thread of their own (PS3RECOMP_VK_THREADED=3; 0 = none)\n");
     s_tq.ring = (u8*)VirtualAlloc(NULL, TQ_RING_BYTES + 4096u, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
     if (!s_tq.ring) return;
 #define TQ_SAVE(name) r##name = p##name;
@@ -896,8 +926,9 @@ static void vk_tq_install(void)
       s_tq_wait_sleeps = wait_us >= 0.0;
       s_tq_wait_ticks = wait_us > 0.0 ? (u64)(wait_us * ticks_per_us) : 0;
       if (s_tq_wait_sleeps) fprintf(stderr, "[RSX vulkan] waits for the recording worker sleep after %.0f us (PS3RECOMP_VK_TQ_WAIT_US, -1 = never)\n", wait_us); }
+    s_tq.on = on;
     s_tq.thread = CreateThread(NULL, 0, tq_worker, NULL, 0, NULL);
-    if (!s_tq.thread) { VirtualFree(s_tq.ring, 0, MEM_RELEASE); s_tq.ring = NULL; return; }
+    if (!s_tq.thread) { VirtualFree(s_tq.ring, 0, MEM_RELEASE); s_tq.ring = NULL; s_tq.on = 0; return; }
     SetThreadPriority(s_tq.thread, GetThreadPriority(GetCurrentThread()));
     ps3_host_place_driver(s_tq.thread);
 #ifdef _WIN32
@@ -929,11 +960,12 @@ static void vk_tq_install(void)
       if (sd) sd(s_tq.thread, L"rsx_vk_record"); }
 #endif
 #define TQ_SWAP(name) p##name = tq_##name;
-    TQ_FNS(TQ_SWAP)
+    TQ_DRAIN_FNS(TQ_SWAP)
+    if (on) { TQ_CMD_FNS(TQ_SWAP) }
 #undef TQ_SWAP
     s_tq.running = 1;
     g_rsx_diag_backend = vk_tq_diag;          /* (rsx-par2) */
-    s_tq.on = 1;
+    if (!on) return;
 #ifdef _WIN32
     fprintf(stderr, "[RSX vulkan] threaded command recording on (PS3RECOMP_VK_THREADED=0 = off, %u MB ring; worker hosttid=%lu, producer hosttid=%lu)\n",
             TQ_RING_BYTES >> 20, (unsigned long)GetThreadId(s_tq.thread), (unsigned long)GetCurrentThreadId());
@@ -952,6 +984,7 @@ static void vk_tq_stop(void)
     WaitForSingleObject(s_tq.thread, 5000);
     CloseHandle(s_tq.thread);
     s_tq.running = 0;
+    s_tq.on = 0;
 #define TQ_BACK(name) p##name = r##name;
     TQ_FNS(TQ_BACK)
 #undef TQ_BACK

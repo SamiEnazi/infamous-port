@@ -199,6 +199,23 @@ fail:
     return NULL;
 }
 
+/* PS3_VK_FP_WAVE (vk_bindless.inc reads it, before the first twin is made; default 0): the fragment twin's constants and
+ * slot words loaded once for a wave (the group of pixels a card runs together), not once for every pixel. Their rows come
+ * through an interpolant, so a compiler has to take them for different in every pixel: on AMD that is a load through the
+ * texture units for each pixel, where the plain program's uniform block costs one scalar load a wave. All pixels of a
+ * draw have the same two rows.
+ *   0  as before, the same text
+ *   1  the row of the wave's first pixel, where the pixel's own row is the same one; else its own row. A wave may hold
+ *      pixels of several draws (Vulkan, "Subgroup"), and then their rows differ. Whatever the wave operation answers,
+ *      helper pixels included, both branches read the row the pixel names: the words are those of 0
+ *   2  test: the first pixel's rows for the whole wave without a look. The most there is to gain; right only on a card
+ *      that does not put pixels of several draws into one wave
+ *   3  test: the text of 0, and a pixel whose rows are not the first pixel's is left out. No holes in the picture: 2 is
+ *      the same picture on this card
+ * Needs subgroup ballot operations in the fragment stage (Vulkan 1.1, SPIR-V 1.3: rsx_hlsl_to_spirv sees the word
+ * WaveReadLaneFirst in the text). The text differs in every mode, and with it the shader caches' keys. */
+static int s_bl_wave;
+
 /* The fragment twin: textures / samplers by slot, constants from the arena, the instance index in from the twin. */
 static char* vk_bl_fs_hlsl_why(const char* fs, unsigned nt, unsigned ns, const char** why)
 {
@@ -244,20 +261,31 @@ static char* vk_bl_fs_hlsl_why(const char* fs, unsigned nt, unsigned ns, const c
     *why = "a texture, sampler or constant used by an open index";
     const int has_tc8 = (const char*)strstr(strstr(fs, in_at), "TEXCOORD8") != NULL &&
                         strstr(strstr(fs, in_at), "TEXCOORD8") < in_end;
-    char decl[1536], more[2][160] = { "", "" };
+    char decl[2560], more[2][160] = { "", "" };
+    const int wave = s_bl_wave;                              /* PS3_VK_FP_WAVE */
+    const int by_wave = wave == 1 || wave == 2;
+    const char* const slot = by_wave ? "dm_q[(k) / 4u][(k) % 4u]" : "dm_u[dm_s + (k) / 4u][(k) % 4u]";   /* unit k's word */
+    const char* const cst = by_wave ? "asfloat(dm_k(" : "asfloat(dm_u[dm_p + (";                         /* a constant's row */
+    const char* const cst_end = by_wave ? "))" : ")])";
     if (kinds & 2u)
         snprintf(more[0], sizeof more[0], "[[vk::binding(0, 2)]] TextureCube rsx_bcub[%u];\n"
-                 "#define DM_C(k) rsx_bcub[dm_u[dm_s + (k) / 4u][(k) %% 4u] & 0xFFFFu]\n", nt);
+                 "#define DM_C(k) rsx_bcub[%s & 0xFFFFu]\n", nt, slot);
     if (kinds & 4u)
         snprintf(more[1], sizeof more[1], "[[vk::binding(0, 2)]] Texture3D rsx_bvol[%u];\n"
-                 "#define DM_V(k) rsx_bvol[dm_u[dm_s + (k) / 4u][(k) %% 4u] & 0xFFFFu]\n", nt);
+                 "#define DM_V(k) rsx_bvol[%s & 0xFFFFu]\n", nt, slot);
     snprintf(decl, sizeof decl,
              "[[vk::binding(0, 1)]] StructuredBuffer<uint4> dm_u;\n"
              "[[vk::binding(0, 2)]] Texture2D rsx_btex[%u];\n"
              "[[vk::binding(1, 2)]] SamplerState rsx_bsmp[%u];\n"
              "static uint dm_t0; static uint dm_p; static uint dm_s;\n"
-             "#define DM_T(k) rsx_btex[dm_u[dm_s + (k) / 4u][(k) %% 4u] & 0xFFFFu]\n"
-             "#define DM_S(k) rsx_bsmp[dm_u[dm_s + (k) / 4u][(k) %% 4u] >> 16]\n%s%s", nt, ns, more[0], more[1]);
+             "#define DM_T(k) rsx_btex[%s & 0xFFFFu]\n"
+             "#define DM_S(k) rsx_bsmp[%s >> 16]\n%s%s%s", nt, ns, slot, slot, more[0], more[1],
+             /* dm_w: the first pixel's constant row; dm_q: the slot words, dm_a: fp_alpha's row, which one program reads in
+              * several places (what a program does not use of them it does not load: the driver drops it) */
+             wave == 1 ? "static uint dm_w; static bool dm_e; static uint4 dm_q[4]; static uint4 dm_a;\n"
+                         "uint4 dm_k(uint k) { uint4 v; if (dm_e) v = dm_u[dm_w + k]; else v = dm_u[dm_p + k]; return v; }\n" :
+             wave == 2 ? "static uint dm_w; static uint4 dm_q[4]; static uint4 dm_a;\n"
+                         "uint4 dm_k(uint k) { return dm_u[dm_w + k]; }\n" : "");
     vk_blb b = { 0 };
     int declared = 0;
     for (const char* q = fs; *q; ) {
@@ -280,6 +308,12 @@ static char* vk_bl_fs_hlsl_why(const char* fs, unsigned nt, unsigned ns, const c
         }
         if (q == main_open) {
             vk_blb_puts(&b, "{\n    dm_t0 = input.dm_t; dm_p = dm_u[dm_t0].y; dm_s = dm_u[dm_t0].z;\n");
+            if (by_wave) vk_blb_puts(&b, "    dm_w = WaveReadLaneFirst(dm_p); uint dm_sw = WaveReadLaneFirst(dm_s);\n");
+            if (wave == 1) vk_blb_puts(&b, "    dm_e = dm_w == dm_p;\n    if (dm_sw != dm_s) {\n"
+                "        dm_q[0] = dm_u[dm_s]; dm_q[1] = dm_u[dm_s + 1u]; dm_q[2] = dm_u[dm_s + 2u]; dm_q[3] = dm_u[dm_s + 3u];\n    } else\n");
+            if (by_wave) vk_blb_puts(&b, "    { dm_q[0] = dm_u[dm_sw]; dm_q[1] = dm_u[dm_sw + 1u]; dm_q[2] = dm_u[dm_sw + 2u]; dm_q[3] = dm_u[dm_sw + 3u]; }\n");
+            if (by_wave && cbp) { char t[48]; snprintf(t, sizeof t, "    dm_a = dm_k(%uu);\n", nc); vk_blb_puts(&b, t); }
+            if (wave == 3) vk_blb_puts(&b, "    if (WaveReadLaneFirst(dm_p) != dm_p || WaveReadLaneFirst(dm_s) != dm_s) discard;\n");
             q += 2; continue;
         }
         /* the uses */
@@ -312,11 +346,11 @@ static char* vk_bl_fs_hlsl_why(const char* fs, unsigned nt, unsigned ns, const c
         if (cbp && vk_bl_word_at(fs, q, "fp_constants")) {
             const char *s, *e;
             if (q[12] != '[' || !vk_bl_index(q, 13, &s, &e)) goto fail;
-            vk_blb_puts(&b, "asfloat(dm_u[dm_p + ("); vk_blb_put(&b, s, (size_t)(e - s)); vk_blb_puts(&b, ")])");
+            vk_blb_puts(&b, cst); vk_blb_put(&b, s, (size_t)(e - s)); vk_blb_puts(&b, cst_end);
             q = e + 1; continue;
         }
         if (cbp && vk_bl_word_at(fs, q, "fp_alpha") && !(isalnum((unsigned char)q[8]) || q[8] == '_')) {
-            char t[48]; snprintf(t, sizeof t, "asfloat(dm_u[dm_p + %uu])", nc); vk_blb_puts(&b, t);
+            char t[48]; snprintf(t, sizeof t, "asfloat(dm_u[dm_p + %uu])", nc); vk_blb_puts(&b, by_wave ? "asfloat(dm_a)" : t);
             q += 8; continue;
         }
         if (!strncmp(q, "register(", 9) && !declared) goto fail;

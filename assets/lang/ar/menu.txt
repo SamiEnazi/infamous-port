@@ -396,14 +396,22 @@ en: Internal resolution
 ar: الدقة الداخلية
 en: 720p
 ar: 720p
+en: 900p
+ar: 900p
+en: 1260p
+ar: 1260p
+en: 1620p
+ar: 1620p
+en: 1800p
+ar: 1800p
 en: 1080p
 ar: 1080p
 en: 1440p
 ar: 1440p
 en: 4K
 ar: 4K
-en: The game's resolution: what it is drawn at. Lower = faster, higher = sharper.
-ar: الدقة التي تُرسم بها اللعبة. الأقل أسرع، والأعلى أوضح.
+en: The game's resolution: what it is drawn at. Lower = faster, higher = sharper. For exactly your screen's: Upscaler quality, 100%.
+ar: الدقة التي تُرسم بها اللعبة. الأقل أسرع، والأعلى أوضح. وللحصول على دقة شاشتك تمامًا: «جودة رفع الدقة» على 100%.
 en: Instant (a short reload). Now %u x %u.
 ar: فوري (بعد تحميل قصير). الآن %ux%u.
 en: Now %u x %u. A restart is needed to see a change.
@@ -2622,8 +2630,8 @@ en: Medium: 1080p, SMAA, 8x filtering, High shadows, High effects.
 ar: متوسطة: دقة 1080p، وتنعيم SMAA، وتصفية 8x، وظلال عالية، ومؤثرات عالية.
 en: High: 1080p, SMAA, 16x filtering, High shadows, Full effects.
 ar: عالية: دقة 1080p، وتنعيم SMAA، وتصفية 16x، وظلال عالية، ومؤثرات كاملة.
-en: Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, Ultra shadows, Full effects. For strong PCs.
-ar: فائقة: دقة 1440p، وتنعيم SMAA + MSAA 2x، وتصفية 16x، وظلال فائقة، ومؤثرات كاملة. للأجهزة القوية.
+en: Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full effects. For strong PCs.
+ar: فائقة: دقة 1440p، وتنعيم SMAA + MSAA 2x، وتصفية 16x، وتفاصيل 150%، وظلال فائقة، ومؤثرات كاملة. للأجهزة القوية.
 en: Voice volume
 ar: صوت الحوار
 en: Adjust the dialogue.
@@ -2710,3 +2718,17 @@ en: The disk is full.
 ar: القرص ممتلئ.
 en: Is its folder write protected, or in use?
 ar: هل المجلد محمي من الكتابة أو قيد الاستخدام؟
+en: How far away things keep their detail, and where small things, people and cars disappear. 100% is the game's.
+ar: إلى أي مسافة تحتفظ الأشياء بتفاصيلها، وأين تختفي الأشياء الصغيرة والناس والسيارات. 100% هو إعداد اللعبة.
+en: Far parts of the city still load as you come closer.
+ar: تظل أجزاء المدينة البعيدة تُحمَّل كلما اقتربت.
+en: Messages on screen
+ar: الرسائل على الشاشة
+en: Only important
+ar: المهمة فقط
+en: Only important: errors, and answers to a key you pressed. Off: only when something could not be saved.
+ar: «المهمة فقط»: الأخطاء، والرد على زر ضغطته. «إيقاف»: فقط عند تعذّر حفظ شيء.
+en: Trophy popup
+ar: نافذة الجوائز
+en: The sign when you earn a trophy. The Trophies page has them all either way.
+ar: الإشعار الذي يظهر عند الفوز بجائزة. وصفحة الجوائز تعرضها كلها في الحالتين.

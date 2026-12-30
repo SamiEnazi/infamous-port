@@ -9,7 +9,9 @@
  *
  *   - Vulkan 1.0 client, SPIR-V 1.0: the backend creates a 1.0 instance and
  *     promises to run on 1.0-level drivers. (The MSL path targets 1.3 because
- *     that is spirv-cross's floor, not a driver's.)
+ *     that is spirv-cross's floor, not a driver's.) One exception: a text
+ *     with a wave operation (PS3_VK_FP_WAVE, vk_bindless_hlsl.h) needs
+ *     Vulkan 1.1 and SPIR-V 1.3; only a device that has them gets one.
  *   - Texture and sampler registers are shifted apart (setShiftBinding),
  *     because Vulkan has one binding namespace per set.
  *   - The vertex stage flips Y (setInvertY): D3D clip space is +y up.
@@ -125,6 +127,40 @@ bool add_float_controls(std::vector<unsigned int>& m)
     return true;
 }
 
+/* RSX_FP_NAN_NCLAMP (rsx_fp_decompiler.c): the helpers that carry the RSX's NaN rules under these names hold a plain
+ * saturate, min or max. HLSL has no other word for them, SPIR-V has: FClamp, FMin and FMax are undefined for a NaN,
+ * NClamp, NMin and NMax are defined to do what the RSX does. The change is made in these functions only; glslang's own
+ * switch for it (setNanMinMaxClamp) would change every clamp of the program. False when a helper of the text was not
+ * found in the module: a plain clamp must not stay there unnoticed. */
+bool nan_helpers_n(std::vector<unsigned int>& m, const char* hlsl)
+{
+    enum { OpName = 5, OpExtInstImport = 11, OpExtInst = 12, OpFunction = 54, OpFunctionEnd = 56 };
+    static const struct { const char* def; const char* name; unsigned from, to; } k[3] = {   /* GLSL.std.450 numbers */
+        { "float4 _rsx_nsat(", "_rsx_nsat(", 43 /* FClamp */, 81 /* NClamp */ },
+        { "float4 _rsx_nmin(", "_rsx_nmin(", 37 /* FMin */, 79 /* NMin */ },
+        { "float4 _rsx_nmax(", "_rsx_nmax(", 40 /* FMax */, 80 /* NMax */ } };
+    unsigned fn[3] = { 0, 0, 0 }, glsl = 0;
+    bool done[3];
+    for (int i = 0; i < 3; i++) done[i] = !strstr(hlsl, k[i].def);
+    if (done[0] && done[1] && done[2]) return true;
+    int in = -1;
+    for (size_t i = 5; i < m.size();) {
+        const unsigned op = m[i] & 0xFFFFu, n = m[i] >> 16;
+        if (n == 0 || i + n > m.size()) return false;
+        if (op == OpExtInstImport && n > 2 && !strncmp((const char*)&m[i + 2], "GLSL.std.450", (n - 2) * 4u)) glsl = m[i + 1];
+        else if (op == OpName && n > 2) {
+            for (int j = 0; j < 3; j++)
+                if (!strncmp((const char*)&m[i + 2], k[j].name, strlen(k[j].name))) fn[j] = m[i + 1];
+        } else if (op == OpFunction && n > 2) {
+            in = -1;
+            for (int j = 0; j < 3; j++) if (fn[j] && m[i + 2] == fn[j]) in = j;
+        } else if (op == OpFunctionEnd) in = -1;
+        else if (op == OpExtInst && in >= 0 && n > 4 && m[i + 3] == glsl && m[i + 4] == k[in].from) { m[i + 4] = k[in].to; done[in] = true; }
+        i += n;
+    }
+    return done[0] && done[1] && done[2];
+}
+
 } // namespace
 
 extern "C" void rsx_spirv_set_nan_preserve(int on) { g_nan_preserve = on ? 1 : 0; }
@@ -164,8 +200,9 @@ extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
     const char* strings[1] = { hlsl };
     shader.setStrings(strings, 1);
     shader.setEnvInput(glslang::EShSourceHlsl, lang, glslang::EShClientVulkan, 100);
-    shader.setEnvClient(glslang::EShClientVulkan, glslang::EShTargetVulkan_1_0);
-    shader.setEnvTarget(glslang::EShTargetSpv, glslang::EShTargetSpv_1_0);
+    const bool wave = strstr(hlsl, "WaveReadLaneFirst(") != nullptr;
+    shader.setEnvClient(glslang::EShClientVulkan, wave ? glslang::EShTargetVulkan_1_1 : glslang::EShTargetVulkan_1_0);
+    shader.setEnvTarget(glslang::EShTargetSpv, wave ? glslang::EShTargetSpv_1_3 : glslang::EShTargetSpv_1_0);
     /* SPIR-V FragCoord.w is 1/w (FXC's SV_POSITION.w is w): tells the FP
      * decompiler's _rsx_inv_w helper which one it gets. */
     /* PS3RECOMP_FRAGCOORD_W=w: treat the fragment position's w as the clip w
@@ -202,6 +239,10 @@ extern "C" int rsx_hlsl_to_spirv(const char* hlsl, int stage,
     glslang::GlslangToSpv(*program.getIntermediate(lang), spirv, &logger, &opts);
     if (spirv.empty()) {
         put_log(log, log_size, "SPIR-V generation", logger.getAllMessages().c_str());
+        return -1;
+    }
+    if (!nan_helpers_n(spirv, hlsl)) {
+        put_log(log, log_size, "SPIR-V NaN helpers", "not found in the module (RSX_FP_NAN_NCLAMP=0 does without)");
         return -1;
     }
     if ((g_nan_preserve || g_denorm) && !add_float_controls(spirv)) {

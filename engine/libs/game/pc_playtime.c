@@ -33,6 +33,7 @@ static uint64_t now_us(void)
 #endif
 }
 
+int pc_playtime_plays(void) { return __atomic_load_n(&s_world, __ATOMIC_RELAXED); }
 double pc_playtime(void) { return (double)__atomic_load_n(&s_us, __ATOMIC_RELAXED) * 1e-6; }
 
 /* The main thread, once a frame: the clock runs, there is a world. A frame longer than a quarter of a second is a load, not play. */
@@ -41,8 +42,8 @@ static void one_frame(int runs, int world)
     static uint64_t last;
     const uint64_t t = now_us(), d = last ? t - last : 0;
     last = t;
-    if (!world) s_world = 0;
-    else if (ps3_title_view_gameplay(ps3_ms_now()) == 1) s_world = 1;
+    if (!world) __atomic_store_n(&s_world, 0, __ATOMIC_RELAXED);
+    else if (ps3_title_view_gameplay(ps3_ms_now()) == 1) __atomic_store_n(&s_world, 1, __ATOMIC_RELAXED);
     if (runs && s_world && d < 250000u) __atomic_store_n(&s_us, s_us + d, __ATOMIC_RELAXED);
 }
 void pc_playtime_frame(void)

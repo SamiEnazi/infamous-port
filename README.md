@@ -201,7 +201,8 @@ with Vulkan (Mesa's or NVIDIA's; desktops have it already) and about 13 GB of sp
 is needed is downloaded into the port's own folder.
 
 **Bazzite, SteamOS and other systems that can't be changed** should be fine: the finished program needs nothing from the system but its C library and
-the graphics driver, and brings its own SDL3 for windows, sound and controllers. Nobody has told us yet how it runs there: be the first.
+the graphics driver, and brings its own SDL3 for windows, sound and controllers. On Bazzite people play it already. On the Steam Deck use v0.1.4 or newer: Setup of the versions
+before stopped there.
 
 1. Download **`inFAMOUS-port-v…-Linux-x64.zip`** from the [latest release](../../releases/latest) and unpack it into a folder of its own, for
    example `~/Games/inFAMOUS`. The drive needs a Linux file system. On a Steam Deck, switch to Desktop Mode first.
@@ -225,7 +226,7 @@ compiler). Normally all cores but one work, which should be much faster.
   (`BCUS98119_INFAMOUS_0` and so on) into `~/.local/share/infamous-port/gamedata/dev_hdd0/home/00000001/savedata`.
 - Something went wrong: `./setup.sh --report` puts the logs into one file, without the names and folders of your PC.
 - **Add to Steam** closes Steam for a moment, after asking. A Steam from Flatpak or Snap is not found: there choose *Add a Non-Steam Game* and pick `tools/play.sh`.
-- **Not tried yet:** the Steam Deck, Bazzite, starting it from Steam, NVIDIA's and Intel's drivers on Linux, any other distribution.
+- **Not tried by us:** a real Steam Deck (only a PC made to look like one: no `libxml2.so.2`, no linker, no header files), starting it from Steam, Intel's drivers on Linux.
 
 More: [docs/LINUX.md](docs/LINUX.md)
 
@@ -291,7 +292,8 @@ The game goes on behind it. Use it with a controller, the keyboard or the mouse:
 | **Trophies** | all 50, unlocked and locked |
 | **About** | the version and what is in it |
 
-**The game itself** has the languages of your copy. The European disc with its update has English, French, Italian, German, Spanish and Dutch.
+**The game itself** shows its menus and subtitles in every language that is on your disc, not only in those your copy offers. The European disc holds English, French, Italian, German,
+Spanish, Dutch, Portuguese, Polish, Russian, Korean and Chinese. **F2 > Game language**, then start the game again. Spoken are the languages your copy has voices for.
 
 ## Cheats
 

@@ -18,8 +18,35 @@ ENGINE_EXE = "InfamousRecomp"
 SDL3_FILE = "libSDL3.so.0"
 
 
+# what x86-64-v3 adds, in the words of /proc/cpuinfo (abm: LZCNT; the same list as in engine/runtime/module/ps3_cpu_check.c)
+V3 = {"avx", "avx2", "fma", "bmi1", "bmi2", "abm", "movbe", "f16c"}
+# fma: the engine's results come from a multiply and an add, each rounded (engine/CMakeLists.txt). Without the instruction nothing can be
+# fused by itself, neither here nor by the linker (ThinLTO). The few functions that want it name it themselves and look at the processor first
+V3_FLAGS = " -march=x86-64-v3 -mno-fma -ffp-contract=off"
+
+
 class Missing(Exception):
     pass
+
+
+def processor_level(cpuinfo="/proc/cpuinfo"):
+    """"v3" when this PC's processor runs x86-64-v3 (AVX2), else "" """
+    try:
+        with open(cpuinfo, encoding="ascii", errors="replace") as f:
+            flags = next((x for x in f if x.startswith("flags")), "")
+    except OSError:
+        return ""
+    return "v3" if V3 <= set(flags.partition(":")[2].split()) else ""
+
+
+def engine_isa():
+    """What the engine is compiled for: "v3" or "" (SSE4.1, as on Windows, where one program is for everybody). Here every PC builds its own:
+      PORT_ENGINE_ISA=auto  (default) v3 where the processor has it
+      PORT_ENGINE_ISA=v3    v3 whatever this PC is; PORT_ENGINE_ISA=0: SSE4.1"""
+    want = os.environ.get("PORT_ENGINE_ISA") or "auto"
+    if want not in ("auto", "v3", "0"):
+        raise Missing(f"PORT_ENGINE_ISA must be auto, v3 or 0, not {want!r}")
+    return processor_level() if want == "auto" else want.replace("0", "")
 
 
 def tools():
@@ -47,9 +74,11 @@ def package(env, deps, folder, name):
     return None
 
 
-def configure_cmd(t, root, engine, title_dir, build, deps, python, cc_flags="", link_flags=""):
+def configure_cmd(t, root, engine, title_dir, build, deps, python, cc_flags="", link_flags="", isa=""):
     """CMake's command. The flags are rebuild.py's for Windows in clang's own spelling: /O2 /Ob2 /DNDEBUG /Z7 = -O2 -DNDEBUG -g.
-    -g stays for C only, as there: with it a crash report names the functions."""
+    -g stays for C only, as there: with it a crash report names the functions. isa: engine_isa()"""
+    if isa:
+        cc_flags = V3_FLAGS + cc_flags
     sdl = package("PORT_SDL3_DIR", deps, "SDL3-linux", "SDL3")
     gl = package("PORT_GLSLANG_DIR", deps, "glslang-install-linux", "glslang")
     # $ORIGIN: the program looks for its libraries beside itself first, so the folder can be moved.
@@ -61,7 +90,8 @@ def configure_cmd(t, root, engine, title_dir, build, deps, python, cc_flags="", 
              "-DPS3RECOMP_REQUIRE_GUEST_PROGRAMS=ON",       # without glslang: stop here, not a game with sound and one colour
              "-DPS3RECOMP_VULKAN_INCLUDE_DIR=" + os.path.join(deps, "Vulkan-Headers", "include")]
             + (["-DSDL3_DIR=" + sdl] if sdl else []) + (["-Dglslang_DIR=" + gl] if gl else [])
-            + ["-DCMAKE_BUILD_RPATH=$ORIGIN", "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=" + link,
+            + ["-DPS3RECOMP_ENGINE_ISA=" + isa,             # (said when it is none, too: CMake remembers the last one)
+               "-DCMAKE_BUILD_RPATH=$ORIGIN", "-DCMAKE_EXE_LINKER_FLAGS_RELEASE=" + link,
                "-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG -g -ffunction-sections" + cc_flags,
                "-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG -ffunction-sections" + cc_flags])
 

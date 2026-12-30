@@ -671,6 +671,7 @@ int main(int argc, char** argv)
     }
 
     { extern void wide_view_init(void); if (ps3_edition_has("shape")) wide_view_init(); }     /* the cameras for the picture's shape, before the game makes them */
+    { extern void detail_distance_init(void); if (ps3_edition_has("detail")) detail_distance_init(); }     /* how far away things keep their detail (F2) */
     if (const char* e = getenv("PS3_PC_SHADOW_RINGS"); e && *e == '1')
         if (ps3_edition_has("shadows-far")) inf2_shadowdist_install_at(EA(0x00568338));    /* F2 > Shadow distance works here, too (docs/SHADOWS.md). Off when not set, until it is tested */
     derive_vfs_root(argv[1]);
@@ -698,6 +699,8 @@ int main(int argc, char** argv)
         cellGame_init_from_paramsfo(sfo);
         ppu_fs_store_copy(cellGame_get_title_id());
     }
+
+    { extern void languages_init(const char* title_id, const char* root); if (ps3_edition_has("languages")) languages_init(cellGame_get_title_id(), ppu_vfs_root); }    /* the texts that the copy has and does not offer */
 
     ppu_recomp_register();   /* lifted function table -> address map */
     ps3_load_prx_modules();  /* this game's lifted system PRX, if it has any */

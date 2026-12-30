@@ -792,13 +792,16 @@ void (*volatile g_gcm_wake_hook)(void);
 static void gcm_wake_sleeper(void) { void (*const f)(void) = g_gcm_wake_hook; if (f) f(); }
 #ifdef _WIN32
 #include <windows.h>
-static volatile LONG s_gcm_pending = 0;    /* bit0 = vblank, bit1 = flip */
+#endif
 /* (main-waits) PS3_MAIN_WAIT (libs/spurs/wws_runner.c): the main thread's end-of-frame wait for the RSX sleeps on this
  * event instead of polling every 5 us. Set on everything that wait has to see: a fence published or queued behind the
- * pacing gap, and a vblank / flip to deliver (the game writes its next FIFO put from the flip handler). */
+ * pacing gap, and a vblank / flip to deliver (the game writes its next FIFO put from the flip handler).
+ * The same everywhere: on Linux it was empty until 0.1.3, and the main thread slept on for up to a millisecond when the frame was long there. */
 static void* volatile s_main_wait_ev;
 void cellGcm_main_wait_event(void* ev) { s_main_wait_ev = ev; }
 static void gcm_wake_main(void) { void* const ev = s_main_wait_ev; if (ev) SetEvent((HANDLE)ev); }
+#ifdef _WIN32
+static volatile LONG s_gcm_pending = 0;    /* bit0 = vblank, bit1 = flip */
 #define GCM_PENDING_SET(bits)  (InterlockedOr(&s_gcm_pending, (bits)), gcm_wake_main(), gcm_wake_sleeper())
 #define GCM_PENDING_TAKE()     InterlockedExchange(&s_gcm_pending, 0)
 static volatile LONG s_gcm_pumping = 0;
@@ -807,8 +810,7 @@ static volatile LONG s_gcm_pumping = 0;
 #else
 #include <stdatomic.h>
 static atomic_int s_gcm_pending = 0;
-static void gcm_wake_main(void) {} void cellGcm_main_wait_event(void* ev) { (void)ev; }   /* (gen_hle_nids.py lists every cell* function: it has to link here too) */
-#define GCM_PENDING_SET(bits)  (atomic_fetch_or(&s_gcm_pending, (bits)), gcm_wake_sleeper())
+#define GCM_PENDING_SET(bits)  (atomic_fetch_or(&s_gcm_pending, (bits)), gcm_wake_main(), gcm_wake_sleeper())
 #define GCM_PENDING_TAKE()     atomic_exchange(&s_gcm_pending, 0)
 static atomic_flag s_gcm_pumping = ATOMIC_FLAG_INIT;
 #define GCM_PUMP_TRY_ENTER() (!atomic_flag_test_and_set_explicit(&s_gcm_pumping, memory_order_acquire))

@@ -24,7 +24,7 @@ def main():
         p = subprocess.run([dw.CLANG] + base + ex + inc + ["/Fo" + o, "-c", "--", s], env=dw.ENV, capture_output=True, text=True)
         if p.returncode: sys.exit("compile failed: %s\n%s" % (s, (p.stdout + p.stderr)[-3000:]))
     stub = os.path.join(a.out, "stub.c")
-    open(stub, "w").write("int vk_dlss_ready(void) { return 0; }\n")
+    open(stub, "w").write("int vk_dlss_ready(void) { return 0; }\nunsigned long long ps3_ms_now(void) { return 0; }\n")
     o = os.path.join(a.out, "stub.obj"); objs.append(o)
     subprocess.run([dw.CLANG] + base + ["/Fo" + o, "-c", "--", stub], env=dw.ENV, check=True)
     libs = [os.path.join(gl, "lib", n + ".lib") for n in ("glslang", "MachineIndependent", "GenericCodeGen", "OSDependent", "SPIRV", "glslang-default-resource-limits")]

@@ -2,9 +2,15 @@
  * that share an instance (their own textures and colours), and for each part.
  *
  * The game does it with one small function per constant or texture; each asks for room, writes its words and moves the end of
- * the buffer. Here a whole step is written in one go: one test for room, one new end. When there may not be room, or a number
- * is none, the PC version declines and the game's does it all. Declining after words were written is safe: they stand behind
- * the buffer's end, where nobody reads, and the game's version writes the same places again.
+ * the buffer. Here a whole step is written in one go: one test for room, one new end. When a number is none, the PC version
+ * declines and the game's does it all. Declining after words were written is safe: they stand behind the buffer's end, where
+ * nobody reads, and the game's version writes the same places again.
+ *
+ * The frame's memory for commands is handed out in pieces of 4 KB. A step that may not fit into what is left of one counts what it
+ * really needs, and gets a new piece if that does not fit either.
+ *
+ *   PS3_PC_DRAW_WHOLE=0   as it was: such a step is left to the game's version, a part with a texture that swings as well (in play
+ *                         about one step in ten; for a part the game's version then tried the same with each piece of it).
  *
  * Commands with the same values as last time (a part's three textures, the places of its vertices) stay in: lists made by the
  * SPUs and by other functions set the same registers in between.
@@ -37,6 +43,23 @@ PC_INLINE void put32(uint8_t* to, uint32_t v) { v = __builtin_bswap32(v); memcpy
 PC_INLINE void copy4(uint8_t* to, const uint8_t* from) { uint32_t v; memcpy(&v, from, 4); memcpy(to, &v, 4); }
 PC_INLINE void copy16(uint8_t* to, const uint8_t* from) { _mm_storeu_si128((__m128i*)to, _mm_loadu_si128((const __m128i*)from)); }
 
+bool wholeAsked() { const char* const e = getenv("PS3_PC_DRAW_WHOLE"); return !e || *e != '0' || e[1]; }
+const bool s_whole = wholeAsked();                               /* (at the module's start: it has no locks for a first use) */
+
+/* 003AA4C0 the game's own way to more memory for commands: a new piece with room for so many bytes at least, and a jump to it if it
+ * does not lie right behind the old one */
+__attribute__((cold, noinline)) void newPiece(ppu_context* c, uint32_t bytes)
+{
+    uint64_t kept[8];
+    memcpy(kept, &c->gpr[3], sizeof kept);
+    const uint64_t back = c->lr;
+    c->gpr[3] = kCommands;
+    c->gpr[4] = (bytes + 3) / 4;
+    callFunction(c, func_003AA4C0, 0x0025D02C);
+    memcpy(&c->gpr[3], kept, sizeof kept);                       /* the arguments, if the game's version has to run */
+    c->lr = back;
+}
+
 /* The end of the command buffer, for one step's words */
 struct Commands {
     Addr from;
@@ -50,6 +73,22 @@ struct Commands {
         if (UNLIKELY((uint64_t)from + most > load32(kCommands + 4) || !plainPages(from, most))) return false;
         begin = to = vm_base + from;
         return true;
+    }
+    /* The same for a step that must not fail for want of room: `exact` says how many bytes it will write, and is only asked when the
+     * most does not fit. A rehearsal of the check takes nothing: the check itself leaves out what does not fit */
+    template <typename Exact> bool open(ppu_context* c, uint32_t most, const Exact& exact)
+    {
+        if (LIKELY(open(most))) return true;
+        if (!s_whole || UNLIKELY(g_rehearsal != 0) || load32(kCommandBuffer) != kCommands) return false;
+        const uint32_t need = exact();
+        if (!need) {
+            from = load32(kCommands + 8);
+            begin = to = vm_base + from;
+            return true;
+        }
+        if (open(need)) return true;
+        newPiece(c, need);
+        return open(need);
     }
     uint32_t bytes() const { return (uint32_t)(to - begin); }
     void close()
@@ -192,6 +231,47 @@ bool moved(ppu_context* c, const Drawn& d, Addr v, float speedX, float speedY, f
     return *x == *x && *y == *y;
 }
 
+/* 00445BB0 a sine as the game works it out; false = the angle is no number */
+bool sineOf(ppu_context* c, float angle, float* sine)
+{
+    const uint64_t quarters = c->gpr[4];
+    const double kept = c->fpr[1];
+    c->gpr[4] = 0;
+    c->fpr[1] = (double)angle;
+    const bool good = sine_float(c);
+    *sine = (float)c->fpr[1];
+    c->gpr[4] = quarters;                                        /* the arguments, if the game's version has to run */
+    c->fpr[1] = kept;
+    return good;
+}
+
+/* A texture that swings: {how far, how fast} for its turn, its size and its place -> the two rows that do it. The sine and cosine of the
+ * turn come from the vector unit, as in matrix_from_axis (guest_math.cpp) */
+bool swinging(ppu_context* c, Addr v, float time, Vec (&rows)[2])
+{
+    const auto number = [&](uint32_t k) { return loadFloat(v + 4 * k); };
+    const float turns = time * fromBits(0x40C90FDB);             /* 2 pi */
+    float turn, size, place;
+    if (!sineOf(c, turns * number(1), &turn) || !sineOf(c, turns * number(3), &size) || !sineOf(c, turns * number(5), &place)) return false;
+    const float angle = _mm_cvtss_f32(flushed(_mm_set_ss(number(0) * turn)));
+    size = fused(number(2), size, 1.0f);
+    place = number(4) * place;
+    if (!(__builtin_fabsf(angle) < 1e6f) || !finite(_mm_setr_ps(size, place, 0.0f, 0.0f))) return false;
+
+    const float q = angle * fromBits(0x3F22F983);
+    const int32_t n = _mm_cvttss_si32(_mm_set_ss(q + __builtin_copysignf(0.5f, q)));
+    const float g = -mulAdd((float)n, fromBits(0x33A22169), mulAdd((float)n, fromBits(0x3FC90FDA), -angle));
+    const float g2 = g * g;
+    const float s = mulAdd(mulAdd(mulAdd(g2, fromBits(0xB94C8C6E), fromBits(0x3C088342)), g2, fromBits(0xBE2AAAA1)), g2 * g + 0.0f, g);
+    const float k = mulAdd(mulAdd(mulAdd(g2, fromBits(0xBAB24993), fromBits(0x3D2AA036)), g2, fromBits(0xBEFFFFDF)), g2, 1.0f);
+    const float sine = n & 2 ? -(n & 1 ? k : s) : n & 1 ? k : s, cosine = (n + 1) & 2 ? -(n & 1 ? s : k) : n & 1 ? s : k;
+    const float along = mulAdd(size, cosine, 0.0f);
+    rows[0] = _mm_setr_ps(along, mulAdd(size, 0.0f - sine, 0.0f), 0.0f, 0.0f);
+    rows[1] = _mm_setr_ps(mulAdd(size, sine, 0.0f), along, 0.0f, 0.0f);
+    for (Vec& row : rows) row = _mm_insert_ps(add(flushed(row), zero()), _mm_set_ss(place), 0x20);      /* (no -0 in the turn) */
+    return true;
+}
+
 /* 0029B460 writes all of them; false = not all can be done here */
 bool setParameters(ppu_context* c, Commands& out, Parameters p, const Drawn& d)
 {
@@ -223,9 +303,13 @@ bool setParameters(ppu_context* c, Commands& out, Parameters p, const Drawn& d)
             constant(p.first(), x, y, 0.0f, 0.0f);
             break;
         }
-        case 3:                                                  /* one that turns and grows: the game's version (sines) */
+        case 3: {                                                /* one that swings: turns, grows, moves */
             if (p.first() == -1) break;
-            return false;
+            Vec rows[2];
+            if (!s_whole || !swinging(c, v, loadFloat(d.scene + 0x11C), rows)) return false;
+            out.constants((uint32_t)p.first(), rows);
+            break;
+        }
         case 4: {                                                /* one of the scene's textures */
             const int32_t unit = p.second();
             if (unit < 0) break;
@@ -520,7 +604,7 @@ bool drawPlainPart(ppu_context* c, Addr material, Addr part)
     const PlacedConstants to(material);
     const PartEnd end(material, part);
     Commands out;
-    if (UNLIKELY(!out.open(72 + 56 + 72 + kConstantBytes + end.most()))) return false;
+    if (UNLIKELY(!out.open(c, 72 + 56 + 72 + kConstantBytes + end.most(), [&] { bool last; return part_command_bytes(material, part, true, &last); }))) return false;
     if (LIKELY(to.world >= 0 || to.normals >= 0 || to.screen >= 0)) {
         Mat4 m;
         if (!partMatrix(part, &m)) return false;
@@ -640,10 +724,15 @@ bool drawGroup(ppu_context* c, Addr material, bool lit)
     const uint32_t textures = instance ? load32(material + 0xDC) : 0, values = instance ? load32(material + 0x1C4) : 0;
     if (textures > 64 || values > 256) return false;
     const int32_t screen = lit ? (int32_t)load32(material + 0x304) : -1;
+    if (UNLIKELY(lit && !instance)) return false;
+    const auto exact = [&] {
+        uint32_t bytes = (lit ? 12 : 0) + (screen >= 0 ? 72 : 0) + kTextureBytes * textures;
+        if (instance && !g_checking) bytes += InstanceValues(material + 140, load32(instance + 0x1C), load32(kLastValues)).bytes();
+        return bytes;                                            /* (in the check a function of its own writes the values) */
+    };
     Commands out;
-    if (UNLIKELY(!out.open(12 + 72 + kTextureBytes * textures + InstanceValues::kMostBytes * values + 1))) return false;
+    if (UNLIKELY(!out.open(c, 12 + 72 + kTextureBytes * textures + InstanceValues::kMostBytes * values + 1, exact))) return false;
     if (lit) {                                                   /* the depths the instance's kind (+0x28) is drawn between */
-        if (UNLIKELY(!instance)) return false;
         const Addr depths = 0x00569280 + 8 * load32(instance + 0x28);
         const uint32_t from = load32(depths + 0xC) & 0xFFFF, to = load32(depths + 0x10) & 0xFFFF;
         out.words(0x80314, from << 16 | from);
@@ -707,7 +796,7 @@ struct VertexProgram {
     uint32_t instructions, constants;
     explicit VertexProgram(Addr p) : at(p), instructions(load16(p)), constants(load16(p + 0x16)) {}
     uint32_t codeBytes() const { return 8 + 132 * (instructions >> 3) + (instructions & 7 ? 4 + 16 * (instructions & 7) : 0); }
-    uint32_t bytes() const { return codeBytes() + 28 + kConstantBytes * constants; }
+    uint32_t bytes(const pcr_vprog* made = 0) const { return (made ? 24 : codeBytes()) + 28 + kConstantBytes * constants; }
     /* made: its instructions are ready in a record (material_records.cpp): only a pointer to them goes into the buffer, as an
      * operation for the renderer inside a command that does nothing (ps3_pcr.h). What the chip holds after it is the same */
     void write(Commands& out, const pcr_vprog* made) const
@@ -762,20 +851,23 @@ struct MaterialBegin {
     static Addr programOf(Addr p) { const uint32_t offset = load32(p + 0x10); return offset ? p + offset : 0; }
     explicit MaterialBegin(Addr m) : material(m), fragment(load32(m + 0x1C)), vertex(programOf(load32(m + 0x14))),
         whole((int32_t)load32(m + 0x308)), halves((int32_t)load32(m + 0x30C)) {}
-    uint32_t bytes() const { return vertex.bytes() + 60 + (whole >= 0 ? kConstantBytes : 0) + (halves >= 0 ? 2 * kConstantBytes : 0); }
+    uint32_t bytes(const pcr_vprog* made = 0) const { return vertex.bytes(made) + 60 + (whole >= 0 ? kConstantBytes : 0) + (halves >= 0 ? 2 * kConstantBytes : 0); }
 };
 
-bool beginMaterial(const ppu_context* c, Addr material)
+bool beginMaterial(ppu_context* c, Addr material)
 {
     if (!load32(load32(material + 0x14) + 0x10)) return false;   /* (no vertex program: the game would take what stands at 0) */
     const MaterialBegin b(material);
     View view = {0.0f, 0.0f, 0.0f, 0.0f, true};
     if (b.whole >= 0 || b.halves >= 0) view = currentView();
+    if (UNLIKELY(!view.good)) return false;
+    const pcr_vprog* const made = vertex_record(c, b.vertex.at);
+    const uint32_t bytes = b.bytes(s_whole ? made : 0) + 4;      /* (the game asks for up to four bytes more) */
     Commands out;
-    if (UNLIKELY(!view.good || !out.open(b.bytes() + 4))) return false;      /* (the game asks for up to four bytes more) */
+    if (UNLIKELY(!out.open(c, bytes, [&] { return bytes; }))) return false;
     const Addr copy = load32(material + 0x24), copies = load32(kPrograms);
     if (LIKELY(!g_rehearsal)) material_begun(material);
-    b.vertex.write(out, vertex_record(c, b.vertex.at));
+    b.vertex.write(out, made);
 
     /* 0041B030 the fragment program: +4, +6 a bit each for ten textures, +8 its settings, +0xC where it is */
     const int32_t registers = (int32_t)(load32(material + 0x40) + load32(material + 0x44));
@@ -807,7 +899,7 @@ bool beginMaterial(const ppu_context* c, Addr material)
 /* 0025AA18, 003D6130 the formats of the 16 inputs of the vertex program ({which, bytes from one vertex to the next, size and type}
  * for those that are used; the others get "none"), in one command: the game writes one for each. And the vertex cache's mark if
  * someone wants it (+0x7D4). false = declined */
-PC_INLINE bool setFormats(Addr material)
+PC_INLINE bool setFormats(ppu_context* c, Addr material)
 {
     static const Addr kState = 0x00906490;
     enum : uint32_t { kFormats = 0x1740, kNone = 2, kUnits = 16 };
@@ -825,7 +917,7 @@ PC_INLINE bool setFormats(Addr material)
     }
     const bool mark = load32(kState + 0x7D4) != 0;
     Commands out;
-    if (UNLIKELY(!out.open(4 + 4 * kUnits + 8))) return false;
+    if (UNLIKELY(!out.open(c, 4 + 4 * kUnits + 8, [&] { return (many > 0 ? 4 + 4 * kUnits : 0) + (mark ? 8u : 0); }))) return false;
     if (many > 0) {
         put32(out.to, kUnits << 18 | kFormats);
         out.to += 4;
@@ -929,7 +1021,7 @@ bool drawGroups(ppu_context* c, Addr material)
     StackFrame f(c, 16 + 64);
     const Addr walk = f.room(), rows = walk + 16;                /* walk: {-> the next group, the walk that was there before} */
 
-    if (UNLIKELY(!setFormats(material))) g.run(func_0025AA18, 0x00260C70, material);
+    if (UNLIKELY(!setFormats(c, material))) g.run(func_0025AA18, 0x00260C70, material);
     if (load32(load32(material + 8) + 0x40)) g.run(func_0014BA50, 0x00260C8C, material);
     const bool once = load32(load32(material + 8) + 4) & 1;      /* (a setting that is off for this material) */
     if (once) g.run(func_0041BE80, 0x00261090, g.buffer(), 0x183C, 0);
@@ -988,7 +1080,7 @@ bool part_finish(ppu_context* c)
 {
     const PartEnd end(argInt(c, 3), load32(argInt(c, 4)));
     Commands out;
-    if (UNLIKELY(!out.open(end.most())) || !end.write(c, out)) return false;
+    if (UNLIKELY(!out.open(c, end.most(), [&] { bool last; return part_command_bytes(end.material, end.part, false, &last); })) || !end.write(c, out)) return false;
     end.finish(c, out);
     return true;
 }
@@ -1010,7 +1102,7 @@ bool part_set_parameters(ppu_context* c)
         }
     }
     Commands out;
-    if (UNLIKELY(!out.open(mostParameterBytes(p.count()) + 1)) || !setParameters(c, out, p, d)) return false;
+    if (UNLIKELY(!out.open(c, mostParameterBytes(p.count()) + 1, [&] { return parameterBytes(p, d); })) || !setParameters(c, out, p, d)) return false;
     out.close();
     return true;
 }
@@ -1022,7 +1114,7 @@ bool mesh_draw(ppu_context* c)
     if (UNLIKELY(argInt(c, 5) != kCommands || load8(layout) > 6)) return false;
     const MeshSize size(mesh);
     Commands out;
-    if (UNLIKELY(!out.open(kVertexBytes + size.bytes()))) return false;
+    if (UNLIKELY(!out.open(c, kVertexBytes + size.bytes(), [&] { return mesh_command_bytes(layout, mesh); }))) return false;
     drawMesh(out, layout, mesh, size);
     out.close();
     return true;
@@ -1033,7 +1125,7 @@ bool instance_set_values(ppu_context* c)
 {
     const InstanceValues v(argInt(c, 3), argInt(c, 4), argInt(c, 5));
     Commands out;
-    if (UNLIKELY(argInt(c, 6) != kCommands || v.count() > 256 || !out.open(InstanceValues::kMostBytes * v.count() + 1))) return false;
+    if (UNLIKELY(argInt(c, 6) != kCommands || v.count() > 256 || !out.open(c, InstanceValues::kMostBytes * v.count() + 1, [&] { return v.bytes(); }))) return false;
     v.write(c, out);
     out.close();
     return true;

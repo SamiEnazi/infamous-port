@@ -100,7 +100,7 @@ static void largest(void)
     static const u32 shape[3] = { 1280, 1720, 2560 };         /* 16:9, 21:9, 32:9 at 720 lines */
     for (u32 i = 0; i < 3u; i++) {
         s_wide.on = i > 0; s_wide.cw = shape[i];
-        s_drs.on = 1; s_drs.d.n = 3; s_drs.d.q[0] = 24; s_drs.d.q[1] = 20; s_drs.d.q[2] = 16;
+        s_drs.on = 1; s_drs.d.n = 3; s_drs.d.q[0] = 1440; s_drs.d.q[1] = 1200; s_drs.d.q[2] = 960;
         u32 w, h;
         vk_drs_max_size(&w, &h);
         CHECK(w == shape[i] * 2u && h == 1440, "%u wide: %ux%u", shape[i], w, h);
@@ -124,7 +124,7 @@ int main(void)
     s_vk.memprops.memoryTypes[0].propertyFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
     s_vk.memprops.memoryTypes[1].propertyFlags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
     s_batch.on = 0; s_live_on = 1; s_ms.n = 1; s_ropt.init = 1;
-    s_res.on = 1; s_res.q = 18; s_res.s = s_res.sx = 1.5f; s_res.xn = 18; s_res.xd = 12; s_res.gw = 1280; s_res.gh = 720;
+    s_res.on = 1; s_res.q = 1080; s_res.s = s_res.sx = 1.5f; s_res.xn = 1080; s_res.xd = VK_RES_ONE; s_res.gw = 1280; s_res.gh = 720;
     t_room = 1ull << 40;
     /* the scene: four planes, a copy, a depth target, at 1080p */
     for (u32 i = 1; i <= 6; i++) {
@@ -134,15 +134,15 @@ int main(void)
         CHECK(!vk_create_image(&o->im, o->fmt, 1920, 1080, VK_IMAGE_USAGE_SAMPLED_BIT, i == 6 ? VK_DS_ASPECT : VK_IMAGE_ASPECT_COLOR_BIT), "target %u", i);
     }
     u32 w = change(3.0f);
-    CHECK(w == 3840 && s_res.q == 36, "with room 1080p -> 4K gave %u", w);
+    CHECK(w == 3840 && s_res.q == 2160, "with room 1080p -> 4K gave %u", w);
     w = change(1.5f);
-    CHECK(w == 1920 && s_res.q == 18, "with room 4K -> 1080p gave %u", w);
+    CHECK(w == 1920 && s_res.q == 1080, "with room 4K -> 1080p gave %u", w);
     /* the card is nearly full: two 4K targets fit beside what is there (and none of the first change's wait for another use) */
     while (s_imgpool_n) vk_destroy_image_real(&s_imgpool[--s_imgpool_n]);
     t_room = t_used + 2ull * 3840u * 2160u * 4u + 4096u;
     w = change(3.0f);
     CHECK(t_refused > 0, "nothing was refused: the test tests nothing");
-    CHECK(w == 1920 && s_res.q == 18, "1080p -> 4K without room gave %u (0 = mixed sizes), scale %u/12", w, s_res.q);
+    CHECK(w == 1920 && s_res.q == 1080, "1080p -> 4K without room gave %u (0 = mixed sizes), %u lines", w, s_res.q);
     CHECK(!s_live_nfail, "%u targets missing", s_live_nfail);
     /* room again: the same change goes through */
     t_room = 1ull << 40; w = change(3.0f);

@@ -538,6 +538,17 @@ static inline ps3_condvar* ps3_cv(CONDITION_VARIABLE* c)
 { return (ps3_condvar*)ps3_lazy_obj((void**)c, sizeof(ps3_condvar), ps3__cv_init); }
 
 static inline void InitializeConditionVariable(CONDITION_VARIABLE* c) { *c = NULL; }
+/* Not a Win32 call: there is nothing to free there. Here one that lies on a thread's stack has to give back what its first use
+ * made. Nobody may be waiting for it or waking it any more. */
+static inline void ps3_cv_drop(CONDITION_VARIABLE* c)
+{
+    ps3_condvar* cv = (ps3_condvar*)*c;
+    if (!cv) return;
+    pthread_cond_destroy(&cv->c);
+    pthread_mutex_destroy(&cv->m);
+    free(cv);
+    *c = NULL;
+}
 static inline void WakeConditionVariable(CONDITION_VARIABLE* c)
 {
     ps3_condvar* cv = ps3_cv(c);
@@ -751,12 +762,12 @@ static inline HANDLE GetCurrentThread(void)    { return (HANDLE)(intptr_t)-2; } 
 /* ---------------------------------------------------------------------------
  * Waitable handles: events, semaphores, threads, waitable timers
  *
- * Implemented in win32_compat.c. Every object shares one lock, which is what
- * makes WaitForMultipleObjects(bWaitAll) atomic across objects the way Win32
- * defines it; per-object condition variables keep single waits targeted. The
- * runtime's own hot paths use pthreads directly in their POSIX branches, so
- * the shared lock only carries the coarse, Win32-shaped traffic these were
- * written for.
+ * Implemented in win32_compat.c. On Linux each object is a futex word: a
+ * SetEvent that nobody waits for is one atomic operation, a wait for what is
+ * there already another, and only who waits for that object is woken. That
+ * WaitForMultipleObjects(bWaitAll) takes all objects or none holds there, too.
+ * Elsewhere, and with PS3_FUTEX_EVENTS=0, every object shares one lock and has
+ * a condition variable of its own.
  *
  * Threads: the handle is joinable (WaitForSingleObject blocks until the
  * routine returns, GetExitCodeThread reads its DWORD), and it is reference
@@ -990,7 +1001,10 @@ BOOL   Thread32Next(HANDLE snapshot, THREADENTRY32* entry);
  * broadcasts: with hashing, a signal could wake a waiter on a different
  * address and leave the intended one asleep, and a spurious return is
  * something every WaitOnAddress caller already re-checks for.
- * On Linux a 4-byte wait is a futex instead, and there one wake wakes one.
+ * On Linux a 4-byte wait is a futex instead, and there one wake wakes one; the
+ * other sizes sleep on a futex of the bucket, and a wake there wakes all that
+ * wait for this address (and seldom somebody else). PS3_FUTEX=4: only 4 bytes
+ * by futex, PS3_FUTEX=0: none.
  * -----------------------------------------------------------------------*/
 BOOL   WaitOnAddress(volatile VOID* address, PVOID compare, SIZE_T size, DWORD ms);
 void   WakeByAddressSingle(PVOID address);

@@ -222,7 +222,7 @@ extern "C" int vk_overlay_lowend_auto(unsigned vram_mb, int integrated, int half
         if (k < (int)sizeof list - 80) k += snprintf(list + k, sizeof list - (size_t)k, " %s=%s (was %s)", var, lo, was);
         n++;
     }
-    if (integrated && !menu_off("detail")) { /* [lod] fewer detailed models: the draws an integrated GPU has no time for */
+    if (PS3_TITLE_INF2 && integrated && !menu_off("detail")) { /* [lod] fewer detailed models: the draws an integrated GPU has no time for */
         const int v = V_DETAIL;
         const bool players = overlay_off() ? getenv(kVar[v]) != NULL : (s_env_set[v] || s_saved[v][0] != 0);
         const char* now = getenv(kVar[v]);
@@ -250,7 +250,7 @@ static void lowend_attach(void)
         static const char* const kName[4] = { "Low", "Medium", "High", "Ultra" };
         char b[200];
         snprintf(b, sizeof b, "Picture set for this PC: %s, %dp (F2 > Quality to change)", kName[auto_pick().card], (int)(vk_postfx_render_scale() * 720.0f + 0.5f));
-        notice_for(b, 10.0);
+        notice_for(b, 10.0, VK_OV_NOTE_SELF);
         return;
     }
     if (s_le_auto != 1 || s_le_changed <= 0) return;
@@ -261,7 +261,7 @@ static void lowend_attach(void)
     else snprintf(what, sizeof what, "lighter settings");
     if (s_le_integrated) snprintf(b, sizeof b, "Integrated graphics: %s (F2 > Quality to change)", what);
     else snprintf(b, sizeof b, "%.1f GB graphics card: %s (F2 > Quality to change)", (double)s_le_mb / 1024.0, what);
-    notice_for(b, 10.0);
+    notice_for(b, 10.0, VK_OV_NOTE_SELF);
 }
 
 /* The old Low-end PC / Standard buttons' sets (the timed script's preset=low|standard); the menu's

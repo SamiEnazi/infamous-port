@@ -108,13 +108,28 @@ static void prx_export_unregister(uint32_t nid, uint32_t guest_addr)
     }
 }
 
+/* Registers a module's functions: those that lie in its own image, and no others.
+ * A translated module's table also holds places its translation took for functions and that are none: numbers in
+ * its data that look like addresses. Many are below the module's base, where the title's own code is, and the module
+ * is loaded after the title: the title's function at that address was replaced by an empty one, and every call of it
+ * through a pointer did nothing. Which functions were hit depended on the title's edition. */
+static uint32_t prx_register_functions(const prx_module* m, prx_register_fn reg)
+{
+    uint32_t n = 0;
+    for (uint64_t i = 0; i < m->func_count; i++) {
+        const prx_func_entry* e = &m->funcs[i];
+        if (!e->func || e->addr < m->base || e->addr - m->base >= m->image_size) continue;
+        reg((uint32_t)e->addr, e->func);
+        n++;
+    }
+    return n;
+}
+
 int prx_place_module(const prx_module* m, prx_register_fn reg)
 {
     if (!m || !m->image || !m->image_size || !vm_base) return 0;
     memcpy(vm_base + m->base, m->image, m->image_size);
-    if (reg)
-        for (uint64_t i = 0; i < m->func_count; i++)
-            if (m->funcs[i].func) reg((uint32_t)m->funcs[i].addr, m->funcs[i].func);
+    if (reg) prx_register_functions(m, reg);
     return 1;
 }
 
@@ -281,16 +296,8 @@ prx_load_result prx_load_module(const prx_module* m, prx_register_fn reg)
     /* Step B — register every lifted function at its guest address. The lift
      * baked the load base in (--base B), so e->addr is already B + offset and
      * needs no adjustment here. A null host function (rare: a table hole) is
-     * skipped rather than registered. */
-    if (reg) {
-        for (uint64_t i = 0; i < m->func_count; i++) {
-            const prx_func_entry* e = &m->funcs[i];
-            if (!e->func)
-                continue;
-            reg((uint32_t)e->addr, e->func);
-            r.funcs_registered++;
-        }
-    }
+     * skipped rather than registered, and so is one outside the module. */
+    if (reg) r.funcs_registered = prx_register_functions(m, reg);
 
     /* Step C — publish exports as NID -> (base + vaddr) so a title's import
      * resolver can dispatch into this module by NID. Function exports point at

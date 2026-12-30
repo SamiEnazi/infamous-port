@@ -1,4 +1,4 @@
-"""Builds and runs test_lwsync.c, then once more for each fault put into a copy of the sources: every one must be found.
+"""Builds and runs test_lwsync.c (Windows: clang, Linux: $CC or cc), then once more for each fault put into a copy of the sources: every one must be found.
 
     python -P engine/runtime/syscalls/tests/test_lwsync_faults.py <folder for the programs> [--only <n> ..] [--clean-only]
 """
@@ -10,7 +10,9 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 ENGINE = os.path.dirname(os.path.dirname(os.path.dirname(HERE)))
 sys.path.insert(0, os.path.join(os.path.dirname(ENGINE), "tools"))
-from vsenv import vs_env
+WINDOWS = os.name == "nt"
+if WINDOWS:
+    from vsenv import vs_env
 
 LWSYNC, LWMUTEX = "runtime/syscalls/sys_lwsync.c", "libs/system/pc_lwmutex.c"
 FAULTS = [
@@ -39,7 +41,7 @@ ap.add_argument("out")
 ap.add_argument("--only", type=int, nargs="*")
 ap.add_argument("--clean-only", action="store_true")
 a = ap.parse_args()
-ENV = vs_env()
+ENV = vs_env() if WINDOWS else dict(os.environ)
 os.makedirs(a.out, exist_ok=True)
 
 
@@ -67,10 +69,11 @@ def run(tag, fault):
             f.write("\n".join(lines))
     path = lambda n: files[n] or os.path.join(ENGINE, n).replace("\\", "/")
     exe = os.path.join(a.out, f"{tag}.exe")
-    cmd = ["clang", "-O2", "-Wall", "-Wno-unused-function", "-Wno-unused-but-set-variable", "-D_CRT_SECURE_NO_WARNINGS", f'-DLWSYNC="{path(LWSYNC)}"',
+    cmd = ["clang" if WINDOWS else os.environ.get("CC", "cc"), "-O2", "-Wall", "-Wno-unused-function", "-Wno-unused-but-set-variable", "-D_CRT_SECURE_NO_WARNINGS", f'-DLWSYNC="{path(LWSYNC)}"',
            "-I", os.path.join(ENGINE, "include"), "-I", os.path.join(ENGINE, "runtime", "ppu"), "-I", os.path.join(ENGINE, "runtime", "syscalls"),
            os.path.join(HERE, "test_lwsync.c"), path(LWMUTEX), path("libs/game/inf1_film_threads.c"),
-           os.path.join(ENGINE, "runtime", "diag", "ps3_syncstats.c"), "-lsynchronization", "-o", exe]
+           os.path.join(ENGINE, "runtime", "diag", "ps3_syncstats.c"),
+           *(["-lsynchronization"] if WINDOWS else ["-std=gnu17", os.path.join(ENGINE, "runtime", "platform", "win32_compat.c"), "-lpthread", "-ldl"]), "-o", exe]
     r = subprocess.run(cmd, env=ENV, capture_output=True, text=True)
     if r.returncode:
         sys.exit(f"{tag} does not compile:\n{r.stdout}{r.stderr}")

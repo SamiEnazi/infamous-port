@@ -15,6 +15,7 @@
 /* vk_overlay.cpp: the settings file was changed (saved soon after); a notice in a corner. */
 extern "C" void vk_overlay_settings_changed(void);
 extern "C" void vk_overlay_notice_for(const char* text, double secs);
+extern "C" void vk_overlay_notice_kind(const char* text, double secs, int kind);   /* vk_overlay.h: 0 = it comes up by itself */
 
 /* "Remember cheats" (default on): the cheats that can be remembered (ps3_cheat_rememberable)
  * are kept in the menu's settings file as PS3_CHEAT_<ID>=<value> lines and set again when the
@@ -121,7 +122,7 @@ extern "C" void vk_overlay_cheats_attach(void)
     if (k) {
         char msg[240];
         snprintf(msg, sizeof msg, "Cheats on: %s", on);
-        vk_overlay_notice_for(msg, 8.0);
+        vk_overlay_notice_kind(msg, 8.0, 0);
         fprintf(stderr, "[cheats] %s (remembered; F2 -> Cheats)\n", msg);
     }
 }

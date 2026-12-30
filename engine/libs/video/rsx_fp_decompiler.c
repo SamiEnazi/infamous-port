@@ -645,6 +645,26 @@ static int fp_nan_mode(void)
     return v;
 }
 
+/* RSX_FP_NAN_NCLAMP (read once; default 0): RSX_FP_NAN_MODE=rsx with SPIR-V's own NClamp, NMin and NMax, which are
+ * defined to give what the helpers spell out with bit tests -- NClamp makes a NaN 0, NMin and NMax return the other
+ * operand -- and are one instruction (or none: a clamp on the instruction before) on the cards.
+ * The text has saturate, min and max under names of their own (_rsx_nsat, _rsx_nmin, _rsx_nmax), and
+ * rsx_hlsl_to_spirv puts the N forms into the functions with these names, and nowhere else. So 1 is for the Vulkan
+ * backend: a translator that does not know the names gives plain clamps.
+ * Off until it is seen on AMD's Windows driver, whose handling of NaNs the spelled out rules are for: the picture has to
+ * be the same there. RSX_FP_NAN_MODE=old shows the most that can be gained. */
+static int s_fp_nclamp = -1;
+static int fp_nan_nclamp(void)
+{
+    int v = __atomic_load_n(&s_fp_nclamp, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char* e = getenv("RSX_FP_NAN_NCLAMP");
+        v = e && *e && *e != '0';
+        __atomic_store_n(&s_fp_nclamp, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+
 /* An on/off switch whose default is on for an AMD GPU only (GitHub #27):
  * unset = on for vendor 0x1002, off for the rest; "0", "off" or empty = off;
  * anything else = on. Read once (before the first program); *how as above. */
@@ -690,8 +710,8 @@ int rsx_fp_nan_rules_describe(char* buf, size_t n)
     static const char* const how_txt[4] = { "off", "on (AMD default)", "on (set)", "off (set)" };
     const int m = fp_nan_mode(), r = fp_nrm_safe(), p = fp_pow_exp2();
     if (!buf || !n) return m || r || p;
-    snprintf(buf, n, "RSX_FP_NAN_MODE=%s %s, RSX_FP_NRM_SAFE %s, RSX_FP_POW_EXP2 %s",
-             m == 1 ? "rsx" : m == 2 ? "amd" : "old",
+    snprintf(buf, n, "RSX_FP_NAN_MODE=%s%s %s, RSX_FP_NRM_SAFE %s, RSX_FP_POW_EXP2 %s",
+             m == 1 ? "rsx" : m == 2 ? "amd" : "old", m == 1 && fp_nan_nclamp() ? " with NClamp (RSX_FP_NAN_NCLAMP)" : "",
              s_fp_nan_how == 1 ? "(AMD default)" : s_fp_nan_how >= 2 ? "(set)" : "(default)",
              how_txt[s_fp_nrm_how & 3], how_txt[s_fp_pow_how & 3]);
     return m || r || p;
@@ -886,6 +906,28 @@ static u32 fp_ownpx_units(const u8* ucode, u32 max_bytes)
     return m;
 }
 
+/* RSX_FP_SHADOW_GATHER (read once; default 1): the four texels of a filtered shadow lookup from one Gather instead of
+ * four samples.
+ * The same four: Gather at (base + 1) / size takes the texels base and base + 1 in both directions, and that place is
+ * half a texel from where the choice would change, so no rounding picks others. The four samples sit on the texels'
+ * centres: exactly for a map whose size is a power of two, else within a thousandth of a texel, where the cards weigh in
+ * steps of 1/256 -- so they give the texels themselves, through a linear sampler, too. The same sampler, so the same
+ * border and clamping; the compares and the filter after it stay as they are.
+ *   0  four samples, the text as before byte for byte
+ *   2  test: both ways, and a pixel where one of the four differs in any bit gets 8.0, which no lookup gives: the
+ *      picture of 2 is the picture of 1 where there is no difference */
+static int s_fp_gather = -1;
+static int fp_shadow_gather(void)
+{
+    int v = __atomic_load_n(&s_fp_gather, __ATOMIC_ACQUIRE);
+    if (v < 0) {
+        const char* e = getenv("RSX_FP_SHADOW_GATHER");
+        v = !(e && *e) ? 1 : *e == '0' ? 0 : *e == '2' ? 2 : 1;
+        __atomic_store_n(&s_fp_gather, v, __ATOMIC_RELEASE);
+    }
+    return v;
+}
+
 static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
                               const rsx_fp_shadow_desc* d)
 {
@@ -995,7 +1037,28 @@ static void fp_shadow_helper(Out* p, u32 unit, u32 cube_mask,
     }
     out_puts(p, "    float2 position = uv * size - 0.5;\n"
         "    float2 base = floor(position); float2 fraction = position - base;\n");
-    for (u32 tap = 0; tap < 4; tap++) {
+    /* the D24 diagnostic (d->mode) and RSX_FP_SHADOW_FETCH=load keep their own taps */
+    const int gather = !load && !d->mode ? fp_shadow_gather() : 0;
+    if (gather) {
+        static const char lane[] = "wzxy";   /* tap 0 (i0,j0), 1 (i1,j0), 2 (i0,j1), 3 (i1,j1) in Gather's order */
+        snprintf(text, sizeof text, "    float4 g = %s.Gather(rsx_samp[%u], (base + 1.0) / size);\n", tex, unit);
+        out_puts(p, text);
+        for (u32 tap = 0; tap < 4; tap++) {
+            snprintf(text, sizeof text, "    float c%u = _rsx_shadow_cmp%u(reference, g.%c);\n", tap, unit, lane[tap]);
+            out_puts(p, text);
+        }
+        if (gather == 2) {
+            snprintf(text, sizeof text,
+                "    float4 one = float4(%s.SampleLevel(rsx_samp[%u], (base + float2(0.5, 0.5)) / size, 0.0).r,\n"
+                "                        %s.SampleLevel(rsx_samp[%u], (base + float2(1.5, 0.5)) / size, 0.0).r,\n"
+                "                        %s.SampleLevel(rsx_samp[%u], (base + float2(0.5, 1.5)) / size, 0.0).r,\n"
+                "                        %s.SampleLevel(rsx_samp[%u], (base + float2(1.5, 1.5)) / size, 0.0).r);\n"
+                "    if (any(asuint(one) != asuint(g.wzxy))) return (float4)8.0;\n",
+                tex, unit, tex, unit, tex, unit, tex, unit);
+            out_puts(p, text);
+        }
+    }
+    else for (u32 tap = 0; tap < 4; tap++) {
         if (load)   /* RSX_FP_SHADOW_FETCH=load: the texel at the tap's centre */
             snprintf(text, sizeof text,
                 "    float d%u = %s.Load(int3(clamp(int2(base) + int2(%d, %d), int2(0, 0), int2(size) - 1), 0)).r;\n",
@@ -1221,6 +1284,7 @@ static int rsx_fp_decompile_internal(
         rsx_fp_structural_hash(ucode, max_bytes, 1469598103934665603ull) == nan_trace_hash);
     if (trace_here) out_puts(&o, "    uint _rsx_nant = 0u;\n");
     const int nan_mode = fp_nan_mode();   /* RSX_FP_NAN_MODE: 0 old, 1 rsx, 2 amd */
+    const int nan_n = nan_mode == 1 && fp_nan_nclamp();   /* RSX_FP_NAN_NCLAMP */
     const int nrm_safe = fp_nrm_safe();   /* RSX_FP_NRM_SAFE */
     const int pow_exp2 = fp_pow_exp2();   /* RSX_FP_POW_EXP2 */
 
@@ -1426,9 +1490,9 @@ static int rsx_fp_decompile_internal(
         case OP_DP4: snprintf(rhs, sizeof(rhs), "dot((%s), (%s))", a, b); break;
         /* RSX_FP_NAN_MODE: rsx = the other operand when one is NaN (helpers
          * in the preamble), amd = the NaN, old = HLSL min/max */
-        case OP_MIN: snprintf(rhs, sizeof(rhs), nan_mode == 1 ? "_rsx_min((%s), (%s))" : nan_mode == 2 ? "_rsx_pmin((%s), (%s))"
+        case OP_MIN: snprintf(rhs, sizeof(rhs), nan_mode == 1 ? (nan_n ? "_rsx_nmin((%s), (%s))" : "_rsx_min((%s), (%s))") : nan_mode == 2 ? "_rsx_pmin((%s), (%s))"
                               : "min((%s), (%s))", a, b); break;
-        case OP_MAX: snprintf(rhs, sizeof(rhs), nan_mode == 1 ? "_rsx_max((%s), (%s))" : nan_mode == 2 ? "_rsx_pmax((%s), (%s))"
+        case OP_MAX: snprintf(rhs, sizeof(rhs), nan_mode == 1 ? (nan_n ? "_rsx_nmax((%s), (%s))" : "_rsx_max((%s), (%s))") : nan_mode == 2 ? "_rsx_pmax((%s), (%s))"
                               : "max((%s), (%s))", a, b); break;
         case OP_FRC: snprintf(rhs, sizeof(rhs), "frac(%s)", a); break;
         case OP_FLR: snprintf(rhs, sizeof(rhs), "floor(%s)", a); break;
@@ -1691,7 +1755,7 @@ static int rsx_fp_decompile_internal(
             dest_mask(w0, m);
 
             const char* sat = !(w0 & FP_OUT_SAT) ? ""
-                            : nan_mode == 1 ? " _v = _rsx_sat(_v);"
+                            : nan_mode == 1 ? (nan_n ? " _v = _rsx_nsat(_v);" : " _v = _rsx_sat(_v);")
                             : nan_mode == 2 ? " _v = _rsx_psat(_v);" : " _v = saturate(_v);";
             /* NV40 per-instruction result-scale modifier (SRC1 word bits
              * 28-30): 1/2/3 = *2/*4/*8, 5/6/7 = /2//4//8; applied to the
@@ -1996,6 +2060,10 @@ static int rsx_fp_decompile_internal(
         if (m_rsx) out_puts(&p,
             "float4 _rsx_min(float4 a, float4 b) { return _rsx_nan4(a) ? b : _rsx_nan4(b) ? a : min(a, b); }\n"
             "float4 _rsx_max(float4 a, float4 b) { return _rsx_nan4(a) ? b : _rsx_nan4(b) ? a : max(a, b); }\n");
+        /* RSX_FP_NAN_NCLAMP: rsx_hlsl_to_spirv knows these three by their names */
+        if (strstr(o.p, "_rsx_nsat(")) out_puts(&p, "float4 _rsx_nsat(float4 v) { return saturate(v); }\n");
+        if (strstr(o.p, "_rsx_nmin(")) out_puts(&p, "float4 _rsx_nmin(float4 a, float4 b) { return min(a, b); }\n");
+        if (strstr(o.p, "_rsx_nmax(")) out_puts(&p, "float4 _rsx_nmax(float4 a, float4 b) { return max(a, b); }\n");
         if (s_amd) out_puts(&p, "float4 _rsx_psat(float4 v) { return _rsx_nan4(v) ? v : saturate(v); }\n");
         if (m_amd) out_puts(&p,
             "float4 _rsx_pmin(float4 a, float4 b) { return _rsx_nan4(a) ? a : _rsx_nan4(b) ? b : min(a, b); }\n"
@@ -2255,7 +2323,9 @@ u64 rsx_fp_text_settings(void)
     u32 b[2];
     memcpy(b, s, sizeof b);
     const u64 f = (u64)(s_aa_mip != 0) | (u64)(s_aa_cov != 0) << 1 | (u64)(fp_shadow_rsx_order() != 0) << 2 |
-                  (u64)(s_fp_wpos_live != 0) << 3 | (u64)(fp_shadow_soft() & 15) << 4 | (u64)(fp_shadow_d24() & 255) << 8;
+                  (u64)(s_fp_wpos_live != 0) << 3 | (u64)(fp_shadow_soft() & 15) << 4 | (u64)(fp_shadow_d24() & 255) << 8 |
+                  /* not while the game runs, but between two starts: the shaders made ahead (vk_title_work.inc) are others */
+                  (u64)fp_shadow_gather() << 16 | (u64)(fp_nan_nclamp() != 0) << 18;
     return (f + 1u) * 0x9E3779B97F4A7C15ull ^ ((u64)b[0] << 32 | b[1]);
 }
 

@@ -3,7 +3,7 @@
  *
  * The game draws its sun cascades from nothing in every frame, one after the other into one 1024x1024 depth map, each read
  * right after it was drawn. The far one (30 - 200 m) is three quarters of all casters. Here it is drawn 30 times a second at
- * most. In the frames between, its map comes from the draw engine ([shcache] in rsx_draw_engine.c, shared with the other title;
+ * most, and in every second picture where few processors do not reach that. In the frames between, its map comes from the draw engine ([shcache] in rsx_draw_engine.c, shared with the other title;
  * the idea is that of inf2_shadowcache.c), and nothing is done for its casters:
  *
  *   not done for a kept map                                  where
@@ -38,6 +38,8 @@
  *
  *   PS3_PC_SHADOW_FAR_HZ=<n>        drawn n times a second at most (30, as on the PS3; with "Far shadow detail: Reduced", PS3RECOMP_SHADOW_LOD
  *                                   above 1, 20). Below about 1.6 n pictures a second it is drawn in every one. 0: in every picture
+ *   PS3_PC_SHADOW_FAR_SLOW=<n>      where that is so, it is drawn in every second picture all the same, from n pictures a second on (with few
+ *                                   processors 34, else 0: off, in every picture)
  *   PS3_PC_SHADOW_CACHE=<n>         0 or 1: off, all of this file. From 2 on: every n-th frame at most, whatever the time (for tests)
  *   PS3_PC_SHADOW_CACHE_TEXELS=<t>  the widest margin, in texels of the 1024 map (64; every n-th frame: 24; one is 38 cm)
  *   PS3_PC_SHADOW_CACHE_KICK=1      to find a fault: the casters are listed and drawn as ever, only the readers get the kept map
@@ -64,6 +66,7 @@ __declspec(dllimport) int __stdcall QueryPerformanceFrequency(int64_t*);
 extern uint8_t* vm_base;
 void ppu_lean_st32(uint32_t ea, uint32_t v);                        /* a store of the game's */
 void ps3_indirect_call_to(ppu_context* ctx, uint32_t addr);
+int ps3_host_few_cpus(void);
 
 /* what the draw engine did with the markers */
 extern volatile uint32_t g_shc_saves, g_shc_pins, g_shc_save_miss, g_shc_restores, g_shc_restore_hits, g_shc_restore_miss,
@@ -158,6 +161,17 @@ static int reduced_apply(const char* v)                     /* (a rate of the pl
     if (e && *e) return 1;
     double hz = v && atof(v) > 1.0 ? 20.0 : 30.0;
     __atomic_store(&s_hz, &hz, __ATOMIC_RELAXED);
+    return 1;
+}
+/* Pictures a second from which on a PC too slow for s_hz draws the map in every second one. 34, where "Far shadow detail: Reduced" begins, too: a
+ * game that is held at 30 has it in every picture, as on the PS3. A PC with more processors keeps the way it had */
+enum { SLOW_FROM = 34 };
+static double s_slow;
+static int slow_apply(const char* v)
+{
+    double from = v && *v ? atof(v) : ps3_host_few_cpus() ? SLOW_FROM : 0.0;
+    if (!(from > 0.0)) from = 0.0;
+    __atomic_store(&s_slow, &from, __ATOMIC_RELAXED);
     return 1;
 }
 #ifdef SHADOW_HOLD_TEST
@@ -352,8 +366,10 @@ static void decide(uint32_t view, uint32_t light, uint32_t camera)
     sight at; sun_map sun;
     int why = -1;
     float step = 0.f, away = 0.f;
-    double hz; __atomic_load(&s_hz, &hz, __ATOMIC_RELAXED);
-    const int timed = S.period < 2, lasts = timed ? hold_pictures(&S.clock, hz > 0.0 ? hz : 1e9) : S.period;
+    double hz, slow; __atomic_load(&s_hz, &hz, __ATOMIC_RELAXED); __atomic_load(&s_slow, &slow, __ATOMIC_RELAXED);
+    const int timed = S.period < 2, clocked = timed && hold_worth(&S.clock, hz);
+    const int second = timed && hz > 0.0 && hold_second(&S.clock, slow) && !clocked;        /* every second picture, whatever the time */
+    const int lasts = second ? 2 : timed ? hold_pictures(&S.clock, hz > 0.0 ? hz : 1e9) : S.period;
 
     if (view != S.view || light != S.light || camera != S.camera) {
         S.view = view; S.light = light; S.camera = camera;
@@ -373,10 +389,10 @@ static void decide(uint32_t view, uint32_t light, uint32_t camera)
         }
         if (S.fresh > 0) { S.fresh--; why = W_NEW; }
         else if (wait) why = W_WAIT;
-        else if (timed && !hold_worth(&S.clock, hz)) why = W_SLOW;
+        else if (timed && !clocked && !second) why = W_SLOW;
         else if (!(step <= S.texels)) why = W_FAST;         /* the next frame could not use the map: no margin, nothing kept */
         else if (!S.have) why = W_NO_MAP;
-        else if (timed ? hold_due(&S.clock, hz, S.now, S.drawn_s) : S.age >= S.period || pc_stats_frames() - S.drawn_at > (uint64_t)S.period + 4u) why = W_AGE;
+        else if (second ? hold_second_due(S.age, S.now, S.drawn_s) : timed ? hold_due(&S.clock, hz, S.now, S.drawn_s) : S.age >= S.period || pc_stats_frames() - S.drawn_at > (uint64_t)S.period + 4u) why = W_AGE;
         else if (!(away <= S.margin)) why = W_MOVED;
         else if (!(turned(&S.sun, &sun) <= 2.f)) why = W_SUN;
         else if (!(over_edge(view, &sun, &S.sun) <= EDGE)) why = W_EDGE;
@@ -523,6 +539,8 @@ void inf1_shadowcache_install(void)
     if (!(S.texels >= 4.f && S.texels <= 256.f)) S.texels = widest;
     hz_apply(getenv("PS3_PC_SHADOW_FAR_HZ"));
     ps3_setting_register("PS3_PC_SHADOW_FAR_HZ", hz_apply);
+    slow_apply(getenv("PS3_PC_SHADOW_FAR_SLOW"));
+    ps3_setting_register("PS3_PC_SHADOW_FAR_SLOW", slow_apply);
     ps3_setting_register("PS3RECOMP_SHADOW_LOD", reduced_apply);
     e = getenv("PS3_PC_SHADOW_CACHE_KICK"); S.kick = e && *e && *e != '0';
     e = getenv("PS3_PC_SHADOW_CACHE_LOG"); S.log = e && *e ? atoi(e) : 1;
@@ -541,8 +559,10 @@ void inf1_shadowcache_install(void)
     s_started = pc_stat_slot("Shadows", "jobs started (far)", "scene walk, draw list and hidden parts jobs of the far map", PC_STAT_COUNT);
     s_draws = pc_stat_slot("Shadows", "far maps drawn", "far shadow maps drawn anew", PC_STAT_COUNT);
     for (int i = 0; i < 4; i++) { S.was[i] = ppu_hook_get(at[i]); ppu_hook_set(at[i], fn[i]); }
-    char often[48];
-    if (S.period) snprintf(often, sizeof often, "every %d frames", S.period); else snprintf(often, sizeof often, "%.0f times a second", s_hz);
+    char often[128];
+    if (S.period) snprintf(often, sizeof often, "every %d frames", S.period);
+    else if (s_slow > 0.0) snprintf(often, sizeof often, "%.0f times a second (a slower game: every second picture, from %.0f a second on)", s_hz, s_slow);
+    else snprintf(often, sizeof often, "%.0f times a second", s_hz);
     fprintf(stderr, "[shcache] far shadow map: drawn %s at most, at once when the camera's view moved past its margin (4 to %.0f"
             " texels)%s\n", often, S.texels, S.kick ? "; its casters are listed and drawn all the same (PS3_PC_SHADOW_CACHE_KICK)" : "");
 }

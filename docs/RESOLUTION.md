@@ -1,6 +1,6 @@
 # The size the picture is drawn at
 
-The game draws 1280x720. `PS3RECOMP_RENDER_SCALE` (1 to 4 in twelfths; 1.5 = 1080p, 2 = 1440p, 3 = 4K) makes its screen targets larger. This page
+The game draws 1280x720. `PS3RECOMP_RENDER_SCALE` (1 to 4, in whole lines: 1.5 = 1080p, 2 = 1440p, 2.2222 = 1600p, 3 = 4K) makes its screen targets larger. This page
 says which targets the game has, what scales, and what of the engine's upscaling holds for this game. Read from the program and from logs; what
 only a run can show is marked.
 

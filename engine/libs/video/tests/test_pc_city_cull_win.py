@@ -42,17 +42,24 @@ def main():
     p = subprocess.run([dw.LLD, "/nologo", "/DEBUG", "/OUT:" + exe] + objs + libs + ["kernel32.lib"], env=dw.ENV, capture_output=True, text=True)
     if p.returncode:
         sys.exit("link failed:\n" + (p.stdout + p.stderr)[-3000:])
+    old = {"PS3_PC_CITY_CULL3": "0", "PS3_PC_CITY_PYR": "0", "PS3_PC_CITY_ONECULL": "0"}
     runs = [("host", {"TEST_NO_GPU": "1"}), ("host, the lists from what moved", {"TEST_NO_GPU": "1", "PS3_PC_CITY_LISTS": "2"}), ("the GPU culls, count from the GPU", {}), ("no draw_indirect_count", {"TEST_NO_COUNT": "1"}),
+            ("the GPU culls, the first way", old), ("... in three steps", dict(old, PS3_PC_CITY_CULL3="1")), ("... the pyramid for less", dict(old, PS3_PC_CITY_PYR="1")),
+            ("... one cull for all marks", dict(old, PS3_PC_CITY_ONECULL="1")), ("one cull, the first pyramid", {"PS3_PC_CITY_ONECULL": "2"}), ("a cull each, compared", {"PS3_PC_CITY_ONECULL": "3"}),
             ("the CPU culls, multi-draw", {"PS3_PC_CITY_CULL": "1"}), ("the CPU culls, one call per object", {"TEST_NO_MDI": "1"})]
     if a.gpu_only:
-        runs = runs[2:3]
+        runs = runs[2:3] + runs[4:10]
     if a.no_gpu:
         runs = runs[:2]
-    bad = 0
+    bad, seen = 0, {}
     for name, env in runs:
         p = subprocess.run([exe], env=dict(os.environ, **env), capture_output=True, text=True, timeout=300)
         print("== %s: exit %d\n%s" % (name, p.returncode, p.stdout[-4000:] + p.stderr[-2500:]))
         bad += p.returncode != 0
+        seen.update((l, name) for l in p.stdout.splitlines() if l.startswith("pictures ") and "CPU" not in name)
+    if len(seen) > 1:
+        print("FAILED: the ways of culling do not draw the same pictures: %s" % seen)
+        bad += 1
     sys.exit(1 if bad else 0)
 
 

@@ -100,6 +100,27 @@ static int vk_bl_limits(const VkPhysicalDeviceDescriptorIndexingProperties* p)
     return 1;
 }
 
+/* PS3_VK_FP_WAVE=1|2|3 (default 0; vk_bindless_hlsl.h says what they do): the fragment twins' constants once for a wave.
+ * Off until it is measured on AMD, where the gain should be: the compiler has to turn the load by the first pixel's row
+ * into a scalar one, and the look at the own row costs a branch at every constant.
+ * Only where the fragment stage has subgroup ballot operations; the bindless twins need Vulkan 1.2, so the question can
+ * be asked and SPIR-V 1.3 is there. Before s_bl.ready: nobody makes a twin's text earlier. */
+static void vk_bl_wave_init(void)
+{
+    const char* e = getenv("PS3_VK_FP_WAVE");
+    const int want = e && *e >= '1' && *e <= '3' && !e[1] ? *e - '0' : 0;
+    s_bl_wave = 0;
+    if (!want) return;
+    VkPhysicalDeviceSubgroupProperties sg = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SUBGROUP_PROPERTIES };
+    VkPhysicalDeviceProperties2 p2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2, .pNext = &sg };
+    PFN_vkGetPhysicalDeviceProperties2 gp2 = (PFN_vkGetPhysicalDeviceProperties2)pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceProperties2");
+    if (gp2) gp2(s_vk.phys, &p2);
+    if ((sg.supportedStages & VK_SHADER_STAGE_FRAGMENT_BIT) && (sg.supportedOperations & VK_SUBGROUP_FEATURE_BALLOT_BIT)) s_bl_wave = want;
+    VK_LOG("[bindless] constants once for a wave of %u pixels: %s (PS3_VK_FP_WAVE=%d)\n", sg.subgroupSize,
+           !s_bl_wave ? "off, the card has no ballot operations for pixel programs" : want == 1 ? "on" :
+           want == 2 ? "TEST, without a look at each pixel's own row" : "TEST, pixels in a wave with another draw's are left out", want);
+}
+
 /* After the draw twins' layout (vk_dmg_init, its set 1 layout): set 2, its pool and set, the bindless pipeline layout. */
 static int vk_bl_init(VkDescriptorSetLayout set1)
 {
@@ -131,6 +152,7 @@ static int vk_bl_init(VkDescriptorSetLayout set1)
     VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = s_bl.pool,
                                         .descriptorSetCount = 1, .pSetLayouts = &s_bl.sl };
     if (pvkAllocateDescriptorSets(s_vk.device, &dai, &s_bl.set) != VK_SUCCESS) { VK_LOG("[bindless] set refused: off\n"); return 0; }
+    vk_bl_wave_init();
     s_bl.ready = 1;
     VK_LOG("[bindless] draw twins read textures, samplers and constants by instance (PS3_VK_BINDLESS): %u views, %u samplers\n",
            s_bl.nt, s_bl.ns);

@@ -3,7 +3,7 @@ seconds on the GPU, no game). Exit 0 = the same bytes (knobs at 0) and within th
 
     python -I test_vk_light_cluster_win.py [--out <dir>]
 """
-import argparse, os, subprocess, sys
+import argparse, json, os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -15,6 +15,11 @@ def deps():
     for _ in range(6):
         d = os.path.dirname(d)
         if os.path.isdir(os.path.join(d, "deps", "glslang-install")): return os.path.join(d, "deps")
+        local = os.path.join(d, "config.local.json")        # its "deps" may name another folder, as for the build
+        if os.path.isfile(local):
+            with open(local, encoding="utf-8") as f:
+                there = json.load(f).get("deps") or ""
+            if os.path.isdir(os.path.join(there, "glslang-install")): return there
     sys.exit("deps/glslang-install not found")
 
 

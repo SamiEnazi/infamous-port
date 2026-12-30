@@ -30,7 +30,8 @@
  * (ThreadPowerThrottling). Independent of PS3_CPU_PLACE.
  *
  * PS3_PLACE_PRIO=1: main and RSX threads at THREAD_PRIORITY_ABOVE_NORMAL
- * (=2: HIGHEST). Independent of PS3_CPU_PLACE.
+ * (=2: HIGHEST). Independent of PS3_CPU_PLACE. By itself on when cores are scarce, on both systems.
+ * Linux refuses to raise a thread without rights: there the threads that run jobs go PS3_PLACE_NICE steps (3) down instead.
  *
  * PS3_PLACE_PARKED: what is done while Windows has parked some of the processors this process may use (host_place.c, "Core parking").
  *   0 nothing; 1 only a line in the log at the end, how many were parked; 2 as 1, and meanwhile each of the picture's threads
@@ -73,6 +74,7 @@ int ps3_host_cores(void);         /* physical cores in the mask */
 int ps3_host_core_scarce(void);
 int ps3_host_few_cpus(void);      /* 8 logical ones or fewer, or a laptop's 2 + 8 (host_budget.h): waits sleep soon; PS3_FEW_CPUS=0/1 */
 int ps3_host_avx2(void);
+int ps3_host_low_power(void);     /* Linux: a handheld, or a PC with little power (0 elsewhere); PS3_LOW_POWER=0/1 forces the answer */
 /* Windows only (0 elsewhere): which of the processors this process may use are parked now, and which it may use */
 unsigned long long ps3_host_parked(unsigned long long* allowed);
 /* (spoons2) the machine's size from what the OS reports, never a timing: fast cores = physical cores of the

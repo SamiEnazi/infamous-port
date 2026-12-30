@@ -24,7 +24,9 @@ extern "C" uint64_t spu_lockline_mask_ea(uint32_t ea);     /* the lock of a line
 extern "C" void spu_lockline_lock_mask(uint64_t mask);
 extern "C" void spu_lockline_unlock_mask(uint64_t mask);
 extern "C" void spu_coh_notify_write_except(uint32_t ea, const void* self);
-extern "C" PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);      /* a translated function that ends with a jump leaves the target here */
+/* a translated function that ends with a jump leaves the target here. constinit, as the translated code has it: without it Windows' compiler
+ * asks before every use whether the thread's variables are set up */
+extern "C" constinit PPU_THREAD_LOCAL void (*g_trampoline_fn)(void*);
 
 #define PC_INLINE static inline __attribute__((always_inline))
 #define LIKELY(x) __builtin_expect(!!(x), 1)

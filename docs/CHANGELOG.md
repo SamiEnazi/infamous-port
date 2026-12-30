@@ -1,5 +1,67 @@
 # What is new
 
+## v0.1.4: the Steam Deck and other new Linux systems build
+
+**People**
+- **On American discs people hung in the air, lay on their backs or slid over the street after a shock wave, and stayed so.** It was the port's own mistake, not the disc's. The PS3's
+  system library that the game loads names 500 places as functions that are none, and the port put them over whatever was there. In the American program one of them is the
+  step that makes somebody who falls land. The library's functions go only into the library's own memory now (`engine/runtime/prx/prx_loader.c`).
+- **Cole himself stayed on his back after a hit that knocks him over, and when he died the game never went back to the checkpoint.** The same mistake, on American discs only: he falls
+  by the same step as everybody else.
+- Six functions of the American program were replaced like this, and three of the European one. Only those that the game calls through a table could go wrong: that step and one
+  other in the American program, one in the European. All are the game's own again.
+- The log says so at once should a function of the game ever be replaced again.
+
+**Linux**
+- **Setup stopped at "SDL3 could not be built"** on a Steam Deck, and would have on every system that has only the newer libxml2 (SteamOS, Arch, Ubuntu from 25.10 on): the
+  downloaded linker does not start without `libxml2.so.2`, which it only needs for Windows programs. Setup puts a stand-in beside it now, on every PC the same
+  (`tools/lld_xml.py`).
+- A system without a linker of its own (`ld`) builds, too. SDL3's first test had asked for it.
+- Every downloaded build tool is started once before the long work, and a small program is compiled and run. What this system cannot start is named at once, with what it misses.
+- When SDL3 cannot be built, the window says why in a sentence. It showed the names of all its parts before. Everything is in `work/logs/sdl3.log`, and in the report.
+- **A part of SDL3 that does not compile with a system's own, newer headers is left out**, and Setup goes on: without Wayland's the game runs through X11, and a camera or a second way to
+  the sound is nothing the game needs. Setup stopped before.
+
+**Speed**
+- **About 19 % more pictures a second than v0.1.3 where the processor is small** (four cores at their base clock: 197 to 236 in one street, 179 to 212 in another), 6 to 10 % more with all
+  processors (367 to 391, 335 to 368). Measured in turns with an RTX 2070 SUPER, no limit; where the graphics card is at its limit the gain is smaller.
+- Setup compiles our own code with the counts of a training run (`docs/COUNTS.md`). They were meant to come with the port before and did not.
+- On PCs with few processors the main thread does jobs itself while it waits, and shadow maps far away are drawn less often when a picture takes too long. On Linux only the thread that waits is
+  woken, and the engine is compiled for the processor it runs on.
+- The graphics card clears less, copies less and waits less between two passes.
+
+**Languages**
+- **Russian, Polish, Portuguese, Korean, Chinese and more on copies that do not offer them.** A disc holds the texts and film subtitles of far more languages than its box says (looked at: the European one), and the game
+  shows only those of the copy's region. F2 offers them all now, and "Automatic" follows the PC's language there, too. The voices stay those of the copy (`port/languages.cpp`,
+  `PS3_PC_LANGUAGES=0`: only what the copy offers).
+
+**Cheats**
+- **Endless energy, higher jumps, longer glides and the batteries did nothing in the whole opening of a new game.** They waited for the game's clock of the time played, and that
+  begins only when the game asks for the difficulty, after the bridge. They work from the first moment now in which one can move.
+
+**Picture**
+- **Masts that fall when they are shot came down in pieces**: some parts hung in the air for up to two seconds, then jumped after the rest. A sewer cover stayed shut while Cole climbed through it.
+  The port draws the still parts of the city itself, and took these for still. It looks at each part that could move now (`docs/CITY.md`).
+- **The lights of a battery stood on red while it was charged and were all green at once**: the port heard of their new colours up to four seconds late. They go on one after the
+  other again.
+- **Detail distance** (F2, World): from half to four times the game's distance. Further away, things keep their detail longer, and small things, people and cars disappear later, their
+  shadows too. 100% is the game's; the Ultra level has 150% now. Far parts of the city still load as you come closer. Where a picture would get too full, the port takes some of it back by itself.
+- **"100%" is the screen's own size on every screen.** The size went in steps of 60 lines: right for 1080p, 1440p and 4K, but a screen of 2560 x 1600 or 1280 x 800 got a little more,
+  squeezed to fit and slightly soft. It goes in single lines now. **Internal resolution** has 900p, 1260p, 1620p and 1800p as well.
+- **Water that glowed pure white.** Seen on one player's PC: the texture of the waves was empty, and empty water has the sun shining from every side. What empties it is not known yet.
+  The port looks at the texture before each picture now, has it made again at once when it is empty, and writes to the log how it came to that.
+- Where a window offers a picture format that brightens colours and another one that does not, the port takes the other one, and the log says so when there is none.
+
+**Menu**
+- **Messages on screen** (F2, Interface): all, only important ones, or off. "Only important" leaves out what comes by itself (the hint at the start, news of an update, advice, progress)
+  and keeps errors and answers to a key you pressed. "Off" keeps only what tells you that something could not be saved, and the game's own notices.
+- **Trophy popup** (F2, Interface) can be switched off. The Trophies page has them all either way.
+
+**For reports**
+- The log says which side the hero is on and what was bought, and how many people the game made light, by a shock wave or by its scripts.
+- It says who falls and does not land, who hangs in the air with nothing under the feet, and when the hero is suddenly below the ground or high above it, with what he stood on and whether that part of the city was loaded (`port/people_watch.cpp`,
+  `PS3_PEOPLE_WATCH=0`: off).
+
 ## v0.1.3: American discs build
 
 **More copies of the game**

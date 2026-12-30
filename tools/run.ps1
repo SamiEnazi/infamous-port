@@ -16,6 +16,9 @@ param(
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $PSScriptRoot
 if (-not $Exe) { $Exe = "$root\work\port\build\InfamousRecomp.exe" }
+$elf = "$root\eboot\EBOOT.elf"
+$own = Join-Path (Split-Path -Parent $Exe) "..\..\..\eboot\EBOOT.elf"      # another copy of the port: with the program it was made for
+if (Test-Path $own) { $elf = (Resolve-Path $own).Path }
 $out = "$root\work\runs\$Tag"
 if (Test-Path $out) { Remove-Item -Recurse -Force $out }
 $savedata = "$out\gamedata\dev_hdd0\home\00000001\savedata"
@@ -55,7 +58,7 @@ $ask = $vars.PS3RECOMP_SHOT_REQ
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $Exe
-$psi.Arguments = "`"$root\eboot\EBOOT.elf`""
+$psi.Arguments = "`"$elf`""
 $psi.WorkingDirectory = $out
 $psi.UseShellExecute = $false
 $psi.RedirectStandardOutput = $true

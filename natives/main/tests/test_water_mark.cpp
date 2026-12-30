@@ -3,7 +3,7 @@
  * its parts are drawn, what stands in the registers behind it, and that nothing is written for another material or without a temporal method.
  *
  *   python -P natives/main/tests/against_translated.py test_water_mark.cpp --port <work/port of a finished build> */
-// pc: draw_materials.cpp
+// pc: draw_materials.cpp guest_math.cpp
 // translated: 000BA628 000BA040 0041BE80 004198F0 004199A0 00419860 004196B0 00419380 0025AA18 003D6130 0041A1B0 003AA4C0
 #include "translated_harness.h"
 #include "material_records.h"

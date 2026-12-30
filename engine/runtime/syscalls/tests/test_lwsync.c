@@ -5,13 +5,19 @@
  *     once, and no mutex, count of waiters or signal is left behind.
  * test_lwsync_faults.py builds it with faults put in on purpose: each must be found.
  *   clang -O2 -D_CRT_SECURE_NO_WARNINGS -I ../../../include -I ../../ppu test_lwsync.c ../../../libs/system/pc_lwmutex.c
- *         ../../../libs/game/inf1_film_threads.c ../../diag/ps3_syncstats.c -lsynchronization -o t.exe && t.exe */
+ *         ../../../libs/game/inf1_film_threads.c ../../diag/ps3_syncstats.c -lsynchronization -o t.exe && t.exe
+ *   Linux: cc -O2 -std=gnu17 -I .. (the same files) ../../platform/win32_compat.c -lpthread -ldl -o t && ./t */
 static void pause_here(void);
 #define LWSYNC_HERE() pause_here()
 #ifdef _WIN32                           /* (the engine's build has a clock of its own for this trace) */
 #include <time.h>
 #define CLOCK_MONOTONIC 1
 static int clock_gettime(int which, struct timespec* t) { (void)which; return timespec_get(t, TIME_UTC) ? 0 : -1; }
+enum { ON_BY_ITSELF = 0 };
+#else
+#include "../../platform/msvc_compat.h"
+#define TerminateProcess(process, code) _exit(code)
+enum { ON_BY_ITSELF = 1 };
 #endif
 #ifndef LWSYNC
 #define LWSYNC "../sys_lwsync.c"
@@ -211,7 +217,7 @@ static int length(waiter* const* q) { AcquireSRWLockExclusive(&s_lock); int n = 
 static int64_t s_result[2][256];
 static int s_results;
 #define RESULT(x) (s_result[side][s_results++] = (int64_t)(x))
-static int s_order_at, s_served[32];
+static volatile int s_order_at, s_served[32];      /* (volatile: sched_yield is "leaf" for GCC, which then keeps a static variable in a register around it) */
 static void sleeper_mutex(ppu_context* c, int t) { CHECK(lock_(c, MUTEX(0)) == 0); s_served[s_order_at++] = t; CHECK(unlock_(c, MUTEX(0)) == 0); }
 static void sleeper_cond(ppu_context* c, int t) { CHECK(lock_(c, MUTEX(0)) == 0); CHECK(wait_(c, COND(0), 0) == 0); s_served[s_order_at++] = t; CHECK(unlock_(c, MUTEX(0)) == 0); }
 static void sleeper_raw(ppu_context* c, int t)       /* only the system's half: mode 2 ends in EBUSY */
@@ -497,11 +503,14 @@ int main(void)
 {
     setvbuf(stdout, NULL, _IONBF, 0);
     CreateThread(NULL, 0, watchdog, NULL, 0, NULL);
-    /* Both ways are off for a player until they have been played; what is tested here is what they do when they are on */
+    /* On Windows both ways are off for a player until they have been played; what is tested here is what they do when they are on */
     _putenv_s("PS3_PC_SYNC", ""); _putenv_s("PS3_PC_SYNC_SPIN_US", "");
     sys_lwsync_register(&s_table);
+    CHECK(s_pc == ON_BY_ITSELF && s_spin_ticks == 0);
+    _putenv_s("PS3_PC_SYNC", "0");
+    sys_lwsync_register(&s_table);
     CHECK(s_pc == 0 && s_spin_ticks == 0);
-    _putenv_s("PS3_PC_SYNC", "1"); _putenv_s("PS3_PC_FILM_CALLS", "1");
+    _putenv_s("PS3_PC_SYNC", "1"); _putenv_s("PS3_PC_SIGNALS", "1"); _putenv_s("PS3_PC_FILM_CALLS", "1");
     sys_lwsync_register(&s_table);
     CHECK(s_pc == 1 && s_spin_ticks == 0);
     for (uint32_t protocol = SYNC_FIFO; protocol <= SYNC_PRIORITY; protocol++) {

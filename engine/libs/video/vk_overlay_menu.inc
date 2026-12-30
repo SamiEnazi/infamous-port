@@ -515,6 +515,12 @@ static void page_display(Rows& R)
     mrow_choice(R, "theme", "Menu theme", vs({ "Hero", "Infamous" }), vk_ov_theme_red(),
                 [](int i) { apply_setting(V_THEME, i ? "infamous" : "hero"); })
         .d("Blue or red menu colours.").c(0).live(V_THEME);
+    /* [notes] what notice_for lets through; the trophy popup is not a line of text and has a switch of its own */
+    mrow_choice(R, "notices", "Messages on screen", vs({ "All", "Only important", "Off" }), note_level(), [](int i) { apply_setting(V_NOTICES, kNotices[i]); })
+        .d("Only important: errors, and answers to a key you pressed. Off: only when something could not be saved.").c(0).live(V_NOTICES);
+    { char b[8]; const char* e = ps3_setting_read(kVar[V_TROPHY_POPUP], b, sizeof b);
+      mrow_toggle(R, "tropop", "Trophy popup", !(e && !strcmp(e, "0")), [](bool on) { apply_setting(V_TROPHY_POPUP, on ? "1" : "0"); })
+          .d("The sign when you earn a trophy. The Trophies page has them all either way.").c(0).live(V_TROPHY_POPUP); }
     /* (GitHub #174) PS3RECOMP_HUD_SCALE: the game's HUD (meters, minimap, prompts, objective text) smaller or larger,
      * each piece about its own corner or the middle (rsx_draw_engine.c eng_hs_*); the menus, the map and movies keep theirs */
     { const bool have = ps3_setting_applier(kVar[V_HUD_SCALE]) != NULL;
@@ -586,7 +592,7 @@ static const struct { int page; const char* id; float v[QP_LEVELS]; bool cpu; } 
     { 1, "upmode",    {   0,    0,    0,    0 } },   /* Off: drawn at the internal resolution (upscalers add no fps when the CPU is the limit) */
     { 1, "aa",        {   1,    2,    2,    4 } },   /* FXAA, SMAA, SMAA, SMAA + MSAA 2x */
     { 1, "aniso",     {   2,    3,    4,    4 } },   /* 4x, 8x, 16x, 16x */
-    { 1, "detail",    {  70,  100,  100,  150 }, true },   /* Detail distance, percent */
+    { 1, "detail",    { PS3_TITLE_INF2 ? 70 : 100, 100, 100, 150 }, true },   /* Detail distance, percent. inFAMOUS: what a shorter one saves was not measured */
     { 1, "shlod",     {   1,    0,    0,    0 }, true },   /* Far shadow detail: Reduced, Full, Full, Full */
     { 1, "crowd",     {   2,    1,    0,    0 }, true },   /* 50%, 75%, 100%, 100% */
     { 1, "streets",   {   1,    2,    2,    2 }, true },   /* People and cars: three quarters, the game's */
@@ -643,7 +649,8 @@ static int qp_match(QpRows& q)
         for (const auto& p : kPreset) {
             if (menu_off(p.page, p.id) || (!strcmp(p.id, "drs") && !getenv(kVar[V_DRS]))) continue;   /* drs never chosen: settings from before it */
             const MRow* r = qp_find(q, p.page, p.id);
-            if (!r && (!strcmp(p.id, "uptech") || !strcmp(p.id, "streets"))) continue;     /* no choice of upscaler for this title; a game module without it */
+            if (!r && (!strcmp(p.id, "uptech") || !strcmp(p.id, "streets") || !strcmp(p.id, "detail"))) continue;     /* no choice of upscaler for this title; a game module without it */
+            if (!PS3_TITLE_INF2 && !strcmp(p.id, "detail") && !getenv(kVar[V_DETAIL])) continue;     /* never chosen: settings from before the row */
             all = all && r && (qp_is(*r, qp_value(p.id, p.v[l])) || qp_wish(*r, p.v[l]));
         }
         if (all) return l;
@@ -753,10 +760,10 @@ static void row_hdtex(Rows& R);
 static void page_graphics(Rows& R)
 {
     row_preset(R);   /* [preset] */
-    { MRow& r = mrow_choice(R, "res", "Internal resolution", vs({ "720p", "1080p", "1440p", "4K" }), s_ui.scale,
+    { MRow& r = mrow_choice(R, "res", "Internal resolution", vs({ "720p", "900p", "1080p", "1260p", "1440p", "1620p", "1800p", "4K" }), s_ui.scale,
                             [](int i) { s_ui.scale = i; apply_setting(V_RENDER_SCALE, kScale[i]); });
       const float rs = vk_postfx_render_scale();
-      r.d("The game's resolution: what it is drawn at. Lower = faster, higher = sharper.").c(3).live(V_RENDER_SCALE)
+      r.d("The game's resolution: what it is drawn at. Lower = faster, higher = sharper. For exactly your screen's: Upscaler quality, 100%.").c(3).live(V_RENDER_SCALE)
        .st(sfmt(ps3_setting_applier(kVar[V_RENDER_SCALE]) ? "Instant (a short reload). Now %u x %u." : "Now %u x %u. A restart is needed to see a change.",
                 (unsigned)(1280.0f * rs * vk_postfx_aspect_k() + 0.5f), (unsigned)(720.0f * rs + 0.5f))); }
     /* [drs] PS3_PC_DRS (vk_drs.inc): the size follows the load, up to the setting above */
@@ -865,18 +872,24 @@ static void page_graphics(Rows& R)
         .d("Uses a second CPU core for graphics. Faster on 6+ core CPUs, can be slower on the Steam Deck.")
         .c(0).start(V_VK_THREADED)
         .st(sfmt("Now: %s (default for this PC: %s).", vk_tq_running() ? "on" : "off", vk_tq_default_on() ? "on" : "off"));
-    /* [lod] the game's level-of-detail distances (the title's cheats.cpp; GitHub #42) */
-    { const bool have = ps3_setting_applier(kVar[V_DETAIL]) != NULL;
+    /* [lod] the game's level-of-detail distances (the title's cheats.cpp; GitHub #42. inFAMOUS: port/detail_distance.cpp) */
+    if (const bool have = ps3_setting_applier(kVar[V_DETAIL]) != NULL; have || PS3_TITLE_INF2 || s_census) {
       /* a slider since the idea came in (OutlawsProductions, GitHub EddyGameDev): any point between Low and Ultra, 5% steps; saved as
        * the multiplier cheats.cpp reads ("1.35"); the old names still load (Low 70, Normal 100, High 150, Ultra 250) */
-      MRow& r = mrow_slider(R, "detail", "Detail distance", (float)s_ui.detail, (float)kDetailMin, (float)kDetailMax, 5.0f,
+      MRow& r = mrow_slider(R, "detail", "Detail distance", (float)s_ui.detail, (float)kDetailMin, (float)kDetailMax, PS3_TITLE_INF2 ? 5.0f : 25.0f,
                             sfmt("%d%%", s_ui.detail), [](float v) {
                                 s_ui.detail = (int)(v + 0.5f); char b[16];
                                 snprintf(b, sizeof b, "%.2f", s_ui.detail / 100.0); apply_setting(V_DETAIL, b); });
-      r.d("How far detailed models reach. 100% = Normal; 70% ~ Low; 150% ~ High; 250% ~ Ultra. Drag for your compromise.")
-       .c(s_ui.detail > 200 ? 3 : s_ui.detail > 100 ? 2 : s_ui.detail < 100 ? 0 : 1).live(V_DETAIL).off(!have)
-       .st(have ? "Higher = sharper far objects, more cost. Lower = fewer draws, more FPS." : "Not in this build (its lift has no camera hooks).", !have)
-       .nt("The far skyline does not change."); }
+      if (PS3_TITLE_INF2)
+          r.d("How far detailed models reach. 100% = Normal; 70% ~ Low; 150% ~ High; 250% ~ Ultra. Drag for your compromise.")
+           .c(s_ui.detail > 200 ? 3 : s_ui.detail > 100 ? 2 : s_ui.detail < 100 ? 0 : 1).live(V_DETAIL).off(!have)
+           .st(have ? "Higher = sharper far objects, more cost. Lower = fewer draws, more FPS." : "Not in this build (its lift has no camera hooks).", !have)
+           .nt("The far skyline does not change.");
+      else
+          r.d("How far away things keep their detail, and where small things, people and cars disappear. 100% is the game's.")
+           .c(s_ui.detail > 150 ? 2 : s_ui.detail > 100 ? 1 : 0).p(s_ui.detail > 150 ? 3 : s_ui.detail > 100 ? 2 : s_ui.detail < 100 ? 0 : 1).live(V_DETAIL)
+           .nt("Far parts of the city still load as you come closer.");
+    }
     /* [crowd] the walkers: a share of what the street spawns (the title's cheats.cpp hook_ped_spawn) */
     { const bool have = ps3_setting_applier(kVar[V_CROWD]) != NULL;
       mrow_choice(R, "crowd", "Crowd density", vs({ "100%", "75%", "50%", "25%" }), s_ui.crowd, [](int i) {

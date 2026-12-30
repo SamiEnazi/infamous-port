@@ -214,13 +214,43 @@ def values_text(s):
     return out
 
 
-def ready(path, folder, tool):
+def linux_names(recs, values):
+    """The training ran on Windows: the same counts with the names that clang gives C++ functions on Linux (tools/itanium_names.py).
+    A function whose name has something in it that is not known there is left out."""
+    sys.path.insert(0, os.path.join(ROOT, "tools"))
+    import itanium_names
+    def called(m):                  # (one that a call through a pointer reached)
+        try:
+            return m[1] + itanium_names.linux(m[2])
+        except ValueError:
+            return m[0]
+    out, there, left = [], {}, 0
+    for n, h, c in recs:
+        try:
+            name = itanium_names.linux(n)
+        except ValueError:
+            left += 1
+            continue
+        out.append((name, h, c))
+        there[name, h] = re.sub(r"([=,])([^,=:]*\?[^,=:]*)(?=:\d)", called, values[n, h])
+    if left:
+        print(f"  {left} functions of the training have names not known on Linux: compiled without their counts", flush=True)
+    return out, there
+
+
+def ready(path, folder, tool, host=None):
     """The file clang reads, made from one of ours; its name changes with what is in it, so that only then our functions are
-    compiled again. "" when there are none or they cannot be read: no reason to stop a build."""
+    compiled again. "" when there are none or they cannot be read: no reason to stop a build.
+    host: "windows" or "linux", the system the program is built for (this one). PORT_COUNTS_CPP=0: on Linux only C functions get counts."""
     if not os.path.isfile(path):
         return ""
+    respell = (host or ("windows" if os.name == "nt" else "linux")) == "linux" and os.environ.get("PORT_COUNTS_CPP") != "0"
     with open(path, "rb") as f:
-        sha = hashlib.sha256(f.read().replace(b"\r", b"")).hexdigest()[:12]
+        content = f.read().replace(b"\r", b"")
+    if respell:                     # (names spelled another way are another file)
+        with open(os.path.join(ROOT, "tools", "itanium_names.py"), "rb") as f:
+            content += f.read().replace(b"\r", b"")
+    sha = hashlib.sha256(content).hexdigest()[:12]
     name = os.path.splitext(os.path.basename(path))[0]
     out = os.path.join(folder, f"{name}-{sha}.profdata")
     if os.path.isfile(out):
@@ -230,8 +260,11 @@ def ready(path, folder, tool):
         return ""
     try:
         values = {}
+        recs = read(path, values)
+        if respell:
+            recs, values = linux_names(recs, values)
         text = ":ir\n" + "\n".join(f"{n}\n# Func Hash:\n{h}\n# Num Counters:\n{len(c)}\n# Counter Values:\n"
-                                   + "\n".join(map(str, c)) + "\n" + values_text(values[n, h]) for n, h, c in read(path, values))
+                                   + "\n".join(map(str, c)) + "\n" + values_text(values[n, h]) for n, h, c in recs)
         os.makedirs(folder, exist_ok=True)
         for f in os.listdir(folder):
             if re.fullmatch(re.escape(name) + r"-[0-9a-f]{12}\.profdata", f):
@@ -258,8 +291,9 @@ def lost(said):
 def say_lost(said, who):
     """One line, or a change of the sources makes them slower and nobody notices"""
     top = sorted(lost(said).items(), key=lambda kv: -kv[1])
+    why = "changed since the training" if os.name == "nt" else "changed since the training, or are not the same here as on Windows, where it ran,"
     if top:
-        print(f"[{who}] {len(top)} functions changed since the training and are compiled without their counts; hottest: "
+        print(f"[{who}] {len(top)} functions {why} and are compiled without their counts; hottest: "
               + ", ".join(f"{n} ({c:.1e})" for n, c in top[:4]), flush=True)
 
 

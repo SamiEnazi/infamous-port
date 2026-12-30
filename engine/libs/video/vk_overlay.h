@@ -113,6 +113,9 @@ int  vk_overlay_event(const void* sdl_event);
 /* A notice in a corner for a few seconds (any thread). */
 void vk_overlay_notice(const char* text);
 void vk_overlay_notice_for(const char* text, double secs);   /* shown for secs seconds */
+/* The two above are answers (F2 > Interface > Messages on screen). Something else says which kind it is: */
+enum { VK_OV_NOTE_SELF, VK_OV_NOTE_ANSWER, VK_OV_NOTE_LOSS };   /* it comes up by itself (a hint, news, progress); an answer to the player, an error; something could not be saved */
+void vk_overlay_notice_kind(const char* text, double secs, int kind);
 /* (shader064) replaces the newest notice when it starts with `key` (a progress line), else a new one */
 void vk_overlay_notice_update(const char* key, const char* text, double secs);
 
@@ -121,6 +124,8 @@ int vk_backend_window_full(void);
 
 /* Open the menu. 1 = opened, 0 = no overlay. (Esc does not: it is the game's START.) */
 int  vk_overlay_open_menu(void);
+/* One more text language for the row "Game language", by its file name; before the menu opens for the first time. The name stays the caller's. */
+void vk_overlay_add_language(const char* name);
 
 /* PS3RECOMP_VK_PRESENT_ASYNC (rsx3): the present -- and the HUD with it -- may
  * run on the backend's recording thread. The menu (whose settings appliers may

@@ -16,7 +16,8 @@
  *
  * sys_lwcond_signal / _signal_all: the library asks the system for the thread's number, then signals: two system calls, also when
  * nobody waits. Here "nobody waits" is one look (sys_lwsync.c, ps3_lwcond_idle), and a caller who holds the mutex moves the waiter
- * to the mutex's queue directly; it wakes when the mutex is unlocked. Everything else is left to the library. PS3_PC_SIGNALS=0 = off.
+ * to the mutex's queue directly; it wakes when the mutex is unlocked. Everything else is left to the library. PS3_PC_SIGNALS=1 = on,
+ * 0 = off; not set: on for Linux (unless PS3_PC_SYNC=0: it needs that), off for Windows.
  * Two signals of every picture that only wake the film threads to find nothing are left out: inf1_film_threads.c.
  * PS3_PC_LOCKS=0 (or PS3_PC_MAIN1=0) = off. PS3_PC_LOCKS=2 = also a line of counts every 10 s. */
 #include <stdint.h>
@@ -183,7 +184,12 @@ static int signalWaiters(ppu_context* c, int all)
 static int readSwitch(void)
 {
     const char* const sig = getenv("PS3_PC_SIGNALS");
+#ifdef __linux__
+    const char* const sync = getenv("PS3_PC_SYNC");
+    s_signals = sig && *sig ? *sig != '0' : !(sync && *sync == '0');
+#else
     s_signals = sig && *sig && *sig != '0';
+#endif
     const char* all = getenv("PS3_PC_MAIN1");
     const char* e = getenv("PS3_PC_LOCKS");
     int on = e && *e ? atoi(e) : 1;

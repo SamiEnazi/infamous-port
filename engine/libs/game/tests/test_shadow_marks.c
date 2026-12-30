@@ -12,6 +12,7 @@ void ppu_lean_st32(uint32_t ea, uint32_t v) { w32(vm_base + ea, v); }
 void ps3_indirect_call_to(ppu_context* c, uint32_t a) { (void)c; (void)a; }
 int  inf1_shadowcache_kept(uint32_t v) { (void)v; return 0; }
 double inf1_shadow_seconds(void) { return 0.0; }
+int ps3_host_few_cpus(void) { return 0; }
 int ppu_hook_exists(uint32_t a) { (void)a; return 1; }
 int ppu_hook_set(uint32_t a, ppu_hook_fn f) { (void)a; (void)f; return 1; }
 ppu_hook_fn ppu_hook_get(uint32_t a) { (void)a; return NULL; }

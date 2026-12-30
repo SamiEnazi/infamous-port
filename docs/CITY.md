@@ -64,6 +64,12 @@ a picture, one that does is remembered and its parts stay with the old path. A t
 at its old place until the next generation, a picture or two. `PS3_PC_CITY_STILL=0` leaves them all with the old path. The work is
 one look in a table for each thing that moves, 1/32 of the waiting ones a picture, and 64 bytes for each joint watched.
 
+**Things that "never move" have joints that do** (mobility 1). A mast that falls when it is shot, a grate in the street and a gate are
+animated part by part, and the thing itself stays where it is, so nothing above hears of it. Their joints are compared as well, a
+quarter of them in a picture. One that moves is remembered, its thing leaves the city at once and is read again, and that part stays
+with the old path from then on. In the first 120 pictures a move is only the first pose. Up to v0.1.3 the guard alone found them, each
+part up to two seconds late: masts fell in pieces and jerks. `PS3_PC_CITY_JOINTS=0`: so again.
+
 **Near models behind a switch** (ops 6 and 14): some near models hang on one of 128 switches, whether that part of the town is
 loaded in detail; off = always the far one. The streams are read as the switches stand (a vector of the game's that 0x251490 gives
 every walk job), and what asked a switch is read again when it changes. It leaves at once then: the near model may be unloaded next.
@@ -140,7 +146,7 @@ third colour target. It is as solid as group 2: its stencil test always passes a
 sets the three targets up; the city's hook there writes one more mark that only keeps the state. The city draws the group's kinds (`CITY_SHADER_GLOW`)
 at a mark behind the draws of the group's last class. Which one that is stands in the sorted list 0x0B1730 works through (camera + 0x384), so
 the mark is in front of group 4. The pipelines are learned for three targets. The mark has the first one's view and generation, but no
-depth pyramid: these are few parts, the frustum and the distances are enough.
+depth pyramid: these are few parts, the frustum and the distances are enough. It has no cull of its own either (below).
 
 **The last place.** Class 57 is the only one of group 11, behind the resolves of groups 8 and 9, and is as solid as group 2 (no blending,
 writes depth, no stencil test): up to 1,400 visible parts a picture. The city draws it at a mark of its own, right behind the game's draws of the
@@ -148,6 +154,30 @@ class: same view, same generation, only the kinds marked `CITY_SHADER_LATE`, whi
 never came while the city holds something for it is reported; after three nothing is left out any more. The other later
 groups blend (8, 9, 10, 15, 21) or read what is there, and stay with the game. The depth-first draws belong to the first mark alone: their
 pipelines are made for its targets.
+
+**One cull for the picture's three places** (`PS3_PC_CITY_ONECULL`, 1). They have the same view and the same draw list, so the second round of the
+first place's cull lets the parts of the other two through as well, and these places only draw: two culls and one depth pyramid a picture instead
+of five and two. 1 = all of them that are in the view (never fewer than before; the parts of class 57 are not tested against the depth any more).
+2 = without those the first place's pyramid hides: right only as long as nothing between the places makes a depth farther. 3 = as before (0), and the
+log says every 600 pictures how many parts level 2 would have missed; that has to be 0 in all places before 2 may be the default. A place
+with another view, list, target size or frame than the first one's is culled on its own, as before.
+
+**A cull** takes three dispatches instead of five (`PS3_PC_CITY_CULL3`, 1): the test, all ranks in one group, the commands. Same commands, same
+places in the buffers. **The pyramid** reads the depth with gathers and makes all levels of at most 1,024 texels in one group
+(`PS3_PC_CITY_PYR`, 1): the same values. 0 = the old programs, for each of the switches. `test_pc_city_cull_win.py` draws the same pictures in
+all these ways, compares them with the undivided list, and the first place's among each other.
+
+**The near depth before the game's own draws** (`PS3_PC_CITY_EARLYZ`, 0). Group 2 is drawn in front of the city, so what a building covers is shaded
+for nothing. With 1 the mark that opens the pass brings the view and the generation of the first place; round 1 is culled there and the
+depth of the near solid groups laid. The first place then draws from the same results. What has to hold:
+- The camera is final where group 2 is set up. Compared to the last bit in every picture; it begins after 120 equal pictures and ends for good, with a line in
+  the log, at the first that is not.
+- A group's colour is sure to come and replaces all a pixel holds (`cv_solid`): its pipeline is there, all channels of all targets, the
+  stencil value written whole. Others are laid at the first place, as before.
+- No cull in between has taken the results; then round 1 is culled again.
+- What the game draws in between and writes depth with is solid as well. Group 2 is, by its classes; nothing here checks it. Something that blends there
+  would show through where the city was behind it. Nor may anything in between read the depth. This is why it is off until pictures, depth and stencil of several
+  places were compared.
 
 **The pixel programs' constants** belong to the class and the picture, not to the material: 0x25E418 empties class +0x24, then the
 class's own method (+0x14) writes this camera's into a copy of the program (or into a block, docs/MATERIALS.md). That is why the
@@ -181,6 +211,7 @@ nothing is left out any more.
 
 **"Static" is compared, not believed**: the guard compares the object, both its matrices, its material and the first bytes of its
 shape with what they were. What changed is read again, what changed more than eight times stays with the old path.
+`PS3_PC_CITY_GUARD_LOG=<lines>` writes down what it found: whose, where, and whether the place, the look or something else was another one.
 
 With value 2 the log says "the city was drawn whole; from now on the game leaves it out" when the trial has worked: the game leaves
 nothing out before value 3.
@@ -236,14 +267,38 @@ Counts cannot show a missing object. In one place, with the game paused:
 
 - **When streaming links a thing into a cell** (0x250340): its items are read, its geometry is converted and sent to the card, its
   materials and records are made. All of it on a worker, for the whole cell, whether it is looked at or not.
-- **When the game changes something**: a thing hidden or shown (0x112188 / 0x112178), an object hidden (0x112148), pieces hidden or shown (0x112058: what breaks, lamps on and off, scripts), a lamp's fade over (0x16C838): read again.
-  Writers without a hook (colours, fade) are found by a guard that compares every item about once in two seconds.
+- **When the game changes something**: a thing hidden or shown (0x112188 / 0x112178), an object hidden (0x112148), pieces hidden or shown (0x112058: what breaks, lamps on and off, scripts): read again.
+  Writers without a hook are found by a guard that compares every item about once in two seconds.
+- **While a lamp gets brighter or darker** (0x16C838, every step): how bright it is stands in a byte of its objects. Those that changed go to the old path, which reads it for each
+  picture, and come back when no lamp of that thing has changed for 60 pictures. Up to v0.1.3 the city heard of a fade only when it was over: lamps
+  jumped. `PS3_PC_CITY_FADES=0`: so again.
+- **When a thing gets other colours** (0x1127E0, the end of whoever shifts one: a script's `SET_HSV_SHIFT`, a battery's lamps): three colours of each object, its bytes +0x14 to
+  +0x1F. The same way as a lamp. Up to v0.1.3 only the guard found it: the lights of a battery stood on red for seconds while it was charged, then all were green.
 - **At first sight, still**: a material's pipeline and textures. They are taken from the game's first draw of the material, because
   only the draw engine knows which translated programs and texture handles belong to it. Until then its objects stay with the
   old path ("waiting for a first draw"). Making them ahead needs the texture cache to make a texture from its descriptor
   alone; that belongs together with the work on textures and is not done here.
 - **Before play**: the culling's programs when the device is made; the drawing programs from their recipes (`city.rcp`), which are
   written while this game runs with the city on. Until a list for this game is shipped, a new player's first run makes them in play.
+
+## Detail distance (F2, World)
+
+All the distances above are multiplied by one number of the camera, +0x2A8, that 0x334EF0 makes at every step of a camera: from the field of view,
+times the numbers in the scripts' list LOD_ADJUST. The player's wish (`PS3RECOMP_DETAIL_DISTANCE`, 0.50 to 4.00) is one more entry of that list
+(`port/detail_distance.cpp`); at 100 % there is no entry. So everybody who measures a distance sees the same number.
+
+| what pops into view | does the setting reach it |
+|---|---|
+| props, cars, buildings: the version drawn, and where they disappear | yes (job 205, and the static city on the card) |
+| people, and the parts of a model | yes (0x114F60) |
+| lamps' glow, how often distant poses are made | yes |
+| shadows, the kept shadow maps too | yes, the same number ([SHADOWS.md](SHADOWS.md)) |
+| blocks of the city that are not loaded in detail yet | no: the loader's 128 switches, no distance |
+| the skyline | no |
+| where people and cars appear and are taken away | no: distances of their own |
+| how far away effects are made | no |
+
+Above 100 % the lists with an end are watched ([SPOONS.md](SPOONS.md), "Looked at and left"). `PS3_PC_DETAIL_LOG=1`: a line a second with the number in force.
 
 ## Counters
 

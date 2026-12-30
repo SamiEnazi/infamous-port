@@ -17,6 +17,7 @@ when its command or any header it read changed (<obj>.dep). (slim split, 2026-11
 
 What training runs counted (tools/counts.py), when no --pgo names counts of this PC's own:
   PORT_COUNTS=0   leave out counts/library.txt: our own functions (natives/, engine/) without the counts that come with the port
+  PORT_COUNTS_CPP=0  (Linux) only the C ones among them get counts; the names of the others are Windows' and are translated otherwise
   PORT_HEAT=0|1|2 titles/<PORT_TITLE>.heat.txt, the addresses of the game's functions that run. 1 (default): those lie together in the
                   library. 2: also the ones that never ran in the training are compiled for size, and calls to them count as
                   unlikely. 0: not used
@@ -585,7 +586,7 @@ def main():
     ours = ""                    # the counts of our own functions that come with the port
     if not a.pgo and os.environ.get("PORT_COUNTS") != "0":
         import counts
-        ours = counts.ready(counts.LIBRARY, out, counts.profdata_tool(os.path.dirname(bindir)))
+        ours = counts.ready(counts.LIBRARY, out, counts.profdata_tool(os.path.dirname(bindir)), a.host)
     a.kit += (" +counts" if ours else "") + (" +heat" + (os.environ.get("PORT_HEAT") or "1") if order else "")   # (the game's log says it)
     b = argparse.Namespace(**dict(vars(a), pgo="use:" + ours)) if ours else a
     work = []

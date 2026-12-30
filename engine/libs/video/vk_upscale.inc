@@ -11,7 +11,7 @@
  *                      height of the window's 16:9 rectangle (or a percent
  *                      50..100; native / dlaa = 100: FSR 2 or DLSS as
  *                      anti-aliasing only), read once at the engine's init. That gives
- *                      the [res] scale (twelfths of 720p: 1080p at 67 % =
+ *                      the [res] scale (in lines: 1080p at 67 % =
  *                      720p, at 50 % = 540p; 1440p at 67 % = 960p).
  *
  * How (16:9 only; with PS3RECOMP_ASPECT wide the scale is set, the split is not):
@@ -68,8 +68,9 @@ static int vk_up_window(u32* ww, u32* wh)
     return *ww >= 64u && *wh >= 64u;
 }
 
-/* vk_res_init: the internal scale q (twelfths) from the mode, and whether the
+/* vk_res_init: the internal scale q (lines) from the mode, and whether the
  * session splits; q as it was when the mode is off. */
+static u32 vk_up_line(u32 v, u32 q) { return (v * q + VK_RES_ONE / 2u) / VK_RES_ONE; }
 static u32 vk_up_init_scale(u32 q)
 {
     memset(&s_up, 0, sizeof s_up);
@@ -91,14 +92,14 @@ static u32 vk_up_init_scale(u32 q)
         VK_LOG("[up] upscaling mode %d%%: no window size at init -- off\n", pct);
         return q;
     }
-    /* the internal height: pct of the window's, in twelfths of the guest's */
-    u32 nq = drs_only ? q : (u32)(((double)wh * pct / 100.0) * 12.0 / (double)s_vk.height + 0.5);
-    if (nq < 6u) nq = 6u;
-    if (nq > 48u) nq = 48u;
+    /* the internal height: pct of the window's, in whole lines */
+    u32 nq = drs_only ? q : (u32)(((double)wh * (pct == 67 ? 200.0 / 3.0 : (double)pct) / 100.0) * (double)VK_RES_ONE / (double)s_vk.height + 0.5);
+    if (nq < VK_RES_LEAST) nq = VK_RES_LEAST;
+    if (nq > VK_RES_MOST) nq = VK_RES_MOST;
     const u32 gw = vk_wide_guest_w();
     if (!vk_wide_split()) {
         VK_LOG("[up] upscaling mode %d%%: internal %u%% of 720p; wide picture: the HUD is scaled with it (PS3RECOMP_WIDE_SPLIT=0)\n",
-               pct, (nq * 100u + 6u) / 12u);
+               pct, VK_RES_PCT(nq));
         return nq;
     }
     /* [dlaa] 100 % (GitHub #147): FSR 2 / DLSS as anti-aliasing only (DLSS's DLAA). The twins take the
@@ -106,14 +107,14 @@ static u32 vk_up_init_scale(u32 q)
      * height is not a whole number of twelfths of 720 (1600p: 1620); the present's blit fits that to the
      * window as it fits any frame. 1080p, 1440p, 4K: the window's size exactly. */
     if (pct >= 100) {
-        const u32 iw = (gw * nq + 6u) / 12u, ih = (s_vk.height * nq + 6u) / 12u;
+        const u32 iw = vk_up_line(gw, nq), ih = vk_up_line(s_vk.height, nq);
         if (iw != ww || ih != wh)
-            VK_LOG("[up] 100%%: the window's %ux%u is not a twelfth step of 720p: the game and the HUD at %ux%u, fitted at the present\n",
+            VK_LOG("[up] 100%%: the window's %ux%u is more than 4x 720p or not of the picture's shape: the game and the HUD at %ux%u, fitted at the present\n",
                    ww, wh, iw, ih);
         ww = iw; wh = ih;
     }
     if (drs_only) {                 /* [drs] a setting above the window stays supersampling: the chain ends there */
-        const u32 iw = (gw * nq + 6u) / 12u, ih = (s_vk.height * nq + 6u) / 12u;
+        const u32 iw = vk_up_line(gw, nq), ih = vk_up_line(s_vk.height, nq);
         if (ih > wh) { ww = iw; wh = ih; }
     }
     s_up.on = 1; s_up.w = ww; s_up.h = wh;
@@ -129,7 +130,7 @@ static u32 vk_up_init_scale(u32 q)
       e = getenv("PS3RECOMP_UP_HUDZ"); s_up.hudz = !(e && *e == '0'); }
     VK_LOG("[up] upscaling mode %d%%: the game at %ux%u (%u%% of 720p), FSR at its composite up to %ux%u, "
            "the HUD after it at %ux%u; HUD depth: %s\n",
-           drs_only ? 0 : pct, (gw * nq + 6u) / 12u, (s_vk.height * nq + 6u) / 12u, (nq * 100u + 6u) / 12u, ww, wh, ww, wh,
+           drs_only ? 0 : pct, vk_up_line(gw, nq), vk_up_line(s_vk.height, nq), VK_RES_PCT(nq), ww, wh, ww, wh,
            s_up.dblit ? "the scene's, copied up"
            : !s_up.hudz ? "the scratch depth (the depth format does not blit; PS3RECOMP_UP_HUDZ=0)"
            : pct >= 100 ? "the scene's, copied (the depth format does not blit, the same size copies)"
@@ -731,7 +732,7 @@ static u32 vk_up_find_particles(void)
  * and menus drawn after it keep the colours the game gave them, as on the console. PS3RECOMP_POST_HUD=1 = as before
  * (both passes over the finished frame, the HUD with it). Any aspect; a frame without a composite (menus, movies,
  * loading) gets neither pass, as with the split. */
-static struct { u32 pending, n; vk_image lo; } s_ip;
+static struct { u32 pending, n; vk_image lo; u32 w, h; /* the size of the last frame that did not go through the ring */ } s_ip;
 static int vk_ip_wanted(void)
 {
     static int v = -1;
@@ -744,6 +745,8 @@ static void vk_ms_dirty(vk_eng_obj* o, u32 w, u32 h);   /* vk_msaa.inc */
 int vk_postfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out);
 int vk_postfx_frame_to(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out,
                        VkFramebuffer dst_fb);
+int vk_postfx_frame_in(VkCommandBuffer cmd, VkImage img, VkImageView view, uint32_t serial, uint32_t w, uint32_t h, VkImage* out,
+                       VkFramebuffer dst_fb);
 VkRenderPass vk_postfx_out_rp(void);
 static VkFramebuffer vk_pass_framebuffer(VkRenderPass rp, const VkImageView* views, u32 n, u32 w, u32 h);   /* below */
 /* (gfx2, 2026-12-19) PS3_VK_AA_DIRECT (default 1; 0 = as before): the AA / sharpening's last pass draws straight into
@@ -753,10 +756,31 @@ static VkFramebuffer vk_pass_framebuffer(VkRenderPass rp, const VkImageView* vie
  * attachment (what the copies already required: the same bytes either way); else the copy as before. */
 static int s_aad = -1;
 static u64 s_aad_n[2];   /* frames drawn straight in, frames copied back */
+/* PS3_VK_AA_NOCOPY (default 1; 0 = as before: the target is copied first, and the passes read the copy): the passes read the target
+ * itself. The pixels are the same, for the copy held the same bytes: the anti-aliasing reads the target and draws into pictures of its
+ * own, and the sharpening behind it reads those and draws into the target. With one of the two alone (sharpening off, or the temporal
+ * SMAA in front) the pass goes into a picture of its own, copied back: one copy, as before. Needs PS3_VK_AA_DIRECT. */
+static int s_ip_nocopy = -1;
+static void vk_ip_env(void)
+{
+    if (__builtin_expect(s_aad >= 0, 1)) return;
+    const char* e = getenv("PS3_VK_AA_DIRECT"); s_aad = !(e && *e == '0');
+    VK_LOG("[postfx] AA / sharpening drawn straight into the composite target (PS3_VK_AA_DIRECT): %s\n", s_aad ? "on" : "off");
+    e = getenv("PS3_VK_AA_NOCOPY"); s_ip_nocopy = s_aad && !(e && *e == '0');
+    VK_LOG("[postfx] AA / sharpening read the composite target itself, not a copy (PS3_VK_AA_NOCOPY): %s\n", s_ip_nocopy ? "on" : "off");
+}
+/* the last pass can draw into it */
+static int vk_ip_direct(const vk_eng_obj* s)
+{
+    return s_aad && s->im.view && s->im.fmt == VK_FORMAT_R8G8B8A8_UNORM && (s->im.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && vk_postfx_out_rp();
+}
+/* and the others can read it (serial: vk_postfx_frame_in tells the display buffers apart by it) */
+static int vk_ip_in_place(const vk_eng_obj* s) { return s_ip_nocopy && s->serial && (s->im.usage & VK_IMAGE_USAGE_SAMPLED_BIT) && vk_ip_direct(s); }
 /* The passes themselves run on the driver's thread, as one record of the ring (PS3_VK_POST_QUEUED, default 1; 0 = as before: the
  * drawing thread waited for that thread to be done with everything, once a picture, and recorded them itself). The post chain
  * records into the command buffer directly and writes descriptor sets, so it has to run where and when the present's part of it does. */
-typedef struct { VkCommandBuffer cb; VkImage src, dst; VkImageView view; VkFramebuffer fb; u32 w, h; int resolved; } ip_post_rec;
+typedef struct { VkCommandBuffer cb; VkImage src, dst; VkImageView view; VkFramebuffer fb; u32 w, h; int resolved;
+                 u32 serial; /* 0 = src is a copy, else it is dst itself */ } ip_post_rec;
 static int s_ip_queue = -1;
 static void vk_ip_post_run(const u8* args)
 {
@@ -764,7 +788,9 @@ static void vk_ip_post_run(const u8* args)
     memcpy(&p, args, sizeof p);
     VkImage out = VK_NULL_HANDLE;
     vk_postfx_set_resolved(p.resolved);
-    if (!vk_postfx_frame_to(p.cb, p.src, p.view, p.w, p.h, &out, p.fb) || !out) return;    /* drawn into the target, or nothing to do */
+    const int ran = p.serial ? vk_postfx_frame_in(p.cb, p.dst, p.view, p.serial, p.w, p.h, &out, p.fb)
+                             : vk_postfx_frame_to(p.cb, p.src, p.view, p.w, p.h, &out, p.fb);
+    if (!ran || !out) return;                       /* drawn into the target, or nothing to do */
     const VkMemoryBarrier mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
                                  .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT };
     pvkCmdPipelineBarrier(p.cb, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 1, &mb, 0, NULL, 0, NULL);
@@ -775,19 +801,20 @@ static void vk_ip_post_run(const u8* args)
     pvkCmdCopyImage(p.cb, out, VK_IMAGE_LAYOUT_GENERAL, p.dst, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
 }
 /* 1 = it is in the ring */
-static int vk_ip_post_send(const vk_eng_obj* s, VkFramebuffer fb, int resolved)
+static int vk_ip_post_send(const vk_eng_obj* s, VkFramebuffer fb, int resolved, int in)
 {
 #ifndef VK_TQ_NO_ASYNC_PRESENT
     if (!s_tq.running || s_tq.direct || t_tq_worker) return 0;
     tq_bcall* const r = (tq_bcall*)(void*)tq_alloc(TQ_BCALL, (u32)(sizeof(tq_bcall) + sizeof(ip_post_rec)), s_vk.cmd);
     if (!r) return 0;
-    const ip_post_rec p = { s_vk.cmd, s_ip.lo.img, s->im.img, s_ip.lo.view, fb, s->w, s->h, resolved };
+    const vk_image* const src = in ? &s->im : &s_ip.lo;
+    const ip_post_rec p = { s_vk.cmd, src->img, s->im.img, src->view, fb, s->w, s->h, resolved, in ? s->serial : 0u };
     r->run = vk_ip_post_run;
     memcpy(r + 1, &p, sizeof p);
     tq_commit((const u8*)r);
     return 1;
 #else
-    (void)s; (void)fb; (void)resolved;
+    (void)s; (void)fb; (void)resolved; (void)in;
     return 0;
 #endif
 }
@@ -800,32 +827,30 @@ static void vk_ip_finish(void)
     if (resolved && !(vk_postfx_sharpen() > 0.0f)) return;
     if (!s || (!vk_postfx_aa() && !(vk_postfx_sharpen() > 0.0f)) || vk_begin()) return;
     const VkImageSubresourceLayers cl = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+    vk_ip_env();
+    const VkFramebuffer dfb = vk_ip_direct(s) ? vk_pass_framebuffer(vk_postfx_out_rp(), &s->im.view, 1, s->w, s->h) : VK_NULL_HANDLE;
+    const int in = dfb && vk_ip_in_place(s);
     if (s_ip.lo.img && (s_ip.lo.w != s->w || s_ip.lo.h != s->h)) vk_destroy_image(&s_ip.lo);
-    if (!s_ip.lo.img) {
+    if (!in && !s_ip.lo.img) {
         if (vk_create_image(&s_ip.lo, VK_FORMAT_R8G8B8A8_UNORM, s->w, s->h,
                             VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                            VK_IMAGE_ASPECT_COLOR_BIT)) { vk_destroy_image(&s_ip.lo); return; }
+                            VK_IMAGE_ASPECT_COLOR_BIT)) { vk_destroy_image(&s_ip.lo); if (dfb) vk_batch_retire_fb(dfb); return; }
         vk_barrier_image(s_ip.lo.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
     }
     VkImageCopy c;
     memset(&c, 0, sizeof c);
     c.srcSubresource = cl; c.dstSubresource = cl;
     c.extent.width = s->w; c.extent.height = s->h; c.extent.depth = 1;
-    vk_barrier_all();
-    pvkCmdCopyImage(s_vk.cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, s_ip.lo.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
-    vk_barrier_all();
+    if (s_batch.recording) vk_gprof_stamp(GP_BGAP, s->w, s->h);
+    if (!in) {                                          /* (in place: each pass has a full barrier in front of it) */
+        vk_barrier_all();
+        pvkCmdCopyImage(s_vk.cmd, s->im.img, VK_IMAGE_LAYOUT_GENERAL, s_ip.lo.img, VK_IMAGE_LAYOUT_GENERAL, 1, &c);
+        vk_barrier_all();
+    }
     VkImage out = VK_NULL_HANDLE;
-    if (__builtin_expect(s_aad < 0, 0)) {
-        const char* e = getenv("PS3_VK_AA_DIRECT"); s_aad = !(e && *e == '0');
-        VK_LOG("[postfx] AA / sharpening drawn straight into the composite target (PS3_VK_AA_DIRECT): %s\n", s_aad ? "on" : "off");
-    }
-    VkFramebuffer dfb = VK_NULL_HANDLE;
-    if (s_aad && s->im.view && s->im.fmt == VK_FORMAT_R8G8B8A8_UNORM && (s->im.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT)) {
-        const VkRenderPass orp = vk_postfx_out_rp();
-        if (orp) dfb = vk_pass_framebuffer(orp, &s->im.view, 1, s->w, s->h);
-    }
     int ran = 0, wrote = 0;
-    const int sent = dfb && vk_ip_post_send(s, dfb, resolved);
+    const int sent = dfb && vk_ip_post_send(s, dfb, resolved, in);
+    if (!sent) { s_ip.w = s->w; s_ip.h = s->h; }
     const int drain = !sent && s_tq.running && !t_tq_worker && !s_tq.direct;    /* the chain records past the ring */
     if (drain) { vk_tq_sync(); s_tq.direct = 1; }
     if (sent) {
@@ -833,7 +858,8 @@ static void vk_ip_finish(void)
         s_aad_n[0]++;
         vk_batch_retire_fb(dfb);
     } else if (dfb) {
-        const int r = vk_postfx_frame_to(s_vk.cmd, s_ip.lo.img, s_ip.lo.view, s->w, s->h, &out, dfb);
+        const int r = in ? vk_postfx_frame_in(s_vk.cmd, s->im.img, s->im.view, s->serial, s->w, s->h, &out, dfb)
+                         : vk_postfx_frame_to(s_vk.cmd, s_ip.lo.img, s_ip.lo.view, s->w, s->h, &out, dfb);
         wrote = r && !out;
         if (wrote) s_aad_n[0]++;
         vk_batch_retire_fb(dfb);
@@ -848,6 +874,7 @@ static void vk_ip_finish(void)
     }
     if ((ran || wrote) && s->ms.img) { s->ms_ok = 0; vk_ms_dirty(s, s->w, s->h); }   /* [aa] its multisampled twin is copied anew */
     vk_barrier_all();
+    if (s_batch.recording) vk_gprof_stamp(GP_BPASS, 4u * 4446u, s->h);     /* PS3RECOMP_VK_GPU_PROF: "bpass 17784x..." = AA, sharpening and their copies */
     if (!s_batch.recording) vk_submit_and_wait();
     VK_FD_BUMP(1);
     if (s_ip.n++ == 0u) VK_LOG("[postfx] AA and sharpening at the game's composite (%ux%u), the HUD after them as the game draws it "
@@ -860,10 +887,11 @@ static void vk_ip_finish_any(void)
         const char* e = getenv("PS3_VK_POST_QUEUED"); s_ip_queue = !(e && *e == '0');
         VK_LOG("[postfx] AA / sharpening at the composite recorded in the driver's thread, nobody waits for it (PS3_VK_POST_QUEUED): %s\n", s_ip_queue ? "on" : "off");
     }
-    /* Only into the target itself: a result to copy back would have to be known here. And in an open batch: alone, it is waited for */
+    /* Only into the target itself: a result to copy back would have to be known here. And in an open batch: alone, it is waited for.
+     * The first frame of a size makes the passes' pictures: not in the ring. */
     const vk_eng_obj* const s = vk_eng_get(s_ip.pending, VK_ENG_COLOR);
-    if (s_ip_queue && s_batch.recording && s_aad > 0 && s_ip.lo.img && s && s_ip.lo.w == s->w && s_ip.lo.h == s->h && s->im.view &&
-        s->im.fmt == VK_FORMAT_R8G8B8A8_UNORM && (s->im.usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) && vk_postfx_out_rp())
+    if (s_ip_queue && s_batch.recording && s_aad > 0 && s && vk_ip_direct(s) &&
+        (vk_ip_in_place(s) ? s_ip.w == s->w && s_ip.h == s->h : s_ip.lo.img && s_ip.lo.w == s->w && s_ip.lo.h == s->h))
         vk_ip_finish();
     else vk_up_direct(vk_ip_finish);
 }

@@ -168,7 +168,7 @@ static void remap_commit(const PadInputMap& m, const char* what)
     else if (r == 0) snprintf(s_rm.status, sizeof s_rm.status, "%s. For this session only: PS3_INPUT_MAP is empty, nothing is saved.", what);
     else             snprintf(s_rm.status, sizeof s_rm.status, "%s, but %s could not be written: it applies until the game closes.", what, path);
     fprintf(stderr, "[overlay] controls: %s\n", s_rm.status);
-    vk_overlay_notice(r < 0 ? "Controls changed, but input.toml could not be written" : what);
+    notice_for(r < 0 ? "Controls changed, but input.toml could not be written" : what, 3.0, r < 0 ? VK_OV_NOTE_LOSS : VK_OV_NOTE_ANSWER);
 }
 
 static void remap_script(const char* spec)

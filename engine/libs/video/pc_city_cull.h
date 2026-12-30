@@ -64,6 +64,7 @@ enum {                              /* city_cull_view.flags */
     CITY_VIEW_LATE = 1u << 5,       /* the picture's last mark: the kinds with CITY_SHADER_LATE, which the first one leaves out */
     CITY_VIEW_GLOW = 1u << 6,       /* the mark behind the picture's group 3: the kinds with CITY_SHADER_GLOW, which both others leave out */
     CITY_VIEW_SLIDES = 1u << 7,     /* kinds with CITY_SHADER_SLIDES have TITLE_STENCIL_SLIDES in their stencil reference (ps3emu/title_camera.h) */
+    CITY_VIEW_EARLY = 1u << 8,      /* with OPENS (PS3_PC_CITY_EARLYZ): it brings the view and the generation of the first mark to come; near depth is laid here */
     CITY_VIEW_OPENS = 1u << 4       /* nothing is drawn: the pass has just been set up, and the mark that follows is behind other draws of
                                      * it: the stencil reference and the polygon offset of here are the pass's, not theirs */
 };
@@ -98,7 +99,8 @@ int pc_city_cull_mode(void);
 /* ---- the parts without Vulkan (pc_city_cull.c; the unit test runs these) -------------------------------------------- */
 struct city_cull_slot  { uint32_t instance, group; };
 struct city_cull_group { uint32_t first, cap, bucket, state; };     /* 16 B, first / cap read by the shaders; state: flags & CITY_INST_STATE_MASK, | below */
-enum { CITY_GROUP_ALPHATEST = 1u << 0, CITY_GROUP_TWOSIDED = 1u << 1 };
+enum { CITY_GROUP_ALPHATEST = 1u << 0, CITY_GROUP_TWOSIDED = 1u << 1,
+       CITY_GROUP_ELSEWHERE = 1u << 2 };    /* only in the card's copy of the picture's list: drawn at one of its further marks */
 struct city_cull_table {                                            /* one pass's draw list, sorted by group */
     uint32_t nslot, ngroup, cap_slot, cap_group, cap_inst, stamp;   /* stamp: changes when the content does */
     struct city_cull_slot*  slot;
@@ -140,10 +142,10 @@ struct city_cull_params {           /* the shaders' uniform block (std140) */
     float    band[4];               /* where bands 1..3 begin; fade_zero */
     uint32_t a[4];                  /* first slot, slots, first group, groups */
     uint32_t b[4];                  /* planes, 1 = orthographic, meshes, instances */
-    uint32_t c[4];                  /* bit words per band, words in all, -, pyramid levels */
+    uint32_t c[4];                  /* bit words per band (three steps: blocks of 64 slots), words in all, further marks' parts (PS3_PC_CITY_ONECULL), pyramid levels */
     uint32_t p[4];                  /* level 0 width and height, target width and height */
     uint32_t lvl[4][4];             /* each level's place in the pyramid buffer */
-    uint32_t o[4];                  /* work buffer: word ranks, block ranks, group bases; the size classes below min_size: 1 .. this */
+    uint32_t o[4];                  /* work buffer: word ranks, block ranks, group bases (three steps: block ranks, -, group bases); the size classes below min_size: 1 .. this */
 };
 /* The view as the shaders and the CPU path use it. port: x, y, w, h in pixels; samples: of the target. */
 void city_cull_params_make(struct city_cull_params* P, const struct city_cull_view* v, const float port[4],
@@ -212,6 +214,7 @@ struct pc_city_cull_rec {           /* where the backend records (all calls of o
     uint32_t stencil;               /* the pass's own stencil reference */
     float    bias_const, bias_slope;/* the pass's own polygon offset, host units (the main picture: + pc_city_push()) */
     float    obj_const, obj_slope;  /* the one of CITY_INST_OFFSET objects, host units */
+    uint32_t full_behind;           /* 1 = a full barrier always stands between a cull and its draws: the cull leaves its own last one out */
 };
 /* A mark, before anything is recorded for it: 1 = it has something to draw (its list is chosen for the calls below). Then
  * either the calls below, or pc_city_cull_not_drawn. */
@@ -220,6 +223,15 @@ void pc_city_cull_not_drawn(uint32_t pass, const char* why);
 /* Outside a render pass, after a full barrier. round 0: a view without occlusion; 1 / 2: the main camera's rounds (2
  * makes the pyramid first). Leaves the draws visible to the indirect and vertex stages. 0 = nothing to draw. */
 int  pc_city_cull_vk_cull(const struct pc_city_cull_rec* r, const struct city_cull_view* v, uint32_t round);
+/* A further mark of a picture (PS3_PC_CITY_ONECULL): 1 = the first mark's cull has found this one's parts as well, nothing has to be
+ * culled: only the draws (round 0). 0 = as any other view: another frame, list or view than the first mark's, or its results are gone */
+int  pc_city_cull_vk_again(const struct pc_city_cull_rec* r, const struct city_cull_view* v);
+/* A mark with CITY_VIEW_EARLY, instead of the calls above: round 1 is culled (as pc_city_cull_vk_cull, 0 = nothing), and inside the pass the
+ * depth of the near solid groups is laid. The first mark's round 1 then finds its results there. */
+int  pc_city_cull_vk_early(const struct pc_city_cull_rec* r, const struct city_cull_view* v);
+void pc_city_cull_vk_draw_early(const struct pc_city_cull_rec* r, const struct city_cull_view* v);
+/* PS3_PC_CITY_ONECULL=3: the further marks compared so far; missing: parts the first mark's pyramid hid that were in sight at one of them */
+uint64_t pc_city_cull_vk_checked(uint64_t* missing);
 /* 1 = this view gets rounds 1 and 2 */
 int  pc_city_cull_vk_two_rounds(const struct pc_city_cull_rec* r, const struct city_cull_view* v);
 /* Inside the pass: the draws of the last cull. Changes pipeline, descriptor sets, buffers, stencil reference, bias. */
@@ -240,9 +252,12 @@ void pc_city_cull_frame(uint32_t serial);                           /* per prese
 
 /* Depth first (optional): position-only pipelines for the nearest opaque draws, before the colour draws of a round. Their
  * positions must be the colour programs' to the last bit. bind: index + position buffers, pipeline, view, visible list
- * as in pc_city_vk_bind_pass; 0 = not ready. NULL (default) = no depth-first draws. PS3_PC_CITY_ZFIRST=0 = never. */
+ * as in pc_city_vk_bind_pass; 0 = not ready. NULL (default) = no depth-first draws. PS3_PC_CITY_ZFIRST=0 = never.
+ * solid (for CITY_VIEW_EARLY; NULL = never): the bucket's colour draws are sure to come in this frame, and they replace everything a pixel
+ * holds: all channels of all targets and the whole stencil byte. */
 struct pc_city_depth_ops {
     int (*bind)(VkCommandBuffer cmd, uint32_t twosided, VkBuffer visible, VkDeviceSize visible_offset, VkDeviceSize visible_bytes);
+    int (*solid)(uint32_t bucket);
 };
 void pc_city_cull_depth_ops(const struct pc_city_depth_ops* ops);
 #endif

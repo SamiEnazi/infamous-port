@@ -494,6 +494,21 @@ if(CMAKE_C_COMPILER_ID MATCHES "Clang|GNU")
         set_property(SOURCE ${_ps3_video_c} APPEND PROPERTY COMPILE_OPTIONS "$ENV{PS3RECOMP_VIDEO_ARCH}")
         message(STATUS "ps3recomp: libs/video C sources get $ENV{PS3RECOMP_VIDEO_ARCH} (PS3RECOMP_VIDEO_ARCH)")
     endif()
+    # PS3RECOMP_ENGINE_ISA=v3: the caller's flags compile everything for x86-64-v3 without FMA (tools/linux_build.py: a PC that builds
+    # the engine for itself). Two things stay as they are:
+    # - the processor check, which runs first and has to say on an older PC why the game does not start (after -msse4.1 and the
+    #   caller's -march, so the last word is this one);
+    # - the SPU helpers: with __AVX2__ they take the vector forms of the game library. The engine keeps the scalar ones that all
+    #   its results were checked with, and only the code the compiler makes of them changes.
+    set(PS3RECOMP_ENGINE_ISA "" CACHE STRING "v3: the engine is compiled for x86-64-v3")
+    if(PS3RECOMP_ENGINE_ISA STREQUAL "v3")
+        set_property(SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/runtime/module/ps3_cpu_check.c" APPEND PROPERTY
+            COMPILE_OPTIONS "-march=x86-64;-DPS3_ENGINE_LEVEL=3")
+        file(GLOB _ps3_spu_c "${CMAKE_CURRENT_SOURCE_DIR}/runtime/spu/*.c" "${CMAKE_CURRENT_SOURCE_DIR}/libs/spurs/*.c"
+             "${CMAKE_CURRENT_SOURCE_DIR}/libs/spurs/native_jobs/*.c")
+        set_property(SOURCE ${_ps3_spu_c} APPEND PROPERTY COMPILE_OPTIONS "-U__AVX2__")
+        message(STATUS "ps3recomp: the engine is compiled for x86-64-v3 (PS3RECOMP_ENGINE_ISA)")
+    endif()
 elseif(MSVC)
     # Real cl.exe -- clang-cl reports its id as Clang and is handled above.
     #

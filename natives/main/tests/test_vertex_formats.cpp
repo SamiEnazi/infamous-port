@@ -1,6 +1,6 @@
 /* The formats of the vertex inputs that a material sets: one command here, sixteen in the game. What the chip's registers hold after
  * it is compared, not the bytes. */
-// pc: draw_materials.cpp
+// pc: draw_materials.cpp guest_math.cpp
 // translated: 0025AA18 003D6130 0041A1B0 003AA4C0
 #include "translated_harness.h"
 #include "material_records.h"

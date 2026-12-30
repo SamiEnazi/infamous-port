@@ -149,11 +149,11 @@ static struct {                                /* the passes' own, per step */
     u32           lfx_w[VK_DRS_STEPS], lfx_h[VK_DRS_STEPS];
 } s_dpass;
 
-static u32 vk_drs_px(u32 guest, u32 q) { return (guest * q + 6u) / 12u; }
+static u32 vk_drs_px(u32 guest, u32 q) { return (guest * q + VK_RES_ONE / 2u) / VK_RES_ONE; }
 /* [wide] a width: as vk_res_px_x at the step q */
 static u32 vk_drs_px_x(u32 guest, u32 q)
 {
-    return s_wide.on ? (u32)(((u64)guest * q * s_wide.cw + 6u * s_vk.width) / (12u * s_vk.width)) : vk_drs_px(guest, q);
+    return s_wide.on ? (u32)(((u64)guest * q * s_wide.cw + (u64)(VK_RES_ONE / 2u) * s_vk.width) / ((u64)VK_RES_ONE * s_vk.width)) : vk_drs_px(guest, q);
 }
 
 /* old -> new, whole image to whole image (GENERAL both) */
@@ -369,9 +369,9 @@ static void vk_drs_fields(int k)
 {
     for (u32 n = 0; n < s_dlist_n; n++) vk_drs_obj_fields(s_dlist[n], k);
     s_drs.cur = k;
-    s_res.q = (u32)s_drs.d.q[k]; s_res.s = (float)s_res.q / 12.0f;
-    if (s_wide.on) { s_res.xn = s_res.q * s_wide.cw; s_res.xd = 12u * s_vk.width; s_res.sx = (float)((double)s_res.xn / (double)s_res.xd); }
-    else           { s_res.xn = s_res.q; s_res.xd = 12u; s_res.sx = s_res.s; }
+    s_res.q = (u32)s_drs.d.q[k]; s_res.s = (float)s_res.q / (float)VK_RES_ONE;
+    if (s_wide.on) { s_res.xn = s_res.q * s_wide.cw; s_res.xd = VK_RES_ONE * s_vk.width; s_res.sx = (float)((double)s_res.xn / (double)s_res.xd); }
+    else           { s_res.xn = s_res.q; s_res.xd = VK_RES_ONE; s_res.sx = s_res.s; }
 }
 
 static int s_dfresh;                           /* the bank list_add gets was created for this target just now */
@@ -1068,11 +1068,14 @@ static void vk_drs_reset(void)
     if (floor_pct < 50) floor_pct = 50;
     if (floor_pct > 90) floor_pct = 90;
     int floor_q = (int)((s_res.q * (u32)floor_pct + 50u) / 100u);
-    if (floor_q < 8) floor_q = 8;                   /* 480p */
+    if (floor_q < 480) floor_q = 480;
     const u32 mb = vk_vram_device_local_mb();
     vk_drs_marks_load();
     for (int steps = mb && mb <= 5120u ? 3 : 4; steps >= 2; steps--) {   /* over the limit: a step less */
-        pc_drs_init(&s_drs.d, (int)s_res.q, floor_q, steps);
+        /* the setting's own size, then steps of 60 lines below it */
+        pc_drs_init(&s_drs.d, ((int)s_res.q + 59) / 60, (floor_q + 30) / 60, steps);
+        for (int k = 0; k < s_drs.d.n; k++) s_drs.d.q[k] *= 60;
+        s_drs.d.q[0] = (int)s_res.q;
         if (s_drs.d.n < 2) { VK_LOG("[drs] dynamic resolution: the setting is the floor already, nothing to move\n"); return; }
         for (u32 k = 0; k < VK_FIF_MAX; k++) memset(&s_drs.sl[k], 0, sizeof s_drs.sl[k]);
         vk_pass_drop_light(); vk_pass_drop_ssao();   /* (their framebuffers name the single images) */

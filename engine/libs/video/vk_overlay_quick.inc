@@ -9,10 +9,10 @@ static void quick_say(int save, int r)
 {
     switch (r) {
     case PC_QS_OK:      if (!save) notice_for("Loading the quick save...", 3.0); break;      /* a save says so when it is on the disk */
-    case PC_QS_BUSY:    notice_for("The game is still saving or loading.", 3.0); break;
+    case PC_QS_BUSY:    notice_for("The game is still saving or loading.", 3.0, save ? VK_OV_NOTE_LOSS : VK_OV_NOTE_ANSWER); break;
     case PC_QS_NONE:    notice_for("There is no quick save yet. F5 makes one.", 4.0); break;
     case PC_QS_OFF:     break;
-    default:            notice_for(save ? "The game can't save right now." : "The game can't load right now.", 3.0); break;
+    default:            notice_for(save ? "The game can't save right now." : "The game can't load right now.", 3.0, save ? VK_OV_NOTE_LOSS : VK_OV_NOTE_ANSWER); break;
     }
 }
 static double s_quick_at;                                /* the play time at the last quick save or quick load */
@@ -46,8 +46,9 @@ static bool quick_key(SDL_Keycode k, bool press)
 /* The play time (PS3_PLAY_TIMER=1): of the whole playthrough, as the save list has it. It stands still in menus and while loading. */
 static int s_timer = -1;
 static int timer_apply(const char* v) { s_timer = v && *v == '1'; return 1; }
-static int read_later(const char*) { return 1; }          /* read at every autosave (libs/system/savedata_pc.h) */
-static struct TimerSetting { TimerSetting() { ps3_setting_register("PS3_PLAY_TIMER", timer_apply); ps3_setting_register("PS3_SAVE_HISTORY", read_later); } } s_timer_setting;
+static int read_later(const char*) { return 1; }          /* read at every autosave (libs/system/savedata_pc.h), at every trophy (libs/network/sceNpTrophy.c) */
+static struct TimerSetting { TimerSetting() { ps3_setting_register("PS3_PLAY_TIMER", timer_apply); ps3_setting_register("PS3_SAVE_HISTORY", read_later);
+                                              ps3_setting_register("PS3_TROPHY_NOTICE", read_later); } } s_timer_setting;
 static bool timer_wanted(void)
 {
     if (s_timer < 0) { const char* e = getenv("PS3_PLAY_TIMER"); s_timer = e && *e == '1'; }
@@ -83,7 +84,7 @@ static void quick_poll(double now)                       /* the window's thread,
     static bool was;
     if (s_quick_until > 0.0) {
         if (ps3_savedata_quick_count() != s_quick_was) { s_quick_until = 0.0; s_quick_at = pc_playtime(); notice_for("Quick save made. F8 goes back to it.", 3.0); }
-        else if (now > s_quick_until) { s_quick_until = 0.0; notice_for("The game did not make the quick save.", 4.0); }
+        else if (now > s_quick_until) { s_quick_until = 0.0; notice_for("The game did not make the quick save.", 4.0, VK_OV_NOTE_LOSS); }
     }
     const bool is = timer_drawn();
     if (is != was) { was = is; update_active(); }

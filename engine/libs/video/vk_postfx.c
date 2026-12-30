@@ -127,7 +127,7 @@ PFX_DEVICE_FNS(PFX_DECLARE)
 static int s_set_aa      = VK_POSTFX_AA_SMAA;
 static int s_set_sharpen = 300;       /* CAS sharpness x 1000 */
 static int s_set_aniso   = 16;
-static int s_set_scale   = 12;        /* twelfths: 12 = 1x ([up] was quarter steps) */
+static int s_set_scale   = 720;       /* the lines the game's 720 are drawn with */
 static int s_set_mode    = 0;         /* [up] PS3RECOMP_UPSCALE_MODE: 0 = off, else the percent */
 static int s_split       = 0;         /* [up] the post chain ran at the composite this session */
 static int s_set_up      = VK_POSTFX_UP_FSR;
@@ -275,20 +275,19 @@ int vk_postfx_aniso(void)
 void vk_postfx_set_render_scale(float s)
 {
     pfx_env();
-    const int q = (int)floor(s * 12.0 + 0.5);
-    PFX_STORE(s_set_scale, q < 12 ? 12 : q > 48 ? 48 : q);
+    const int q = (int)floor(s * 720.0 + 0.5);
+    PFX_STORE(s_set_scale, q < 720 ? 720 : q > 2880 ? 2880 : q);
 }
 /* [res] the setting (the backend reads it once, at the engine's init) and the
- * scale it then runs at: 1 until it says otherwise. Twelfths ([up]: 720p x
- * 0.75 = 540p, 1440p x 0.67 = 960p need more than quarter steps); below 1x
+ * scale it then runs at: 1 until it says otherwise. Counted in lines; below 1x
  * only through PS3RECOMP_UPSCALE_MODE. */
-static int s_scale_active = 12;       /* twelfths */
-float vk_postfx_render_scale(void) { pfx_env(); return (float)PFX_LOAD(s_scale_active) / 12.0f; }
-float vk_postfx_render_scale_wanted(void) { pfx_env(); return (float)PFX_LOAD(s_set_scale) / 12.0f; }
+static int s_scale_active = 720;      /* lines */
+float vk_postfx_render_scale(void) { pfx_env(); return (float)PFX_LOAD(s_scale_active) / 720.0f; }
+float vk_postfx_render_scale_wanted(void) { pfx_env(); return (float)PFX_LOAD(s_set_scale) / 720.0f; }
 void vk_postfx_render_scale_active(float s)
 {
-    const int q = (int)floor(s * 12.0 + 0.5);
-    PFX_STORE(s_scale_active, q < 6 ? 6 : q > 48 ? 48 : q);
+    const int q = (int)floor(s * 720.0 + 0.5);
+    PFX_STORE(s_scale_active, q < 360 ? 360 : q > 2880 ? 2880 : q);
 }
 /* [up] PS3RECOMP_UPSCALE_MODE (vk_postfx.h) */
 void vk_postfx_set_upscale_mode(int pct)
@@ -970,6 +969,19 @@ static VkShaderModule pfx_module(const char* const* parts, int n_parts, int stag
     return m;
 }
 
+/* SMAA's edges marked in a stencil, its weights drawn only there (PS3_VK_SMAA_STENCIL, pfx_smaa_weights): [0] the edge pass,
+ * [1] the weight pass. For the targets P has now (`of`), not for those of the dynamic resolution's steps. */
+static struct {
+    VkFormat       fmt;
+    VkRenderPass   rp[2];
+    VkPipeline     pipe[2];
+    unsigned char  failed[2];
+    VkImage        img;
+    VkDeviceMemory mem;
+    VkImageView    view, of;
+    VkFramebuffer  fb[2];
+} E;
+
 /* The pass `which` for the render pass rp, kept in *pipe (made at its first use; one that failed is not tried again). */
 static VkPipeline pfx_pipe_make(int which, VkRenderPass rp, VkPipeline* pipe, unsigned char* failed)
 {
@@ -1003,6 +1015,11 @@ static VkPipeline pfx_pipe_make(int which, VkRenderPass rp, VkPipeline* pipe, un
     VkPipelineColorBlendAttachmentState cba = { .colorWriteMask = 0xFu };
     VkPipelineColorBlendStateCreateInfo cb = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &cba };
+    const int mark = rp == E.rp[0];
+    const VkStencilOpState so = { VK_STENCIL_OP_KEEP, mark ? VK_STENCIL_OP_REPLACE : VK_STENCIL_OP_KEEP, VK_STENCIL_OP_KEEP,
+                                  mark ? VK_COMPARE_OP_ALWAYS : VK_COMPARE_OP_EQUAL, 0xFFu, mark ? 0xFFu : 0u, 1u };
+    const VkPipelineDepthStencilStateCreateInfo dss = {
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO, .stencilTestEnable = VK_TRUE, .front = so, .back = so };
     VkDynamicState dyn[2] = { VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR };
     VkPipelineDynamicStateCreateInfo dy = {
         .sType = VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO, .dynamicStateCount = 2, .pDynamicStates = dyn };
@@ -1010,6 +1027,7 @@ static VkPipeline pfx_pipe_make(int which, VkRenderPass rp, VkPipeline* pipe, un
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia,
         .pViewportState = &vps, .pRasterizationState = &ras, .pMultisampleState = &ms,
+        .pDepthStencilState = mark || rp == E.rp[1] ? &dss : NULL,
         .pColorBlendState = &cb, .pDynamicState = &dy, .layout = P.pl,
         .renderPass = rp, .subpass = 0 };
     const VkResult r = qvkCreateGraphicsPipelines(P.dev, P.cache, 1, &gci, NULL, pipe);
@@ -1044,6 +1062,46 @@ static void pfx_write_set(VkDescriptorSet set, VkImageView a, VkSampler sa,
     qvkUpdateDescriptorSets(P.dev, 3, w, 0, NULL);
 }
 
+/* ---- pictures that take turns ------------------------------------------------
+ * The sets in P name one picture each and are written again, behind a wait for the card, when it becomes another one. The game's
+ * display buffers take turns, so a pass that reads them themselves (PS3_VK_AA_NOCOPY, PS3_VK_PRESENT_DIRECT) would wait every frame:
+ * each picture has sets of its own here, written once.
+ *  - The key is the view and the caller's number for the picture (vk_eng_obj.serial): a driver gives a destroyed view's handle out again.
+ *  - The card is two frames behind at most, and each frame asks here twice at most: a row that the last PFX_VSET_OLD questions did not
+ *    name is not in use any more. There are more rows than pictures; the wait below is for a case that should not come up. */
+enum { PFX_VSETS = 12, PFX_VSET_OLD = 8 };
+static struct {
+    uint32_t n;                            /* questions so far */
+    struct {
+        VkImageView     view, weights;     /* the picture; what `blend` names beside it */
+        uint32_t        serial, used;
+        VkDescriptorSet one, blend;        /* the picture alone; and with SMAA's weights */
+    } at[PFX_VSETS];
+} V;
+/* the picture's row */
+static int pfx_vset(VkImageView view, uint32_t serial)
+{
+    int old = 0;
+    V.n++;
+    for (int k = 0; k < PFX_VSETS; k++) {
+        if (V.at[k].view == view && V.at[k].serial == serial) { V.at[k].used = V.n; return k; }
+        if (V.n - V.at[k].used > V.n - V.at[old].used) old = k;
+    }
+    if (V.at[old].used && V.n - V.at[old].used <= PFX_VSET_OLD) qvkDeviceWaitIdle(P.dev);
+    pfx_write_set(V.at[old].one, view, P.linear, NULL, P.linear, NULL, P.linear);
+    V.at[old].view = view; V.at[old].serial = serial; V.at[old].used = V.n; V.at[old].weights = VK_NULL_HANDLE;
+    return old;
+}
+static VkDescriptorSet pfx_vset_blend(int k)
+{
+    /* (not in use: a new row, or the weights were made again, for which the card was waited for: pfx_free_targets) */
+    if (V.at[k].weights != P.weights.view) {
+        pfx_write_set(V.at[k].blend, V.at[k].view, P.linear, P.weights.view, P.linear, NULL, P.linear);
+        V.at[k].weights = P.weights.view;
+    }
+    return V.at[k].blend;
+}
+
 /* Order everything recorded before (and submitted before) ahead of what follows. */
 static void pfx_barrier(VkCommandBuffer cmd)
 {
@@ -1071,11 +1129,11 @@ static void pfx_to_general(VkCommandBuffer cmd, VkImage img)
 static void pfx_draw(VkCommandBuffer cmd, VkPipeline pipe, VkRenderPass rp, VkFramebuffer fb, uint32_t w, uint32_t h,
                      VkDescriptorSet set, const pfx_pc* pc)
 {
-    VkClearValue clear = { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 0.0f } } };
+    VkClearValue clear[2] = { { .color = { .float32 = { 0.0f, 0.0f, 0.0f, 0.0f } } }, { .depthStencil = { 0.0f, 0 } } };
     VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
                                   .renderPass = rp, .framebuffer = fb,
                                   .renderArea = { { 0, 0 }, { w, h } },
-                                  .clearValueCount = 1, .pClearValues = &clear };
+                                  .clearValueCount = 2, .pClearValues = clear };   /* (the second: E's stencil) */
     qvkCmdBeginRenderPass(cmd, &rbi, VK_SUBPASS_CONTENTS_INLINE);
     qvkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
     VkViewport vp = { 0.0f, 0.0f, (float)w, (float)h, 0.0f, 1.0f };
@@ -1258,9 +1316,9 @@ int vk_postfx_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
                                         .setLayoutCount = 1, .pSetLayouts = &P.dsl,
                                         .pushConstantRangeCount = 1, .pPushConstantRanges = &pcr };
     if (qvkCreatePipelineLayout(dev, &plci, NULL, &P.pl) != VK_SUCCESS) return -1;
-    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 15u * DS_COUNT };   /* [drs] + a set per step */
+    VkDescriptorPoolSize ps = { VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 15u * DS_COUNT + 6u * PFX_VSETS };   /* [drs] + a set per step */
     VkDescriptorPoolCreateInfo dpci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
-                                        .maxSets = 5u * DS_COUNT, .poolSizeCount = 1, .pPoolSizes = &ps };
+                                        .maxSets = 5u * DS_COUNT + 2u * PFX_VSETS, .poolSizeCount = 1, .pPoolSizes = &ps };
     if (qvkCreateDescriptorPool(dev, &dpci, NULL, &P.dpool) != VK_SUCCESS) return -1;
     VkDescriptorSetLayout layouts[DS_COUNT];
     for (int k = 0; k < DS_COUNT; k++) layouts[k] = P.dsl;
@@ -1268,6 +1326,11 @@ int vk_postfx_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
                                         .descriptorPool = P.dpool, .descriptorSetCount = DS_COUNT,
                                         .pSetLayouts = layouts };
     if (qvkAllocateDescriptorSets(dev, &dai, P.ds) != VK_SUCCESS) return -1;
+    memset(&V, 0, sizeof V);
+    dai.descriptorSetCount = 1;
+    for (int k = 0; k < PFX_VSETS; k++)
+        if (qvkAllocateDescriptorSets(dev, &dai, &V.at[k].one) != VK_SUCCESS ||
+            qvkAllocateDescriptorSets(dev, &dai, &V.at[k].blend) != VK_SUCCESS) return -1;
 
     const char* pe = getenv("PS3RECOMP_POSTFX_PROF");
     P.prof = (pe && *pe && *pe != '0' && props.limits.timestampComputeAndGraphics) ? 1 : 0;
@@ -1282,17 +1345,27 @@ int vk_postfx_init(VkInstance inst, VkPhysicalDevice phys, VkDevice dev,
         static const char* const aa_name[] = { "off", "FXAA 3.11", "SMAA 1x", "SMAA + temporal (smaat)" };
         PFX_LOG("AA %s, CAS sharpen %.2f, anisotropic %dx (device max %d), render scale setting %.2fx\n",
                 aa_name[vk_postfx_aa()], (double)vk_postfx_sharpen(), vk_postfx_aniso(), s_dev_aniso,
-                (double)PFX_LOAD(s_set_scale) / 12.0);
+                (double)PFX_LOAD(s_set_scale) / 720.0);
     }
     return 0;
 }
 
+static void pfx_sten_free(void)
+{
+    for (int k = 0; k < 2; k++) if (E.fb[k]) qvkDestroyFramebuffer(P.dev, E.fb[k], NULL);
+    if (E.view) qvkDestroyImageView(P.dev, E.view, NULL);
+    if (E.img)  qvkDestroyImage(P.dev, E.img, NULL);
+    if (E.mem)  qvkFreeMemory(P.dev, E.mem, NULL);
+    E.fb[0] = E.fb[1] = VK_NULL_HANDLE; E.view = E.of = VK_NULL_HANDLE; E.img = VK_NULL_HANDLE; E.mem = VK_NULL_HANDLE;
+}
 static void pfx_free_targets(void)
 {
+    if (E.of && E.of == P.edges.view) pfx_sten_free();
     pfx_image_destroy(&P.edges);
     pfx_image_destroy(&P.weights);
     pfx_image_destroy(&P.aa_out);
     P.src_view = VK_NULL_HANDLE;
+    for (int k = 0; k < PFX_VSETS; k++) V.at[k].weights = VK_NULL_HANDLE;
 }
 
 static void mv_shutdown(void);   /* [up] vk_motion.inc */
@@ -1307,7 +1380,13 @@ void vk_postfx_shutdown(void)
     mv_shutdown();
     fsr2_shutdown();
     taa_shutdown();
+    pfx_sten_free();
     pfx_free_targets();
+    for (int k = 0; k < 2; k++) {
+        if (E.pipe[k]) qvkDestroyPipeline(P.dev, E.pipe[k], NULL);
+        if (E.rp[k])   qvkDestroyRenderPass(P.dev, E.rp[k], NULL);
+    }
+    memset(&E, 0, sizeof E);
     pfx_image_destroy(&P.out);
     pfx_image_destroy(&P.up);
     pfx_image_destroy(&P.down);                 /* [res] */
@@ -1327,6 +1406,7 @@ void vk_postfx_shutdown(void)
     if (P.linear) qvkDestroySampler(P.dev, P.linear, NULL);
     if (P.point)  qvkDestroySampler(P.dev, P.point, NULL);
     memset(&P, 0, sizeof P);
+    memset(&V, 0, sizeof V);
 }
 
 float vk_postfx_sampler_aniso(int min_linear, int mip_present)
@@ -1479,6 +1559,16 @@ static int pfx_targets_make(VkCommandBuffer cmd, VkImageView src_view, uint32_t 
     return 0;
 }
 
+/* The same targets for a caller whose picture has a row in V: it takes its picture's sets from there, and only the size counts. */
+static int pfx_targets_size(VkCommandBuffer cmd, VkImageView src_view, uint32_t w, uint32_t h)
+{
+    if (s_steps.alloc) pfx_slot(PFX_OTHER);
+    if (P.aa_out.img && P.aa_out.w == w && P.aa_out.h == h) return 0;
+    if (pfx_targets_make(cmd, src_view, w, h)) return -1;
+    P.src_view = VK_NULL_HANDLE;            /* nobody keeps P's sets for that picture: who needs them has them written */
+    return 0;
+}
+
 /* [res] the downsample's window-sized output and the set CAS reads it through;
  * remade (after the device is idle) when the window's size changes. */
 static int pfx_down_target(VkCommandBuffer cmd, uint32_t w, uint32_t h)
@@ -1520,6 +1610,112 @@ static int pfx_out_target(VkCommandBuffer cmd, uint32_t w, uint32_t h, int need_
         pfx_write_set(P.ds[DS_RCAS], P.up.view, P.point, NULL, P.point, NULL, P.point);
     }
     return 0;
+}
+
+/* SMAA's first two passes: the edges, and the weights of the pixels beside them.
+ * PS3_VK_SMAA_NOCLEAR (default 1; 0 = as before: cleared first): the second pass writes every pixel of its picture -- one triangle
+ * over all of it, no blending, and its program (SMAA.hlsl, SMAABlendingWeightCalculationPS) gives up no pixel -- so what the
+ * picture held before does not matter. The edges' picture stays cleared: that program leaves out the pixels without an edge.
+ *
+ * PS3_VK_SMAA_STENCIL (default 0 = every pixel, as before; 1 = on; to be measured): the edge pass marks its pixels in a stencil, the
+ * weight pass runs only there (the method's own recipe, SMAA.hlsl). Elsewhere the edges' picture holds its clear, 0, for which
+ * the program answers 0, and that is what the weights are cleared to: the same picture. The gain is one look at a texture for each
+ * pixel without an edge, the price a stencil of the picture's size and its clear. */
+static int s_smaa_noclear = -1, s_smaa_stencil = -1;
+static int pfx_sten_want(void)
+{
+    if (s_smaa_stencil < 0) {
+        const char* e = getenv("PS3_VK_SMAA_STENCIL"); s_smaa_stencil = e && *e == '1';
+        PFX_LOG("SMAA's weights only where an edge is: %s (PS3_VK_SMAA_STENCIL)\n", s_smaa_stencil ? "on" : "off");
+    }
+    return s_smaa_stencil > 0;
+}
+/* pass k's render pass and pipeline; 0 = there */
+static int pfx_sten_pipe(int k)
+{
+    static const VkFormat f[3] = { VK_FORMAT_S8_UINT, VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT };
+    for (int i = 0; i < 3 && !E.fmt; i++) {
+        VkFormatProperties fp;
+        qvkGetPhysicalDeviceFormatProperties(P.phys, f[i], &fp);
+        if (fp.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) E.fmt = f[i];
+    }
+    if (!E.fmt) return -1;
+    if (!E.rp[k]) {
+        const VkAttachmentDescription att[2] = {
+            { .format = k ? VK_FORMAT_R8G8B8A8_UNORM : VK_FORMAT_R8G8_UNORM, .samples = VK_SAMPLE_COUNT_1_BIT,
+              .loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
+              .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+              .initialLayout = VK_IMAGE_LAYOUT_GENERAL, .finalLayout = VK_IMAGE_LAYOUT_GENERAL },
+            { .format = E.fmt, .samples = VK_SAMPLE_COUNT_1_BIT,
+              .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
+              .stencilLoadOp = k ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_CLEAR,
+              .stencilStoreOp = k ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE,
+              .initialLayout = k ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
+              .finalLayout = VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL } };
+        const VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_GENERAL }, sref = { 1, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL };
+        const VkSubpassDescription sub = { .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS, .colorAttachmentCount = 1,
+                                           .pColorAttachments = &ref, .pDepthStencilAttachment = &sref };
+        /* behind pfx_barrier: the stencil's change of layout waits for it */
+        const VkSubpassDependency dep = { VK_SUBPASS_EXTERNAL, 0, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_GRAPHICS_BIT,
+                                          VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT, 0 };
+        const VkRenderPassCreateInfo rci = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO, .attachmentCount = 2, .pAttachments = att,
+                                             .subpassCount = 1, .pSubpasses = &sub, .dependencyCount = 1, .pDependencies = &dep };
+        if (qvkCreateRenderPass(P.dev, &rci, NULL, &E.rp[k]) != VK_SUCCESS) { E.rp[k] = VK_NULL_HANDLE; return -1; }
+    }
+    return pfx_pipe_make(k ? PS_SMAA_WEIGHT : PS_SMAA_EDGE, E.rp[k], &E.pipe[k], &E.failed[k]) ? 0 : -1;
+}
+/* the stencil beside P's targets; 0 = there */
+static int pfx_sten_target(void)
+{
+    if (E.of && E.of == P.edges.view) return 0;
+    if (E.of) { qvkDeviceWaitIdle(P.dev); pfx_sten_free(); }
+    const uint32_t w = P.edges.w, h = P.edges.h;
+    const VkImageCreateInfo ici = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = E.fmt, .extent = { w, h, 1 },
+        .mipLevels = 1, .arrayLayers = 1, .samples = VK_SAMPLE_COUNT_1_BIT, .tiling = VK_IMAGE_TILING_OPTIMAL,
+        .usage = VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT, .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED };
+    if (qvkCreateImage(P.dev, &ici, NULL, &E.img) != VK_SUCCESS) { E.img = VK_NULL_HANDLE; return -1; }
+    VkMemoryRequirements req;
+    qvkGetImageMemoryRequirements(P.dev, E.img, &req);
+    uint32_t type;
+    if (pfx_memtype(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, &type) && pfx_memtype(req.memoryTypeBits, 0, &type)) goto fail;
+    const VkMemoryAllocateInfo mai = { .sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, .allocationSize = req.size, .memoryTypeIndex = type };
+    if (qvkAllocateMemory(P.dev, &mai, NULL, &E.mem) != VK_SUCCESS || qvkBindImageMemory(P.dev, E.img, E.mem, 0) != VK_SUCCESS) goto fail;
+    const VkImageViewCreateInfo vci = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = E.img, .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = E.fmt,
+        .subresourceRange = { VK_IMAGE_ASPECT_STENCIL_BIT | (E.fmt == VK_FORMAT_S8_UINT ? 0u : VK_IMAGE_ASPECT_DEPTH_BIT), 0, 1, 0, 1 } };
+    if (qvkCreateImageView(P.dev, &vci, NULL, &E.view) != VK_SUCCESS) goto fail;
+    for (int k = 0; k < 2; k++) {
+        const VkImageView v[2] = { k ? P.weights.view : P.edges.view, E.view };
+        const VkFramebufferCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO, .renderPass = E.rp[k],
+                                              .attachmentCount = 2, .pAttachments = v, .width = w, .height = h, .layers = 1 };
+        if (qvkCreateFramebuffer(P.dev, &fci, NULL, &E.fb[k]) != VK_SUCCESS) goto fail;
+    }
+    E.of = P.edges.view;
+    return 0;
+fail:
+    pfx_sten_free();
+    return -1;
+}
+static void pfx_smaa_weights(VkCommandBuffer cmd, VkDescriptorSet ds_edge, const pfx_pc* pc)
+{
+    if (s_smaa_noclear < 0) {
+        const char* e = getenv("PS3_VK_SMAA_NOCLEAR"); s_smaa_noclear = !(e && *e == '0');
+        PFX_LOG("SMAA's weights are drawn without a clear before them: %s (PS3_VK_SMAA_NOCLEAR)\n", s_smaa_noclear ? "on" : "off");
+    }
+    if (pfx_sten_want() && !s_steps.n) {
+        if (!pfx_sten_pipe(0) && !pfx_sten_pipe(1) && !pfx_sten_target()) {
+            pfx_barrier(cmd);
+            pfx_draw(cmd, E.pipe[0], E.rp[0], E.fb[0], P.edges.w, P.edges.h, ds_edge, pc);
+            pfx_barrier(cmd);
+            pfx_draw(cmd, E.pipe[1], E.rp[1], E.fb[1], P.weights.w, P.weights.h, P.ds[DS_WEIGHT], pc);
+            return;
+        }
+        s_smaa_stencil = 0;
+        PFX_LOG("no stencil for SMAA's weights: every pixel, as before\n");
+    }
+    pfx_pass(cmd, PS_SMAA_EDGE, P.rp_rg8, &P.edges, ds_edge, pc);
+    pfx_pass(cmd, PS_SMAA_WEIGHT, s_smaa_noclear ? P.rp_rgba8 : P.rp_rgba8_clear, &P.weights, P.ds[DS_WEIGHT], pc);
 }
 
 static double pfx_now_s(void)             /* (not clock(): steps of 1 ms on Windows, processor time elsewhere) */
@@ -1573,24 +1769,34 @@ void vk_postfx_hud_after(int on) { PFX_STORE(s_hud_after, on ? 1 : 0); }
  * (vk_postfx_frame_to): one R8G8B8A8_UNORM colour attachment, GENERAL in and out */
 VkRenderPass vk_postfx_out_rp(void) { return P.ok ? P.rp_rgba8 : VK_NULL_HANDLE; }
 static int pfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out,
-                     VkFramebuffer dst_fb);
+                     VkFramebuffer dst_fb, uint32_t serial);
 int vk_postfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out)
 {
-    return pfx_frame(cmd, src, src_view, w, h, out, VK_NULL_HANDLE);
+    return pfx_frame(cmd, src, src_view, w, h, out, VK_NULL_HANDLE, 0);
 }
 /* The same, the LAST pass drawn straight into dst_fb (a framebuffer of vk_postfx_out_rp on the caller's w x h image):
  * 1 with *out = NULL = done there (the caller copies nothing back); 0 = nothing ran. */
 int vk_postfx_frame_to(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out,
                        VkFramebuffer dst_fb)
 {
-    return pfx_frame(cmd, src, src_view, w, h, out, dst_fb);
+    return pfx_frame(cmd, src, src_view, w, h, out, dst_fb, 0);
 }
+/* (PS3_VK_AA_NOCOPY) The same on the caller's picture itself, without a copy of it to read from: dst_fb is a framebuffer on `img`, and
+ * `serial` (never 0) tells it from any other picture. The sharpening behind the anti-aliasing reads the anti-aliasing's result, not the
+ * picture, so it may draw into it. One pass alone reads what it would draw into: it goes into an image of ours, which is *out then, to
+ * be copied back. */
+int vk_postfx_frame_in(VkCommandBuffer cmd, VkImage img, VkImageView view, uint32_t serial, uint32_t w, uint32_t h, VkImage* out,
+                       VkFramebuffer dst_fb)
+{
+    return pfx_frame(cmd, img, view, w, h, out, dst_fb, serial);
+}
+/* serial: 0 = `src` is always the same picture (P's sets), else dst_fb draws into `src` itself */
 static int pfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h, VkImage* out,
-                     VkFramebuffer dst_fb)
+                     VkFramebuffer dst_fb, uint32_t serial)
 {
     pfx_image dst_im; memset(&dst_im, 0, sizeof dst_im);
     dst_im.fb = dst_fb; dst_im.w = w; dst_im.h = h;
-    const pfx_image* const fin = dst_fb ? &dst_im : NULL;   /* the last pass's target when the caller gives one */
+    const pfx_image* fin = dst_fb ? &dst_im : NULL;   /* the last pass's target when the caller gives one */
     if (!P.ok || !src || !src_view || !w || !h) return 0;
     int aa = vk_postfx_aa();
     /* [smaat] this frame went through the resolve just before (vk_upscale.inc), or it cannot run: SMAA */
@@ -1608,8 +1814,16 @@ static int pfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uin
         P.aa_disabled[aa] = 1; aa = VK_POSTFX_AA_OFF;
     }
     if (!aa && !cas) return 0;
-    if (pfx_targets(cmd, src_view, w, h)) { P.ok = 0; PFX_LOG("targets failed: post passes off\n"); return 0; }
-    if (cas && (!P.fr.img || P.fr.w != w || P.fr.h != h)) {
+    if (serial ? pfx_targets_size(cmd, src_view, w, h) : pfx_targets(cmd, src_view, w, h)) {
+        P.ok = 0; PFX_LOG("targets failed: post passes off\n"); return 0; }
+    VkDescriptorSet ds_edge = P.ds[DS_EDGE], ds_blend = P.ds[DS_BLEND], ds_fxaa = P.ds[DS_FXAA], ds_cas = P.ds[DS_CAS_SRC];
+    if (serial) {
+        if (!aa || !cas) fin = NULL;                    /* one pass: it reads `src` */
+        const int k = pfx_vset(src_view, serial);
+        ds_edge = ds_fxaa = ds_cas = V.at[k].one;       /* (CAS fetches texels: the sampler does not matter) */
+        if (aa == VK_POSTFX_AA_SMAA) ds_blend = pfx_vset_blend(k);
+    }
+    if (cas && !(serial && fin) && (!P.fr.img || P.fr.w != w || P.fr.h != h)) {
         if (P.fr.img) { qvkDeviceWaitIdle(P.dev); pfx_image_destroy(&P.fr); }
         if (pfx_image_make(&P.fr, VK_FORMAT_R8G8B8A8_UNORM, w, h,
                            VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, P.rp_rgba8)) return 0;
@@ -1629,17 +1843,16 @@ static int pfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uin
             pfx_write_set(P.ds[DS_WEIGHT], P.edges.view, P.linear, P.area.view, P.linear, P.search.view, P.point);
             P.weight_ds_luts = 1;
         }
-        pfx_pass(cmd, PS_SMAA_EDGE, P.rp_rg8, &P.edges, P.ds[DS_EDGE], &pc);
-        pfx_pass(cmd, PS_SMAA_WEIGHT, P.rp_rgba8_clear, &P.weights, P.ds[DS_WEIGHT], &pc);
-        pfx_pass(cmd, PS_SMAA_BLEND, P.rp_rgba8, (fin && !cas) ? fin : &P.aa_out, P.ds[DS_BLEND], &pc);
+        pfx_smaa_weights(cmd, ds_edge, &pc);
+        pfx_pass(cmd, PS_SMAA_BLEND, P.rp_rgba8, (fin && !cas) ? fin : &P.aa_out, ds_blend, &pc);
         cur = (fin && !cas) ? VK_NULL_HANDLE : P.aa_out.img;
     } else if (aa == VK_POSTFX_AA_FXAA) {
-        pfx_pass(cmd, PS_FXAA, P.rp_rgba8, (fin && !cas) ? fin : &P.aa_out, P.ds[DS_FXAA], &pc);
+        pfx_pass(cmd, PS_FXAA, P.rp_rgba8, (fin && !cas) ? fin : &P.aa_out, ds_fxaa, &pc);
         cur = (fin && !cas) ? VK_NULL_HANDLE : P.aa_out.img;
     }
     if (cas) {
         const pfx_pc cp = { { 1.0f / (float)w, 1.0f / (float)h, (float)w, (float)h }, { sharp, (float)w, (float)h, cmp } };
-        pfx_pass(cmd, PS_CAS, P.rp_rgba8, fin ? fin : &P.fr, P.ds[aa ? DS_CAS_AA : DS_CAS_SRC], &cp);
+        pfx_pass(cmd, PS_CAS, P.rp_rgba8, fin ? fin : &P.fr, aa ? P.ds[DS_CAS_AA] : ds_cas, &cp);
         cur = fin ? VK_NULL_HANDLE : P.fr.img;
     }
     pfx_barrier(cmd);
@@ -1650,6 +1863,12 @@ static int pfx_frame(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uin
     *out = cur;
     return 1;
 }
+/* (PS3_VK_PRESENT_DIRECT) What the next vk_postfx_apply / _window reads: 0 = always the same picture (the display image), else the
+ * number of one that takes turns with others. */
+static uint32_t s_src_serial;
+void vk_postfx_src_serial(uint32_t serial) { s_src_serial = serial; }
+/* 1 = the present may be given another picture every frame: it scales only (its set comes from V), or does nothing */
+int vk_postfx_any_picture(void) { return PFX_LOAD(s_split) || PFX_LOAD(s_hud_after); }
 /* The present of a frame whose AA and sharpening already ran (or that has none: menus): only the scale, as
  * vk_postfx_apply does it -- FSR 1's EASU up, the area mean down; 0 = the same size, or the blit's bilinear. */
 static int vk_postfx_scale(VkCommandBuffer cmd, VkImageView src_view, uint32_t w, uint32_t h,
@@ -1660,7 +1879,9 @@ static int vk_postfx_scale(VkCommandBuffer cmd, VkImageView src_view, uint32_t w
     const int down = dst_w < w && dst_h < h && pfx_pipeline(PS_DOWN);
     if (!up && !down) return 0;
     if (pfx_out_target(cmd, dst_w, dst_h, 0)) return 0;
-    if (P.pr_view != src_view) {
+    VkDescriptorSet ds = P.ds[up ? DS_EASU_PR : DS_DOWN_PR];
+    if (s_src_serial) ds = V.at[pfx_vset(src_view, s_src_serial)].one;
+    else if (P.pr_view != src_view) {
         if (P.pr_view) qvkDeviceWaitIdle(P.dev);
         pfx_write_set(P.ds[DS_EASU_PR], src_view, P.linear, NULL, P.linear, NULL, P.linear);
         pfx_write_set(P.ds[DS_DOWN_PR], src_view, P.linear, NULL, P.linear, NULL, P.linear);
@@ -1669,13 +1890,13 @@ static int vk_postfx_scale(VkCommandBuffer cmd, VkImageView src_view, uint32_t w
     const float r0 = 1.0f / (float)dst_w, r1 = 1.0f / (float)dst_h;
     if (up) {
         const pfx_pc wc = { { r0, r1, (float)dst_w, (float)dst_h }, { 0.0f, (float)w, (float)h, vk_postfx_compare_frac() } };
-        pfx_last(cmd, PS_EASU, &P.out, P.ds[DS_EASU_PR], &wc);
+        pfx_last(cmd, PS_EASU, &P.out, ds, &wc);
     } else {
         uint32_t nx = (w + dst_w - 1u) / dst_w, ny = (h + dst_h - 1u) / dst_h;
         if (nx > 8u) nx = 8u;
         if (ny > 8u) ny = 8u;
         const pfx_pc dc = { { r0, r1, (float)dst_w, (float)dst_h }, { (float)w, (float)h, (float)nx, (float)ny } };
-        pfx_last(cmd, PS_DOWN, &P.out, P.ds[DS_DOWN_PR], &dc);
+        pfx_last(cmd, PS_DOWN, &P.out, ds, &dc);
     }
     if (!W.done) pfx_barrier(cmd);
     *out = P.out.img; *out_w = dst_w; *out_h = dst_h;
@@ -1756,8 +1977,7 @@ int vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint
             pfx_write_set(P.ds[DS_WEIGHT], P.edges.view, P.linear, P.area.view, P.linear, P.search.view, P.point);
             P.weight_ds_luts = 1;
         }
-        pfx_pass(cmd, PS_SMAA_EDGE, P.rp_rg8, &P.edges, P.ds[DS_EDGE], &pc);
-        pfx_pass(cmd, PS_SMAA_WEIGHT, P.rp_rgba8_clear, &P.weights, P.ds[DS_WEIGHT], &pc);
+        pfx_smaa_weights(cmd, P.ds[DS_EDGE], &pc);
         if (aa_last) pfx_last(cmd, PS_SMAA_BLEND, &P.aa_out, P.ds[DS_BLEND], &pc);
         else         pfx_pass(cmd, PS_SMAA_BLEND, P.rp_rgba8, &P.aa_out, P.ds[DS_BLEND], &pc);
         cur = P.aa_out.img; from_aa = 1;
@@ -1901,6 +2121,7 @@ void vk_postfx_views_gone(void)
 {
     P.src_view = P.pr_view = VK_NULL_HANDLE;
     s_steps.b[PFX_OTHER].src = VK_NULL_HANDLE;
+    for (int k = 0; k < PFX_VSETS; k++) { V.at[k].view = V.at[k].weights = VK_NULL_HANDLE; V.at[k].serial = 0; }
 }
 /* everything of every step that the settings in effect will use, made now */
 void vk_postfx_steps_prepare(VkCommandBuffer cmd)
@@ -1993,6 +2214,10 @@ int vk_postfx_ahead_step(VkCommandBuffer cmd)
         return 1;
     }
     const int aa = vk_postfx_aa();
+    if (aa == VK_POSTFX_AA_SMAA && P.pipe[PS_SMAA_EDGE] && P.pipe[PS_SMAA_WEIGHT] && pfx_sten_want())
+        for (int k = 0; k < 2; k++) if (!E.pipe[k] && !E.failed[k]) {
+            if (pfx_sten_pipe(k)) E.failed[k] = 1;
+            return 1; }
     if ((aa == VK_POSTFX_AA_SMAA || aa == VK_POSTFX_AA_SMAAT) && !P.lut_state && P.pipe[PS_SMAA_WEIGHT]) {
         if (!cmd) return 2;
         pfx_luts(cmd);

@@ -64,24 +64,35 @@
  * gets one late or takes the one of the thread that woke it, and of three on their way one is there sooner than a single one. The
  * statistics say how long the calls hold up the game's threads in either way.
  *
- * PS3_PC_WAKES=1 (unset: only s_sure below, as fewer calls have not shown a gain yet; 0 = as before), for the 0 of the above: a job wakes nobody while a woken thread is on its way (unless it is
- * stuck, or the burst is long), nor while a thread in the same list is through in a few us. A thread that takes a job wakes the next one if
- * there is more (pass_on). Once the game's thread waits for its jobs it calls for more hands itself (hands): then the call holds up nothing.
+ * PS3_PC_WAKES=1 (unset: only s_sure below, as fewer calls have not shown a gain yet; 0 = as before), for the 0 of the above: a job wakes nobody
+ * while a woken thread is on its way (unless it is stuck, or the burst is long), nor while a thread in the same list is through in a few us.
+ * A thread that takes a job wakes the next one if there is more (pass_on). Once the game's thread waits for its jobs it calls for more hands
+ * itself (hands): then the call holds up nothing.
  * Nothing is lost by a call left out. Whoever publishes stores the work, moves seq and then reads idle. ONWAY there means that the woken
  * thread has not taken itself off yet; it does so with a locked operation and looks for work after it, so it finds this work. in_wid there
  * means the same of a thread in the list: it looks at the list again, and at all of them once it has left (leave is a locked operation
  * behind the store of in_wid). And ONWAY is never wrong, because a call moves seq once more (s_sure): a thread that was called between
  * its last look at seq and its sleep does not fall asleep. tests/test_wakes.c looks for lost ones.
- * What it does not cure: on four slow cores one call in some forty holds up the main thread for 0.6 to 0.9 ms, and those are nearly all of the
- * time. It is not the woken thread's boost: main ranks above the job threads there, which wait for a core more often than they run.
+ * PS3_PC_WAKES=3: as 1, and the game's thread calls nobody either while a job thread, in whichever list, is through sooner than a woken one
+ * would be here (soon_through). That thread looks at all lists next, and calls another one if there is more than it does itself. So the calls
+ * for a row of jobs become one, and it is a job thread's. Only until the row is long, and only as long as the game does not wait.
+ * Not the default: tests/test_wakes.c has half the calls and pictures about 1 % shorter with it on four cores with eight threads, but no
+ * clear gain on four slow ones (3 % shorter to 6 % longer), and in the game fewer calls have lost there before (the 1 of the above).
+ * What none of them cures: on four slow cores one call in some forty holds up the main thread for 0.6 to 0.9 ms, and those are nearly all of
+ * the time. It is not the woken thread's boost: main ranks above the job threads there, which wait for a core more often than they run.
  *
  * Unknown things are met before anything is changed: the descriptor is checked before its entry is claimed. Then the
  * workload goes back to SPURS (hand_back): no new thread enters, the last one out gives SPURS the workload's max
  * contention and readyCount, and from then on every call goes to the library. While a workload runs here its max
  * contention in the SPURS instance is 0, so SPURS cannot start it as well.
  *
- * A thread of the game that waits for jobs runs those itself that are PC code (help, PS3_NATIVE_JOBS_HELP): it is awake already,
- * and its core would do nothing.
+ * On few processors a thread of the game that waits for jobs runs those itself that are PC code (help, PS3_NATIVE_JOBS_HELP): it is awake
+ * already, and its core would do nothing. How this came and went: measured on 2026-12-27 while most jobs were still translated ones, it was
+ * worth nothing at a steady 60, 3 to 11 % on four slow cores without a limit, and lost up to 12 % on four fast ones with eight threads (each
+ * such job brings 256 KB of local store into this core's cache). So it was kept for PC code, as a part of PS3_NATIVE_JOBS_WAKE=1, and went off
+ * with that one the same evening without having been looked at alone. Now nearly every job is PC code, and tests/test_wakes.c has pictures 1.5
+ * to 7 % shorter with it on four slow cores, 0 to 1.4 % on four with eight threads. It takes only what nobody has begun and
+ * what it waits for anyway, so no job is done in another order than a job thread would do it.
  *
  * The game also has loops that ask without a pause whether the SPUs have left. Whoever does that sleeps until a pool thread leaves
  * (still_busy, PS3_NATIVE_JOBS_ASK), or the loop would hold the core that thread needs. */
@@ -192,7 +203,7 @@ struct thr;
 /* why a thread was woken .. */
 enum { WK_GAME, WK_CELL, WK_MORE, WK_OTHER, WK_AWAY, WK_OWED, WK_WAIT, WK_WATCH, WK_ALL, WK_N };
 /* .. and why none was although there was work */
-enum { SV_LOOKING, SV_ONWAY, SV_BUSY, SV_SOON, SV_SELF, SV_SHORT, SV_CLEARED, SV_PUT_OFF, SV_N };
+enum { SV_LOOKING, SV_ONWAY, SV_BUSY, SV_SOON, SV_SELF, SV_SHORT, SV_CLEARED, SV_PUT_OFF, SV_THROUGH, SV_N };
 /* A SPURS instance and the threads that do its SPUs' work. inFAMOUS has two with job managers: the game's (five SPUs) and
  * the sound's (one SPU of its own, so that the game's jobs never hold it up); each gets its threads. */
 typedef struct pool {
@@ -208,6 +219,10 @@ typedef struct pool {
     volatile uint32_t held;                                       /* jobs of the game since the last wake-up that woke nobody because one was on its way */
     volatile uint64_t woke_at;                                    /* the last one */
     volatile uint8_t  pays[WKL];                                  /* waiting awake after this workload: see idle_wait */
+    /* PS3_PC_AWAKE, see fit_note */
+    volatile uint64_t gave_up;                                    /* the last wait awake that ended without work began then; 0 = work has come since */
+    volatile uint64_t awake;                                      /* ticks a thread waits awake at most, now */
+    volatile uint32_t gaps[8], noted;                             /* how long it took until there was work, counted by FIT_STEPS */
     /* PS3_NATIVE_JOBS_WAKE=2, see put_off */
     volatile uint8_t  waited[WKL];                                /* does the game wait right after it has started jobs in this workload? 0 to 12 */
     volatile uint8_t  translated[WKL];                            /* its last job had no PC code */
@@ -308,7 +323,8 @@ static long s_spin_max = 1;
 static int s_look_first = 1;
 static int s_lean;                                                /* PS3_NATIVE_JOBS_WAKE=1 or 2; 0, the default: every new job wakes a thread */
 static int s_put_off;                                             /* PS3_NATIVE_JOBS_WAKE=2: see put_off */
-static int s_fewer;                                               /* PS3_PC_WAKES: see the top */
+static int s_fewer;                                               /* PS3_PC_WAKES=1 or 3: see the top */
+static int s_gather;                                              /* PS3_PC_WAKES=3: see soon_through */
 static int s_sure;                                                /* not PS3_PC_WAKES=0: a call also reaches a thread that is only about to sleep: see wake */
 static SPU_THREAD_LOCAL int t_pool;                               /* 1 on a job thread */
 static uint64_t *s_nAsked, *s_usAsked, *s_nWoken, *s_usAwake;
@@ -373,6 +389,22 @@ static int soon_free(pool* const P, uint32_t wid)
     }
     return 0;
 }
+/* PS3_PC_WAKES=3: a job thread is at work, in whichever list, and through sooner than a woken one would be here. It looks at all lists then, and
+ * if it has found more in its own it calls somebody for this one (pass_on): so the call is its, one for all that was started meanwhile, and
+ * the game's thread has none. Should it take longer after all (it lost its core), the next one that looks at the clock pays: a job the
+ * game starts, any call of the game into a library, its wait. */
+static int soon_through(pool* const P, uint32_t wid)
+{
+    const uint64_t now = tsc(), way = __atomic_load_n(&P->lat, __ATOMIC_RELAXED);
+    const int n = __atomic_load_n(&P->threads, __ATOMIC_ACQUIRE);
+    for (int i = 0; i < n; i++) {
+        const thr* const t = P->thr[i];
+        if (__atomic_load_n(&t->in_wid, __ATOMIC_ACQUIRE) == ~0u) continue;
+        const uint64_t u = __atomic_load_n(&t->until, __ATOMIC_ACQUIRE);
+        if (u >= now && u - now <= way) { owe(P, wid, u + s_grace_ticks, 0); return 1; }
+    }
+    return 0;
+}
 /* A thread was woken and is still not here, long after it should be: it waits for a core, and that may take milliseconds. Another one
  * may find one at once. */
 static inline int stuck(pool* const P) { const uint64_t at = __atomic_load_n(&P->woke_at, __ATOMIC_ACQUIRE), now = tsc(); return now > at && now - at >= s_stuck_ticks; }
@@ -412,6 +444,41 @@ static int put_off(pool* const P, uint32_t wid)
     owe(P, wid, now + (waits ? s_wait_ticks : worth), 1);
     return 1;
 }
+/* PS3_PC_AWAKE=1. How long should a thread wait awake before it sleeps? As long as that costs less than a sleep. What a sleep costs is
+ * measured: whoever calls is held up (cost), and the job that has come begins later (lat, counted twice: somebody often waits for it). How long
+ * each wait took is known, too: one that ended with work by its length, one in vain by the time from its beginning until somebody published
+ * work after all. After every 256 of them the limit is chosen that would have cost least (older ones count half each time), 10 to 100 us.
+ * So a processor whose woken threads are there at once gets short waits, and one where they queue for a core keeps long ones. A fixed short
+ * limit is no answer: on four slow cores without extra hardware threads 30 us gave 177 late frames instead of 76.
+ * Not set: 0, always s_spin_ticks. In tests/test_wakes.c it takes up to 40 % off the time awake on four cores with eight threads, but the
+ * picture is no shorter, and on four slow cores up to 8 % longer. What is left to find out is whether a handheld, where the graphics share
+ * the power, gains by it. */
+enum { FIT_STEPS = 6, FIT_EVERY = 256 };
+static const uint8_t s_fit_us[FIT_STEPS] = { 10, 20, 30, 50, 70, 100 };
+static int s_fit;
+static void fit_note(pool* const P, uint64_t gap)
+{
+    int k = 0;
+    while (k < FIT_STEPS && gap > us_ticks(s_fit_us[k])) k++;
+    __atomic_add_fetch(&P->gaps[k], 1, __ATOMIC_RELAXED);
+    if (__atomic_add_fetch(&P->noted, 1, __ATOMIC_RELAXED) % FIT_EVERY) return;
+    uint32_t n[FIT_STEPS + 1], longer = 0;
+    for (int i = 0; i <= FIT_STEPS; i++) {             /* (one that is counted meanwhile may get lost: no harm) */
+        n[i] = __atomic_load_n(&P->gaps[i], __ATOMIC_RELAXED);
+        __atomic_store_n(&P->gaps[i], n[i] / 2, __ATOMIC_RELAXED);
+        longer += n[i];
+    }
+    const double sleep = (2.0 * __atomic_load_n(&P->lat, __ATOMIC_RELAXED) + __atomic_load_n(&P->cost, __ATOMIC_RELAXED)) / s_tsc_us;
+    double sum = 0, least = 0;
+    int best_of = 0;
+    for (int i = 0; i < FIT_STEPS; i++) {
+        longer -= n[i];
+        sum += n[i] * (s_fit_us[i] + (i ? s_fit_us[i - 1] : 0)) * 0.5;       /* those that end in time: in the middle of their step */
+        const double c = sum + longer * (s_fit_us[i] + sleep);
+        if (!i || c < least) { least = c; best_of = i; }
+    }
+    __atomic_store_n(&P->awake, us_ticks(s_fit_us[best_of]), __ATOMIC_RELAXED);
+}
 /* Something to do was published before this call: `n` more threads are wanted for it (WAKE_ALL: every sleeper, because not every
  * thread may do it). A thread that looks sees P->seq. wid: the workload, if a thread in there may do as well; -1 = no. */
 #define WAKE_ALL 0xFFu
@@ -421,6 +488,10 @@ static void wake(pool* const P, uint32_t n, int why, int wid)
     WWS_HERE();
     __atomic_add_fetch(&P->seq, 1, __ATOMIC_SEQ_CST);
     WWS_HERE();
+    if (__builtin_expect(__atomic_load_n(&P->gave_up, __ATOMIC_RELAXED) != 0, 0)) {
+        const uint64_t from = __atomic_exchange_n(&P->gave_up, 0, __ATOMIC_RELAXED), now = tsc();
+        if (from && now > from) fit_note(P, now - from);
+    }
     uint32_t v = __atomic_load_n(&P->idle, __ATOMIC_SEQ_CST), k;
     WWS_HERE();
     const int first = n != WAKE_ALL && why != WK_WAIT;         /* (WK_WAIT: call_more has counted who comes) */
@@ -431,6 +502,7 @@ static void wake(pool* const P, uint32_t n, int why, int wid)
         if (wid >= 0 && !asked) {
             asked = 1;
             if (soon_free(P, (uint32_t)wid)) { count(&P->n_saved[SV_SOON]); return; }
+            if (s_gather && why == WK_GAME && !ONWAY(v) && !a_burst(P, wid, v) && soon_through(P, (uint32_t)wid)) { count(&P->n_saved[SV_THROUGH]); return; }
             if (s_put_off && why == WK_GAME && !ONWAY(v) && put_off(P, (uint32_t)wid)) { count(&P->n_saved[SV_PUT_OFF]); return; }
         }
         k = ASLEEP(v) < n ? ASLEEP(v) : n;
@@ -517,7 +589,7 @@ static void idle_wait(pool* const P, thr* t)
     ps3_fc_begin_awake(PS3_FC_JOBS, 1);
     if (worth && others < P->spin_max) {
         if (!s_lean) __atomic_add_fetch(&P->idle, ONE_LOOKING, __ATOMIC_SEQ_CST);
-        const uint64_t end = from + s_spin_ticks;
+        const uint64_t end = from + __atomic_load_n(&P->awake, __ATOMIC_RELAXED);
         for (unsigned n = 1; __atomic_load_n(&P->seq, __ATOMIC_SEQ_CST) == seen; n++) {
             CPU_PAUSE();
             if (!(n & 15) && tsc() >= end) break;
@@ -532,11 +604,13 @@ static void idle_wait(pool* const P, thr* t)
             int k = 0;
             while (k < AWAKE_STEPS - 1 && us > s_awake_us[k]) k++;
             t->awake_n[k]++; t->awake_t[k] += d;
+            if (s_fit) fit_note(P, d);
             if (PS3_FC_ON()) ps3_fc_end_(g_ps3_fc.work);
             if (s_lean) t->spun_for = 1 + (int)after;
             return;
         }
         t->spins_vain++; t->spun_vain += d;
+        if (s_fit) __atomic_store_n(&P->gave_up, from, __ATOMIC_RELAXED);
         if (s_lean) score(P, after, 0);
     } else if (first && !worth && !was_watch) t->unspun++;
     if (__atomic_load_n(&P->seq, __ATOMIC_SEQ_CST) != seen) { if (PS3_FC_ON()) ps3_fc_end_(g_ps3_fc.work); return; }
@@ -1226,6 +1300,7 @@ static void pass_on(pool* const P, thr* t, uint32_t wid, const claim_t* a)
     if (!s_lean) {                                     /* another entry, and room for another thread */
         if (s_fewer) owed_done(P, wid);
         if (a->more && READY(x) && INSIDE(x) < w->maxc && ASLEEP(__atomic_load_n(&P->idle, __ATOMIC_RELAXED))) wake(P, w->uneven ? WAKE_ALL : 1, WK_MORE, -1);
+        if (s_gather) pay(P, 1);                       /* another list's work was left to this thread, and it has more to do here (a call just made has paid) */
         return;
     }
     owed_done(P, wid);                                 /* that thread, or another one, has come for it */
@@ -1299,9 +1374,10 @@ static void serve(pool* const P, thr* t, uint32_t wid)
 }
 /* ---- a thread of the game that waits for jobs runs some itself ----------------------------------- */
 /* PS3_NATIVE_JOBS_HELP=1: those it waits for, 2: any when there is none of them to take, 0: it sleeps (as on the PS3, where the
- * SPUs had cores of their own). Not set: those it waits for, if they are PC code (a translated job brings its local store into this
- * core's cache, and measured nothing was won with it). It takes an SPU number none of the pool's threads has, so there is no help when
- * the pool has as many threads as the instance has SPUs. One job a call; the wait looks at its counters after each (pc_line_wait.c). */
+ * SPUs had cores of their own). Not set: on few processors (ps3_host_few_cpus) those it waits for, if they are PC code (a translated job
+ * brings its local store into this core's cache, and measured nothing was won with it); with more of them it sleeps. It takes an SPU number
+ * none of the pool's threads has, so there is no help when the pool has as many threads as the instance has SPUs. One job a call; the wait
+ * looks at its counters after each (pc_line_wait.c). */
 static volatile uint32_t s_guest_in;                           /* a waiting thread has it */
 static int s_help, s_help_direct;
 /* Whoever starts jobs wakes one thread, and that one the next: so its own work is not held up by the calls. Now it waits for them, and
@@ -1337,17 +1413,18 @@ static int run_one(pool* const P, uint32_t wid, uint32_t row, uint32_t below)
     const int r = claim(P, t, w, &a);
     if (r == CL_BAD) hand_back(P, wid, a.bad, a.lo);
     if (r == CL_JOB) {
-        pass_on(P, t, wid, &a);
+        if (s_lean) pass_on(P, t, wid, &a);
+        else if (s_fewer) owed_done(P, wid);           /* (every job behind this one came with a call of its own, and wait_hook has counted the hands) */
         run_claim(P, t, wid, &a, 0);
     }
     retire(w, &a);
     /* Whoever found the workload full, or trusted the one inside to look again, stayed away: call somebody if there is more and nobody
-     * else is in it. (This thread may come again, but only as long as it waits.) If there is nothing, the count goes, too: the game
-     * waits for that. */
+     * else is in it. (A job thread that is in it looks again before it leaves, and calls another one for the rest: pass_on. This thread may
+     * come again, but only as long as it waits.) If there is nothing, the count goes, too: the game waits for that. */
     leave(P, wid, 0);
     if (STATE(word(P, wid)) == W_NATIVE && !clear_ready(P, wid)) {
         v = word(P, wid);
-        if (STATE(v) == W_NATIVE && READY(v) && (!s_lean || !INSIDE(v))) wake(P, w->uneven ? WAKE_ALL : 1, WK_AWAY, -1);
+        if (STATE(v) == W_NATIVE && READY(v) && !INSIDE(v)) wake(P, w->uneven ? WAKE_ALL : 1, WK_AWAY, -1);
     }
     return r == CL_JOB;
 }
@@ -1393,11 +1470,15 @@ static void hands(uint32_t row, uint32_t target)
 }
 /* Called again and again by a thread of the game that waits for jobs (pc_line_wait.c), about every quarter of a microsecond until it
  * sleeps, 10 us or more after it began. A wake-up that was left out because a thread was as good as free is made up for here if that
- * thread still has not come: s_soon_ticks and s_grace_ticks together are less than those 10 us. */
+ * thread still has not come: s_soon_ticks and s_grace_ticks together are less than those 10 us. What was left to a thread with a longer job
+ * (soon_through) is paid at once: that was to spare the game's thread the call, and now it has nothing better to do. */
 static int wait_hook(uint32_t row, uint32_t target, int taken)
 {
-    for (int i = 0; i < POOLS; i++) pay(&s_pool[i], 0);
-    if (s_fewer && !taken) hands(row, target);
+    for (int i = 0; i < POOLS; i++) {
+        const uint64_t o = s_gather ? __atomic_load_n(&s_pool[i].owed, __ATOMIC_RELAXED) : 0;
+        pay(&s_pool[i], o && OWED_AT(o) > owed_time(tsc() + s_soon_ticks + s_grace_ticks));
+    }
+    if (!s_lean && (s_fewer || s_help) && !taken) hands(row, target);
     thr* const t = __atomic_load_n(&s_guest, __ATOMIC_ACQUIRE);
     if (!t) return 0;
     pool* const P = t->in;
@@ -1475,8 +1556,8 @@ static void print_counters(pool* const P, const char* when)
             (unsigned long long)jobs, (double)busy / s_tsc_us / 1e3, P->threads, (unsigned long long)enters,
             (unsigned long long)empty, (unsigned long long)away, (unsigned long long)sleeps,
             (unsigned long long)sum_of(P->n_wake, WK_N), (unsigned long long)P->n_kick, (unsigned long long)P->n_handed, (unsigned long long)P->n_foreign);
-    fprintf(stderr, "[jobs] waited awake %.0f ms (at most %ld at once), %llu times, %llu of them in vain (%.0f ms), slept at once instead %llu times; empty visits %.0f ms, looked first and stayed out %llu times\n",
-            (double)spun / s_tsc_us / 1e3, P->spin_max, (unsigned long long)spins, (unsigned long long)spins_vain, (double)spun_vain / s_tsc_us / 1e3, (unsigned long long)unspun,
+    fprintf(stderr, "[jobs] waited awake %.0f ms (at most %ld at once, for %.0f us at most%s), %llu times, %llu of them in vain (%.0f ms), slept at once instead %llu times; empty visits %.0f ms, looked first and stayed out %llu times\n",
+            (double)spun / s_tsc_us / 1e3, P->spin_max, (double)P->awake / s_tsc_us, s_fit ? " now" : "", (unsigned long long)spins, (unsigned long long)spins_vain, (double)spun_vain / s_tsc_us / 1e3, (unsigned long long)unspun,
             (double)vain / s_tsc_us / 1e3, (unsigned long long)passed);
     {   /* the same for each frame drawn since the last time, by what it was for */
         const int i = (int)(P - s_pool);
@@ -1516,10 +1597,10 @@ static void print_counters(pool* const P, const char* when)
             }
             fprintf(stderr, "[jobs] a frame, what the calls that wake held up: the game's threads %.0f us (%.1f calls, %.2f of them longer than 50 us), job threads %.0f us (%.1f, %.2f)\n", c[1], n[1], l[1], c[0], n[0], l[0]);
         }
-        if (f && s_lean)
+        if (f && (s_lean || s_fewer))
             fprintf(stderr, "[jobs] a frame, nobody woken: one was looking %.1f, one was on its way %.1f, all had work %.1f, one was about to be free %.1f, the thread that opened a cell looks itself %.1f, the rest of the "
-                    "list was short %.1f, already done %.1f, put off %.1f; %.1f jobs claimed along with another; a thread is there %.0f us after its wake-up, which holds up the caller for %.1f us; late %llu (more than a few: something is wrong)\n",
-                    s[SV_LOOKING], s[SV_ONWAY], s[SV_BUSY], s[SV_SOON], s[SV_SELF], s[SV_SHORT], s[SV_CLEARED], s[SV_PUT_OFF], (double)(batched - was[i].batched) / f, (double)P->lat / s_tsc_us, (double)P->cost / s_tsc_us, (unsigned long long)P->n_late);
+                    "list was short %.1f, already done %.1f, put off %.1f, one that works elsewhere was sooner through than another one there %.1f; %.1f jobs claimed along with another; a thread is there %.0f us after its wake-up, which holds up the caller for %.1f us; late %llu (more than a few: something is wrong)\n",
+                    s[SV_LOOKING], s[SV_ONWAY], s[SV_BUSY], s[SV_SOON], s[SV_SELF], s[SV_SHORT], s[SV_CLEARED], s[SV_PUT_OFF], s[SV_THROUGH], (double)(batched - was[i].batched) / f, (double)P->lat / s_tsc_us, (double)P->cost / s_tsc_us, (unsigned long long)P->n_late);
         was[i].frames = frames; was[i].jobs = jobs; was[i].ask = ask; was[i].sleeps = sleeps; was[i].spins = spins; was[i].vain = spins_vain; was[i].spun = spun; was[i].unspun = unspun;
         was[i].batched = batched;
     }
@@ -1561,7 +1642,7 @@ static void print_wakes(void)
     uint64_t now[7] = { pc_stats_frames() };
     for (int i = 0; i < POOLS; i++) {
         const pool* const P = &s_pool[i];
-        now[1] += P->main_n; now[2] += P->main_called; now[3] += P->main_long; now[4] += P->n_came; now[5] += P->n_vain; now[6] += P->n_saved[SV_ONWAY] + P->n_saved[SV_SOON];
+        now[1] += P->main_n; now[2] += P->main_called; now[3] += P->main_long; now[4] += P->n_came; now[5] += P->n_vain; now[6] += P->n_saved[SV_ONWAY] + P->n_saved[SV_SOON] + P->n_saved[SV_THROUGH];
     }
     const double f = now[0] > was[0] ? (double)(now[0] - was[0]) : 0.0;
 #define A_FRAME(k) ((double)(now[k] - was[k]) / f)
@@ -1606,11 +1687,13 @@ static void pool_start(pool* const P)
     if (!once) {
         once = 1;
         s_spin_ticks = us_ticks((uint32_t)env_int("PS3_NATIVE_JOBS_POOL_SPIN_US", 100));
+        s_fit = env_int("PS3_PC_AWAKE", 0) != 0 && env_int("PS3_NATIVE_JOBS_POOL_SPIN_US", -1) < 0;       /* (a limit that is given stays) */
         s_poll_ticks = us_ticks(154);
         s_lean = env_int("PS3_NATIVE_JOBS_WAKE", 0);
         s_put_off = s_lean > 1; s_lean = s_lean != 0;
+        if (s_lean) s_fit = 0;                         /* it has a rule of its own: pays */
         s_cells = env_int("PS3_PC_CELLS", 1) != 0;
-        { const int way = env_int("PS3_PC_WAKES", 2); s_sure = way != 0; s_fewer = !s_lean && way == 1; }
+        { const int way = env_int("PS3_PC_WAKES", 2); s_sure = way != 0; s_gather = !s_lean && way == 3; s_fewer = s_gather || (!s_lean && way == 1); }
         s_tsc0 = tsc(); s_wait_ticks = us_ticks(30); s_call_long = us_ticks(50); s_stuck_ticks = us_ticks(25);
         s_long_ticks = us_ticks(1000);
         s_batch_ticks = us_ticks(10);
@@ -1634,6 +1717,7 @@ static void pool_start(pool* const P)
         if (s_stats_sec > 0 || (log && *log)) CreateThread(NULL, 1u << 16, stats_main, log && *log ? (LPVOID)1 : NULL, 0, NULL);
     }
     P->spin_max = n > 1 ? s_spin_max : 0;
+    P->awake = s_spin_ticks;
     P->lat = (uint32_t)us_ticks(40); P->cost = (uint32_t)us_ticks(5); P->mean = (uint32_t)us_ticks(5);
     for (uint32_t k = 0; k < WKL; k++) { P->pays[k] = 6; P->takes[k] = (uint32_t)s_lat_most; }
     for (int i = 0; i < n; i++) {
@@ -1648,7 +1732,7 @@ static void pool_start(pool* const P)
     }
     s_help = env_int("PS3_NATIVE_JOBS_HELP", -1);
     s_help_direct = s_help < 0;
-    if (s_help < 0) s_help = s_lean;
+    if (s_help < 0) s_help = s_lean || ps3_host_few_cpus();
     if (s_help && !s_guest && P->nspus > 1 && P->free_num) {        /* the game's instance: the sound's has one SPU */
         thr* t = (thr*)_aligned_malloc(sizeof(thr), 64);
         if (t) {
@@ -1752,7 +1836,7 @@ static void close_down(pool* const P, uint32_t wid)
 }
 int wws_dispatch_import(uint32_t nid, struct ppu_context* c)
 {
-    if (s_put_off) for (int i = 0; i < POOLS; i++) pay(&s_pool[i], 0);          /* (any call: see put_off) */
+    if (s_put_off || s_gather) for (int i = 0; i < POOLS; i++) pay(&s_pool[i], 0);          /* (any call: see put_off, soon_through) */
     if (nid == NID_ADD) return 2;                      /* the library first; what it says: wws_dispatch_after */
     if (nid != NID_READY_STORE && nid != NID_INFO && nid != NID_SHUTDOWN && nid != NID_REMOVE && nid != NID_PRIORITIES) return 0;
     if (g_wws_dispatch < 0) {
@@ -1807,7 +1891,7 @@ static uint32_t still_busy(pool* const P, uint32_t wid, uint32_t v)
         while (w == v && tsc() < end) { CPU_PAUSE(); w = word(P, wid); }
         if (w == v) {
             __atomic_add_fetch(&P->askers, 1, __ATOMIC_SEQ_CST);
-            if (s_put_off) pay(P, 1);
+            if (s_put_off || s_gather) pay(P, 1);
             if ((w = word(P, wid)) == v) {
                 const uint64_t ft = PS3_FT_ON() ? ps3_ft_now() : 0;
                 ps3_fc_begin(PS3_FC_JOBS, 3);

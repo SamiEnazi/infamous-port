@@ -60,6 +60,10 @@ Non-Steam Game", "Browse", choose `tools/play.sh`. No compatibility tool is need
 Tools that lie somewhere else are named with `PORT_LLVM`, `PORT_CMAKE`, `PORT_NINJA`, `PORT_SDL3_DIR` (the folder of its CMake file), `PORT_SDL3_RUNTIME`
 (`libSDL3.so.0`), `PORT_GLSLANG_DIR`, `PORT_JOBS` (how many compilers at once). `tools/linux_build.py` and `tools/port_paths.py` say more.
 
+Every PC compiles its own engine, so on a processor with AVX2 it is made for one (x86-64-v3, never with fused multiply-add: the results stay the
+same). The program says so when it is started on an older processor, and a folder that comes to a PC of another kind is built again there. To compare:
+`PORT_ENGINE_ISA=0` builds it for SSE4.1 as before; `PORT_ENGINE_LTO=1` has the compiler look across the engine's files (off until it is measured).
+
 On Windows `python -P tools/linux_check.py --port <work/port> --sysroot <a Linux system's headers>` has clang read every file as Linux would, in a minute. It also
 finds included files with wrong capitals and names without a body. Run it before a release: work done on Windows alone breaks Linux without anybody seeing it.
 `python -I tools/tests/test_linux.py` checks the build and start scripts from any system.
@@ -71,6 +75,7 @@ finds included files with wrong capitals and names without a body. Run it before
 | Windows' threads, events, timers, memory protection and exception handlers on Linux' own | `engine/runtime/platform/win32_compat.c`; its test: `platform/tests/test_win32_compat.c` |
 | A fault that ends the game is written to `crash.txt` and the log: place, registers, calls, the game's functions among them | `engine/runtime/diag/ps3_crash.c` |
 | Waiting for a number: a futex, one wake wakes one thread (`PS3_FUTEX=0`: the older way) | the same file |
+| The engine for processors with and without AVX2 | `tools/linux_build.py`, `engine/CMakeLists.txt` (`PS3RECOMP_ENGINE_ISA`), `engine/runtime/module/ps3_cpu_check.c` |
 | The game library with its order of what runs, for processors with and without AVX2 | `tools/build_module.py`, `engine/runtime/module/ps3_module_host.c` |
 | Room for the library's per-thread variables: the start script asks the C library for it, else the program starts itself once more | `tools/start_linux.py`, `ps3_module_host.c` |
 | Window, controllers and sound through SDL3; more than 64 window formats (Wayland) | `rsx_vulkan_backend.c`, `cellPad.c`, `cellAudio.c` |
@@ -86,10 +91,10 @@ finds included files with wrong capitals and names without a body. Run it before
 3. **Message boxes of the game itself.** What it says in a window on Windows (no card, no library, wrong processor) is in the log here; the start script
    then shows a window that names the log's folder.
 4. **Upscalers.** AMD's FSR 3.1 and 4 come as Windows files; Linux has FSR 2.2. DLSS needs NVIDIA's Linux library beside the program.
-5. **Program code read ahead** (`PS3_CODE_PREFETCH`, for hard disks), the battery's state in the menu.
+5. **The battery's state** in the menu.
 6. **Tuning for the Steam Deck.** Not measured with this game; what helped another game on it is no proof here.
-7. **Counts for the C++ parts** (`counts/library.txt`): their names are Microsoft's, clang on Linux does not find them. The C parts fit. Nothing breaks, it is a
-   little slower.
+7. **Counts for the rest of the C++ parts** (`counts/library.txt`). Their names are translated (`tools/itanium_names.py`), but three in five have
+   another control flow here than on Windows, where the training ran: [COUNTS.md](COUNTS.md) says why. Nothing breaks, it is a little slower.
 8. **Diagnosis**: chains of waits (`PS3_FRAMECHAIN`), the threads in a slow-frame report, a fault of a thread that has no stack left.
 
 ## Rules that keep it working
@@ -110,5 +115,7 @@ On 28 December 2026, on one PC: Ubuntu 22.04, a Core i9-10900, a Radeon RX 550 (
 - **The game:** title screen, a save from the middle of the story, minutes of play by a timed script, saving, "restart" out of the game, quitting, a second start, six
   cheats switched on and off while it ran, FSR 2. No fault, no Vulkan error, the pictures looked right. Settings, saves, copies and logs were where this page says.
 - **A fault on purpose** ends the game with a sentence, `crash.txt` names the place, and `--report` held no name or folder of the PC.
-- **Not tried:** a Steam Deck, Steam, KDE's Wayland (GNOME's was: played, saved and started again without any X11), NVIDIA's and Intel's drivers, another distribution, a controller, sound by ear, an hour in one go, the downloads
+- **A system like the Steam Deck's** (29 December 2026, the same PC through `bwrap`: no `libxml2.so.2`, no `ld`, no `gcc`, an empty `/usr/include`): Setup gets to
+  the finished game. The version before stopped there at SDL3, as on a real one (`tools/lld_xml.py` says why).
+- **Not tried:** a real Steam Deck, Steam, KDE's Wayland (GNOME's was: played, saved and started again without any X11), NVIDIA's and Intel's drivers (players use NVIDIA's), another distribution (players use Bazzite), a controller, sound by ear, an hour in one go, the downloads
   themselves. How fast it is was not measured: that PC was slowed down against the heat (20 to 40 pictures a second at 1280x720).

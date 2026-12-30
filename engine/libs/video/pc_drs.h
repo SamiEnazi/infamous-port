@@ -3,7 +3,8 @@
  * the next frames are drawn at. Pure C (no Vulkan, no clock): the backend (vk_drs.inc) feeds it GPU frame
  * times and applies the rung it names. Host test: tests/test_pc_drs.c.
  *
- * Sizes are the backend's "q", twelfths of the guest's 720p (12 = 720p, 18 = 1080p, 24 = 1440p).
+ * Sizes are in any unit: here and in the tests twelfths of the guest's 720p (12 = 720p, 18 = 1080p, 24 = 1440p); the backend
+ * (vk_drs.inc) turns the ladder into lines.
  */
 #ifndef PC_DRS_H
 #define PC_DRS_H

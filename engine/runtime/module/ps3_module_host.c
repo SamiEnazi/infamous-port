@@ -359,6 +359,77 @@ static void code_prefetch_start(HMODULE mod)
     HANDLE t = CreateThread(NULL, 1u << 16, code_prefetch_main, (void*)mod, 0, NULL);
     if (t) CloseHandle(t);
 }
+#elif defined(__linux__)
+/* The same on Linux, which maps the library (over 100 MB) and the program the same way: a page that is not in memory is read from the
+ * disk by the thread that runs it first. Here the kernel does both steps, so a bad disk or a page that nobody may read gives an
+ * error and no fault: MADV_WILLNEED begins to read what comes next and does not wait, MADV_POPULATE_READ (Linux 5.14) waits for it
+ * and maps it. An older kernel does the first step only; the first run of a page then costs a short fault, but no disk. Nothing is
+ * copied: the pages are those of the system's file cache, which drops them again when memory is short. The thread stands behind the
+ * game's own (nice; some disk schedulers go by it, too). */
+#include <errno.h>
+#include <link.h>
+#include <pthread.h>
+#include <sys/mman.h>
+#include <sys/resource.h>      /* setpriority */
+#include <sys/syscall.h>
+#include <time.h>
+#ifndef MADV_POPULATE_READ
+#  define MADV_POPULATE_READ 22
+#endif
+/* Two steps are asked for at once. Not more: the kernel cuts a longer wish off at the disk's largest request, often 1.25 MB. */
+enum { CP_STEP = 512 << 10, CP_SPANS = 16 };
+typedef struct { uintptr_t inside[2]; int n; struct { uintptr_t at, end; } span[CP_SPANS]; } cp_images;
+static int code_prefetch_image(struct dl_phdr_info* o, size_t size, void* to)
+{
+    cp_images* c = (cp_images*)to;
+    int ours = 0;
+    (void)size;
+    for (int k = 0; k < o->dlpi_phnum; k++) if (o->dlpi_phdr[k].p_type == PT_LOAD)
+        for (int i = 0; i < 2; i++) ours |= c->inside[i] - (o->dlpi_addr + o->dlpi_phdr[k].p_vaddr) < o->dlpi_phdr[k].p_memsz;
+    for (int k = 0; ours && k < o->dlpi_phnum && c->n < CP_SPANS; k++) {
+        const ElfW(Phdr)* h = &o->dlpi_phdr[k];
+        if (h->p_type != PT_LOAD || !(h->p_flags & PF_R) || !h->p_filesz) continue;
+        c->span[c->n].at = o->dlpi_addr + h->p_vaddr;
+        c->span[c->n++].end = o->dlpi_addr + h->p_vaddr + h->p_filesz;      /* what is in the file, not the zero-filled rest */
+    }
+    return 0;
+}
+static uint64_t code_prefetch_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (uint64_t)t.tv_sec * 1000u + (uint64_t)t.tv_nsec / 1000000u;
+}
+static void* code_prefetch_main(void* entry)
+{
+    pthread_setname_np(pthread_self(), "code prefetch");
+    setpriority(PRIO_PROCESS, (id_t)syscall(SYS_gettid), 10);               /* (Linux: of this thread alone) */
+    cp_images c = { { (uintptr_t)entry, (uintptr_t)code_prefetch_main }, 0, { { 0, 0 } } };
+    const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
+    const uint64_t t0 = code_prefetch_ms();
+    dl_iterate_phdr(code_prefetch_image, &c);
+    uint64_t bytes = 0;
+    int map = 1;
+    for (int i = 0; i < c.n; i++) {
+        const uintptr_t end = c.span[i].end;
+        for (uintptr_t p = c.span[i].at & ~(page - 1); p < end; p += CP_STEP) {
+            const size_t left = end - p, n = left < CP_STEP ? left : CP_STEP;
+            madvise((void*)p, left < 2 * CP_STEP ? left : 2 * CP_STEP, MADV_WILLNEED);
+            if (map && madvise((void*)p, n, MADV_POPULATE_READ) && errno == EINVAL) map = 0;
+            bytes += n;
+        }
+    }
+    fprintf(stderr, "[code-prefetch] %llu MB of program code %s after %llu ms\n",
+            (unsigned long long)(bytes >> 20), map ? "in memory" : "asked for", (unsigned long long)(code_prefetch_ms() - t0));
+    return NULL;
+}
+static void code_prefetch_start(void* entry)
+{
+    const char* e = getenv("PS3_CODE_PREFETCH");
+    if (e && e[0] == '0') { fprintf(stderr, "[code-prefetch] off\n"); return; }
+    pthread_t t;        /* (the usual stack: the library's per-thread variables come out of it) */
+    if (!pthread_create(&t, NULL, code_prefetch_main, entry)) pthread_detach(t);
+}
 #endif
 
 int ps3_module_attach(void)
@@ -423,8 +494,10 @@ int ps3_module_attach(void)
         fail_message(upath);
         return -1;
     }
-#ifdef _WIN32
+#if defined(_WIN32)
     code_prefetch_start(h);
+#elif defined(__linux__)
+    code_prefetch_start((void*)entry);
 #endif
     return 0;
 }

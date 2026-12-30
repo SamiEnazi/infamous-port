@@ -91,7 +91,7 @@ static void upd_watch(void)
                     noticed = true;
                     char b[160];
                     snprintf(b, sizeof b, "Update available: %s  -  F2 > Updates and About", st.latest[0] ? st.latest : "a new version");
-                    notice_for(b, 12.0);
+                    notice_for(b, 12.0, VK_OV_NOTE_SELF);
                 }
             }
         }

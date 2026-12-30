@@ -31,8 +31,9 @@ static span_t s_minute, s_run;
 static double s_cpu_from, s_cpu_since, s_run_cpu_from, s_run_since;       /* the processor's seconds so far, and when that was read (ms) */
 static double s_last, s_play_from;       /* the frame before; since when the world is drawn, 0 = a loading screen */
 static double s_waiting, s_waiting_card; /* a frame that waits for the next one (s_waits) */
-static double s_sum_at;
+static double s_sum_at, s_more_at;
 static int s_waits, s_ended;
+void (*ps3_play_line_more)(void);        /* the header says what for */
 
 /* the processor time of the whole program in seconds, over all its threads; and how many threads the processor has */
 static double cpu_seconds(void)
@@ -125,6 +126,7 @@ static void frame(double now, int loading, double card_ms)
         if (s_waits && s_waiting > 0.0) count(now, s_waiting, s_waiting_card);
         if (!(s_play_from > 0.0)) s_play_from = now;
         if (counts) count(now, ms, card_ms);
+        if (counts && ps3_play_line_more && now >= s_more_at) { s_more_at = now + 10000.0; ps3_play_line_more(); }
         s_waits = 0;
         if (s_longs && now - s_long_at >= 1000.0) {
             for (int i = 0; i < s_longs; i++) ps3_problem("long frame", "%.0f ms in play", s_long[i]);

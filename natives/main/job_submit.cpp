@@ -1,7 +1,11 @@
 /* Handing work to the SPUs' job system, and the memory that takes: the lists of a job live in memory areas that are given out
  * front to back and emptied as a whole once a frame.
  *
- * Everything here is written by this side only, until the job stands in the queue. */
+ * Everything here is written by this side only, until the job stands in the queue.
+ *
+ *   PS3_PC_EMPTY_CLASSES=<0|1|2>   the draw lists' jobs of classes (materials) that the walk through the scene found nothing for. 0 (also when
+ *                                  not set): made all the same, as the game does. 1: left out in shadows' views, with the class's mark and
+ *                                  its begin, where the walk is through by the time the jobs are made. 2: only counted (PS3_STATS_LOG). */
 #include "game_functions.h"
 #include "memory_areas.h"
 #include "../spu/small_jobs.h"
@@ -311,6 +315,67 @@ bool job_submit(ppu_context* c)
     return true;
 }
 
+/* ---- classes with nothing in them ----
+ * 000B0ED0 makes a job at least (eight for some) for each class of a pass, and a mark for each job, which has the class begun later: its programs,
+ * its formats, a comparison or two. About a third of these jobs find nothing to draw. What there is for a class says the directory that
+ * the walk's jobs fill, 256 bytes for a loaded part of the world: but they stand in the same queue, just in front, so it can only be asked if
+ * they happen to be through. Then a class without a thing is as if the pass did not have it: the game itself takes out those without a group
+ * (000B1470). Not in the picture's views: there the static city needs classes begun that have nothing left (docs/CITY.md). */
+namespace {
+
+enum EmptyClasses { EMPTY_MADE, EMPTY_LEFT_OUT, EMPTY_COUNTED };
+EmptyClasses s_empty;
+struct { uint64_t *views, *walked, *classes, *empty, *jobs, *left; } s_nClasses;
+
+__attribute__((constructor)) void beginClasses()
+{
+    const char* const e = getenv("PS3_PC_EMPTY_CLASSES");
+    s_empty = !e || !*e || e[1] ? EMPTY_MADE : *e == '1' ? EMPTY_LEFT_OUT : *e == '2' ? EMPTY_COUNTED : EMPTY_MADE;
+    if (!s_empty) return;
+    const auto count = [](const char* name, const char* what) { return pc_stat_slot("Draw classes", name, what, PC_STAT_COUNT); };
+    s_nClasses.views = count("views", "views whose draw list jobs were made");
+    s_nClasses.walked = count("views, walk through", "those whose walk was through by then: only there an empty class can be known");
+    s_nClasses.classes = count("classes in those", "classes of the views whose walk was through");
+    s_nClasses.empty = count("classes, empty", "of them with nothing to draw");
+    s_nClasses.jobs = count("jobs for empty ones", "draw list jobs of those, made or left out");
+    s_nClasses.left = count("jobs left out", "draw list jobs that were not made");
+}
+
+/* What the walk of a view found, if it is through */
+struct Walked {
+    bool known = false;                                          /* (also not when it left no entry: the counter is 0 before a walk, too) */
+    alignas(16) uint16_t some[kMaterialCount] = {};              /* by a class's number: not 0 = there is something */
+
+    /* seen: what the draw lists' jobs get to read of the view: +0 the directory, +4 -> {its end so far, its begin, its limit}, +0x28 the name of the
+     * walk. The queue's first counter is the walk's: +0x60 how many of its jobs are not done (16 bits) */
+    void look(Addr seen, Addr queue)
+    {
+        const uint32_t raw = __atomic_load_n((const uint32_t*)(const void*)(vm_base + queue + 0x60), __ATOMIC_ACQUIRE);
+        if (__builtin_bswap32(raw) >> 16) return;
+        const Addr begin = load32(seen), words = load32(seen + 4), end = load32(words);
+        if (load32(words + 4) != begin || end > load32(words + 8)) return;      /* (it ran full: the jobs know what then) */
+        __m128i sum[kMaterialCount / 8] = {};
+        for (Addr entry = begin; entry < end; entry += 256) {
+            if (memcmp(vm_base + entry, vm_base + seen + 0x28, 8)) continue;
+            known = true;
+            for (uint32_t k = 0; k < kMaterialCount / 8; k++) {  /* +0x10 where each class's things end; there the next one's begin */
+                const __m128i ends = _mm_loadu_si128((const __m128i*)(vm_base + entry + 0x10 + 16 * k));
+                __m128i begins = _mm_loadu_si128((const __m128i*)(vm_base + entry + 0x0E + 16 * k));
+                if (!k) begins = _mm_insert_epi16(begins, 0, 0);
+                sum[k] = _mm_or_si128(sum[k], _mm_xor_si128(ends, begins));
+            }
+        }
+        memcpy(some, sum, sizeof some);
+    }
+    bool nothing(Addr material) const
+    {
+        const uint32_t number = load32(material + 0x80);
+        return known && number < kMaterialCount && !some[number];
+    }
+};
+
+}   /* namespace */
+
 /* 000B0ED0 one job for each part of each material: the draws of a scene that go through the SPUs.
  * r3 the scene's batches: +0 the scene, +0x380 their records {memory, how many, -, room}, r5 the pass. A record (80 bytes):
  * +0 how many parts the material has, +4 which one, +0x10 the job's results (+0x18 how many draws it had), +0x30 the pass,
@@ -345,9 +410,39 @@ bool materials_submit(ppu_context* c)
         const uint32_t v = load32(materials + (pass * 122 + i) * 4);
         return v + 1 <= 121 ? 0 : v;                             /* (-1..120: not a material) */
     };
-    const auto partsOf = [&](Addr material, uint32_t i) {
+    Walked walked;
+    bool leave = false;
+    if (UNLIKELY(s_empty != EMPTY_MADE) && !g_checking) {
+        walked.look(self + 0x80, queue);
+        leave = s_empty == EMPTY_LEFT_OUT && !(load32(load32(self) + 0x284) & 1);      /* (what the view is for: 1 a picture) */
+        pc_stat_add(s_nClasses.views, 1);
+        pc_stat_add(s_nClasses.walked, walked.known);
+    }
+    /* (a class with a copy of its program for the jobs stays: the copy is made here) */
+    const auto copies = [](Addr material) { return load8(material + 0x1FC) || load8(material + 0x2C0); };
+    const auto share = [&](Addr material, uint32_t i) {
         return load8(material + 0x88) ? 8 : (int32_t)(draws[i] * 8) / (int32_t)(all + 64) + 1;
     };
+    const auto partsOf = [&](Addr material, uint32_t i) {
+        return UNLIKELY(leave) && walked.nothing(material) && !copies(material) ? 0 : share(material, i);
+    };
+    if (UNLIKELY(walked.known)) {
+        uint32_t classes = 0, empty = 0, jobs = 0, left = 0;
+        for (uint32_t i = 0; i < kMaterialCount; i++) {
+            const Addr material = materialAt(i);
+            if (!material) continue;
+            classes++;
+            if (!walked.nothing(material)) continue;
+            const uint32_t n = (uint32_t)share(material, i);
+            empty++;
+            jobs += n;
+            left += n - (uint32_t)partsOf(material, i);
+        }
+        pc_stat_add(s_nClasses.classes, classes);
+        pc_stat_add(s_nClasses.empty, empty);
+        pc_stat_add(s_nClasses.jobs, jobs);
+        pc_stat_add(s_nClasses.left, left);
+    }
     int32_t parts = 0;
     for (uint32_t i = 0; i < kMaterialCount; i++)
         if (const Addr material = materialAt(i)) parts += partsOf(material, i);
@@ -366,7 +461,7 @@ bool materials_submit(ppu_context* c)
         const Addr material = materialAt(i);
         if (!material) continue;
         Addr extra = 0;
-        if (load8(material + 0x1FC) || load8(material + 0x2C0)) {
+        if (copies(material)) {
             c->gpr[3] = material; c->gpr[4] = load32(self);
             call(c, method(material, 0x14), 0x000B119C);
             c->gpr[3] = material;

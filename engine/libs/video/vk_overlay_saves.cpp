@@ -77,7 +77,7 @@
 static void pics_stop(void);          /* vk_overlay_savelist.inc */
 static void more_drop(void);
 extern "C" int vk_overlay_can_show(void);   /* vk_overlay.cpp */
-extern "C" void vk_overlay_notice_for(const char* text, double secs);
+extern "C" void vk_overlay_notice_kind(const char* text, double secs, int kind);   /* vk_overlay.h: 2 = whatever the player wants to see */
 
 /* CELL_MSGDIALOG_BUTTON_* (libs/system/cellMsgDialog.h) */
 enum { MD_BTN_YES = 1, MD_BTN_NO = 2, MD_BTN_OK = 1, MD_BTN_ESCAPE = 3 };
@@ -362,7 +362,8 @@ static void md_close(unsigned id)
     s_md_answer = NULL;
 }
 
-static void md_notice(const char* text) { if (text && *text) vk_overlay_notice_for(text, 4.0); }
+static void md_notice(const char* text) { if (text && *text) vk_overlay_notice_kind(text, 4.0, 2); }       /* the game's own words, a window of the system on the PS3 */
+static void sd_notice(const char* text, double secs) { vk_overlay_notice_kind(text, secs, 2); }            /* a save that could not be written */
 
 /* ---- the on-screen keyboard's provider (any guest thread) ----------------------- */
 static void os_decode(const char* s, std::vector<unsigned>& out)
@@ -506,7 +507,7 @@ extern "C" void vk_overlay_saves_attach(void)
     } else {
         g_ps3_savedlg.close = sd_close;
         g_ps3_savedlg.show = sd_show;
-        g_ps3_savedlg.notice = vk_overlay_notice_for;
+        g_ps3_savedlg.notice = sd_notice;
     }
     e = getenv("PS3_MSGDIALOG");
     if (e && e[0] == '0') {

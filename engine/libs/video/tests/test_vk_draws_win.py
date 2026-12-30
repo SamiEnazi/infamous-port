@@ -24,6 +24,9 @@ MODES = [("every draw where it stands", {"PS3_PC_DRAWS": "0"}),
          ("as data, a material's two pipelines apart", {"PS3_VK_VI_ONE": "0", "PS3_VK_PIPE_CANON": "0"}),
          ("where it stands, the idle texture units in the text", {"PS3_PC_DRAWS": "0", "PS3_PIPE_USED_UNITS": "0"}),
          ("as data, the idle texture units in the text", {"PS3_PIPE_USED_UNITS": "0"}),
+         ("where it stands, every clear a command of its own", {"PS3_PC_DRAWS": "0", "PS3_VK_CLEAR_LOAD": "0"}),
+         ("as data, every clear a command of its own", {"PS3_VK_CLEAR_LOAD": "0"}),
+         ("as data, clears by the pass behind them", {"PS3_VK_CLEAR_LOAD": "1"}),
          ("as data, no recipes: every pipeline at its draw", {"PS3RECOMP_VK_PIPE_RECIPES": "0", "PS3RECOMP_VK_PIPE_ASYNC": "0"})]
 
 LAMPS_WHOLE = {n for n, e in MODES if any(e.get(k) == "0" for k in ("PS3_PC_DRAWS", "PS3_PC_DRAWS_DIRECT", "PS3_PC_DRAWS_BOUNDS", "PS3_PC_DMERGE", "PS3RECOMP_VK_PIPE_ASYNC"))}

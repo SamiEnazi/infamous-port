@@ -51,6 +51,12 @@ whatever the time, for tests. The drawing side is the shared `[shcache]` in `rsx
 By the clock, not by pictures (`inf1_shadow_hold.h`): at 60 pictures a second every second one draws the map, at 144 every fifth, and a game that
 runs at 30 to 50 draws it in every picture, as before. So a slow PC never sees far shadows move less often than its own pictures would at 30.
 
+**But for PCs with few processors** (8 logical ones or fewer, `ps3_host_few_cpus`), which paid for a far map in every picture just because they were
+slow: `PS3_PC_SHADOW_FAR_SLOW=<n>` draws it in every second picture from n pictures a second on (34 there, 0 = off on every other PC), until the rule
+above takes over at 51. The far shadows of what moves are made 17 to 25 times a second then, about as often as with "Reduced"; the map is never older
+than one picture, 20 to 29 ms, which is what it is at 144 pictures a second as well. After a picture of more than 50 ms the next one draws it. A game
+held at 30 is left as it was. Host test only, not yet played.
+
 With the still maps a picture that draws the map lays the still casters and draws what moves on top (`inf1_shadowstill.c`, whose hooks come first
 and hand on to this file); the copy its readers get is kept. In the pictures between, nothing is done for the far cascade: no walk, no lists, no
 passes of its own, nothing laid. What the still maps do every other time (tiles ahead, older forms) goes by the maps drawn, not by pictures.
@@ -162,7 +168,7 @@ posed anew in every frame and are few (13 of 197 recorded pieces went to a shado
    has 432 places, up to 113 were used.
 4. The cascade's own kick gets a list with the moving things only. Its pass begins with a word that lays the still map into the depth
    buffer; they are drawn on top.
-5. In every other frame with little to do, up to four tiles nearest to the camera are made ahead, in the same way.
+5. In every other frame with little to do, up to four tiles nearest to the camera are made ahead, in the same way. (With few processors by the clock: "What can wait".)
 
 **The first map** is made beside the frames of the version above (or the game's), six tiles in each, and is used from the frame on in which nothing is
 missing. The same happens when more than 60 % of the tiles in sight are missing (another place in the world): the game's own frame costs as much then. So no
@@ -204,8 +210,25 @@ At 60 pictures a second, two runs of 60 s in each save, casters drawn in % of wh
 Before, the guard ("more than the game would have") had switched the kept maps off in three of these eight runs; now in none. What is left are mostly the older
 forms, 170 to 380 casters a frame in the far cascade.
 
-**Cascade 1** (3 - 9 m) can be kept too (`PS3_PC_SHADOW_STILL=3`): 30 to 66 casters instead of the game's 150 to 580. No difference in processor time could be
-measured, and its maps want 64 MB of video memory each, so it stays off.
+**What can wait** is most of what is left. Casters a frame in the same eight runs (means of all ten-second windows without a frame of the game's own):
+
+| cascade | tiles made ahead, older forms | what a tile in sight had to have | moving |
+|---|---|---|---|
+| far | 245 | 29 | 92 |
+| 2 | 78 | 5 | 23 |
+| 1 (runs with `PS3_PC_SHADOW_STILL=3`) | 31 | 4 | 4 |
+
+One and a half to two tiles in every frame, and each such block is a view of its own: a fit, a walk, draw lists, a pass, and a second one that stores
+it. `PS3_PC_SHADOW_STILL_LATER=<n>` does it n times a second at most, for all cascades together and in turns: 15 with few processors, 0 elsewhere
+(once for each cascade in every picture that draws it, as before). Of a cascade's shares two of three go to tiles ahead while there are any, the third
+to the oldest form in sight. At 40 pictures a second that is 15 blocks instead of up to 80. Nothing is missing meanwhile: a new form is drawn at once
+in any case, the older one stays beside it for longer (it did up to a minute already), and a tile that was not made ahead is made when it comes into
+sight. To be watched: how often a fast turn finds too many tiles empty ("too much new at once" in the log), which costs some frames of the game's own.
+
+**Cascade 1** (3 - 9 m) can be kept too (`PS3_PC_SHADOW_STILL=3`): 30 to 66 casters instead of the game's 150 to 580. No difference in processor time
+could be measured, and its maps want 64 MB of video memory each, so it stays off. Both can be different on a small PC: with the shadow maps at the
+PS3's size a map is 16 MB, and in those runs nearly every frame had a view of its own for a block that could wait, which goes by the clock there now.
+To be measured before it becomes the default anywhere. When it draws more than the game would, it alone is given up; the other two stay kept.
 
 ### How things enter and leave the still map
 
@@ -217,13 +240,13 @@ measured, and its maps want 64 MB of video memory each, so it stays off.
 | breaks, gets another model | 0x251BD0 writes another node; parts switched off: words +0x18, +0x1C of its block | comparison; the guard below |
 | streamed in, out | 0x250340 / 0x250230 mark the cell, 0x2520E0 makes its lists anew; the cell leaves the list | the cell's entries are compared (one in another slot is the same thing): new ones drawn once, tiles of lost ones anew |
 | hidden, shown | 0x112188, 0x112178 (block byte 0), 0x112148, 0x112058 (object bit 6) | taken out; drawn once |
-| other detail level, too far to be seen | the walk's distance tests | the same tests here, for each thing with the distance the camera has to travel before one can turn out differently; only then it is asked again. Its tiles hold both forms until they are drawn anew, two a frame (`PS3_PC_SHADOW_STILL_LATE=<tiles>`; 0: at once, to compare pictures) |
+| other detail level, too far to be seen | the walk's distance tests | the same tests here, for each thing with the distance the camera has to travel before one can turn out differently; only then it is asked again. The player's detail distance is in the camera's number that both read; when it changes, all things are asked again. Its tiles hold both forms until they are drawn anew, two a frame (`PS3_PC_SHADOW_STILL_LATE=<tiles>`; 0: at once, to compare pictures) |
 | the sun turns | light+0xB0, copied by 0x334D18 | the maps are of no use: the version above, until it stands still. Constant within every recording |
 | a writer without a hook | | a guard asks every thing again in turns, 40 a frame, and compares 8 chunks of the static cells a frame |
 
 ### Falling back
 
-- More casters drawn than the game would have (counted: draws of all things under the outline) over 600 frames: off, with a line in the log.
+- More casters drawn than the game would have (counted: draws of all things under the outline) over 600 frames: off, with a line in the log. (Cascade 1: only that one.)
 - The draw engine reports a map it did not have: the game's own way for 120 frames, then everything anew; five times: off.
 - The walk of the game lists over 1.6 times what is counted here: something is not among the things found, off.
 - The outline, the matrix, the scene's chain or a cell's list is not as described: the game's frame, or off, with a line in the log.

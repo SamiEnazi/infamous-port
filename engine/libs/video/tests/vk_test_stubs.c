@@ -14,7 +14,7 @@ F(vk_overlay_liveab_hud) F(vk_overlay_lowend_auto) F(vk_overlay_lowend_state) F(
 F(vk_overlay_notice_for) F(vk_overlay_notice_update) F(vk_overlay_poll) F(vk_overlay_shutdown)
 F(vk_overlay_swapchain_changed) F(vk_postfx_aa) F(vk_postfx_ahead_sources) F(vk_postfx_ahead_step) F(ps3_host_quit) F(vk_postfx_apply) F(vk_postfx_apply_split) F(vk_postfx_apply_window) F(vk_postfx_swapchain)
 F(vk_postfx_aspect_active) F(vk_postfx_compare_frame) F(vk_postfx_device_features) F(vk_postfx_frame)
-F(vk_postfx_frame_to) F(vk_postfx_fsr2) F(vk_postfx_fsr2_dead) F(vk_postfx_fsr2_set_max) F(vk_postfx_hud_after) F(vk_postfx_init)
+F(vk_postfx_frame_to) F(vk_postfx_frame_in) F(vk_postfx_src_serial) F(vk_postfx_any_picture) F(vk_postfx_fsr2) F(vk_postfx_fsr2_dead) F(vk_postfx_fsr2_set_max) F(vk_postfx_hud_after) F(vk_postfx_init)
 F(vk_postfx_motion) F(vk_postfx_motion_fresh) F(vk_postfx_motion_image) F(vk_postfx_motion_own) F(vk_postfx_out_rp) F(vk_postfx_reactive) F(vk_postfx_reactive_light)
 F(vk_postfx_render_scale_active) F(vk_postfx_set_resolved) F(vk_postfx_set_spatial_only)
 F(vk_postfx_sharpen_after) F(vk_postfx_shutdown) F(vk_postfx_smaat) F(vk_postfx_split_active) F(vk_postfx_steps)
@@ -55,6 +55,9 @@ unsigned pc_city_cull_settled(void) { return 0; }
 const void* pc_city_cull_view_now(void) { return 0; }
 int  pc_city_cull_vk_cull(const void* r, const void* v, unsigned n) { (void)r; (void)v; (void)n; return 0; }
 void pc_city_cull_vk_draw(const void* r, const void* v, unsigned n) { (void)r; (void)v; (void)n; }
+int  pc_city_cull_vk_again(const void* r, const void* v) { (void)r; (void)v; return 0; }
+int  pc_city_cull_vk_early(const void* r, const void* v) { (void)r; (void)v; return 0; }
+void pc_city_cull_vk_draw_early(const void* r, const void* v) { (void)r; (void)v; }
 int  pc_city_cull_vk_init(const void* d) { (void)d; return 0; }
 void pc_city_cull_vk_shutdown(void) { }
 int  pc_city_cull_vk_two_rounds(const void* r, const void* v) { (void)r; (void)v; return 0; }

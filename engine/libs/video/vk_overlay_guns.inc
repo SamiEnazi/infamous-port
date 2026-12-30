@@ -44,7 +44,7 @@ static void fp_poll(void)                                /* [first person] R3 or
     if (!(since > 0.0)) { since = t; return; }
     if (t - since < 25.0) return;
     hint = 0; set_value(V_FP, "%d", 0);
-    notice_for(g_ps3_pad_icons.source > 0 ? "New: first person. Click the right stick." : "New: first person. Press T.", 9.0);
+    notice_for(g_ps3_pad_icons.source > 0 ? "New: first person. Click the right stick." : "New: first person. Press T.", 9.0, VK_OV_NOTE_SELF);
 }
 static void guns_poll(double now)                        /* the window's thread, all the time */
 {

@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.dirname(HERE))
@@ -192,6 +193,13 @@ class Environment(Case):
             os.environ[k] = v
         self.assertEqual(vsenv._vcvars_env()["PORT_ODD_NAME"], odd)
         self.assertIsNotNone(vsenv._cached_env(bat))
+        with mock.patch.dict(os.environ, PORT_SOMEBODYS_KEY="kept by nobody"):      # what was there before stays out of the file
+            os.remove(vsenv.CACHE)
+            first = vsenv._vcvars_env()
+            with open(vsenv.CACHE, encoding="utf-8") as f:
+                self.assertNotIn("nobody", f.read())
+            up = lambda e: {k.upper(): v for k, v in e.items()}
+            self.assertEqual(up(first), up(vsenv._vcvars_env()))
         os.rename(self.p("vc14.1"), self.p("vc14.2"))
         self.assertIsNone(vsenv._cached_env(bat))
 

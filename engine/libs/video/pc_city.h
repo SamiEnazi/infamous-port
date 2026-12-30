@@ -157,6 +157,7 @@ void pc_city_src_attach(uint32_t instance_ea);
 void pc_city_src_detach(uint32_t instance_ea);
 void pc_city_src_switches(const uint32_t now[4]);    /* (first game) which parts of the town are loaded in detail: 128 bits, the first in now[0] bit 0 */
 uint32_t pc_city_src_joints(uint32_t* thing, uint32_t cap, uint32_t* watched);   /* (first game) things with a joint that moved alone */
+uint32_t pc_city_src_still_joints(uint32_t* watched);    /* (first game) joints of the things that never move: those that did leave the city */
 void pc_city_src_moves_off(uint32_t instance_ea);   /* (first game) it starts to move: the old path has it from the next generation on */
 void pc_city_src_touch(uint32_t instance_ea);
 void pc_city_src_moves(uint32_t n[2]);                  /* the play log: how many the game has put in / taken out so far */

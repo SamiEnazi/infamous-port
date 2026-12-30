@@ -4,6 +4,9 @@
  * targets, viewport, scissor, stencil reference, depth bias and clamp (s_eng_bound, s_e2). It records
  *     end the open pass | full barrier | cull | the pass again | draws                    a shadow map, the reflection
  *     ... the same, then | end the pass | full barrier | pyramid, cull | the pass | draws   the main camera's second round
+ *     end the open pass | full barrier | the pass again | draws       a further mark of the picture: its first one's cull had these parts, too
+ *     end the open pass | full barrier | cull | the pass again | near depth        where the picture's pass opens (PS3_PC_CITY_EARLYZ); its first mark
+ *                                                                                 then has no first cull
  * and leaves the pass open: a draw behind it continues it, nothing has to. The module records through its own entry points, so what
  * this file remembers of the command buffer (barriers, bound state, bind memos) is forgotten after it. */
 static int s_city_on;           /* pc_city_cull_vk_init succeeded */
@@ -61,10 +64,29 @@ static void vk_city_pass(void)
 }
 static void vk_city_record(void)
 {
-    if (vk_begin()) { pc_city_cull_not_drawn(s_ct.v.pass, "no command buffer"); return; }      /* ends the pass left open */
+    const int early = (s_ct.v.flags & CITY_VIEW_EARLY) != 0;
+    if (vk_begin()) { if (!early) pc_city_cull_not_drawn(s_ct.v.pass, "no command buffer"); return; }      /* ends the pass left open */
     s_ct.r.cmd = s_vk.cmd;
     s_ct.r.slot = s_fif_cur; s_ct.r.serial = g_vk_frame_serial;
+    s_ct.r.full_behind = 1;             /* (vk_city_forget, then vk_city_pass) */
+    if (early) {                        /* (depth-only programs read none of the classes' constants: those wait for the mark) */
+        vk_barrier_all();
+        const int any = pc_city_cull_vk_early(&s_ct.r, &s_ct.v);
+        vk_city_forget();
+        if (!any) return;
+        vk_city_pass();
+        pc_city_cull_vk_draw_early(&s_ct.r, &s_ct.v);
+        vk_city_forget();
+        return;
+    }
     cv_class_rows();
+    if (pc_city_cull_vk_again(&s_ct.r, &s_ct.v)) {
+        vk_city_forget();
+        vk_city_pass();
+        pc_city_cull_vk_draw(&s_ct.r, &s_ct.v, 0);
+        vk_city_forget();
+        return;
+    }
     const int two = pc_city_cull_vk_two_rounds(&s_ct.r, &s_ct.v);
     for (u32 round = (u32)two; round <= (two ? 2u : 0u); round++) {
         if (round == 2u) vk_begin();        /* the first round's pass ends: its depth is read now */
@@ -139,5 +161,5 @@ static void vk_eng_city_draw(void* user, const struct city_cull_view* v)
     if (s_city_on && !(v->flags & CITY_VIEW_NOTARGET)) cv_mark(v->pass, city_view_place(v));
     if (!s_city_on || !pc_city_cull_begin(v)) return;       /* nothing to draw for this mark */
     const char* const why = vk_city_try(v);
-    if (why) pc_city_cull_not_drawn(v->pass, why);
+    if (why && !(v->flags & CITY_VIEW_EARLY)) pc_city_cull_not_drawn(v->pass, why);
 }

@@ -11,6 +11,9 @@
 
 uint8_t* g_mem;
 int g_writes;
+static int s_plays;                             /* the player has had the camera (pc_playtime.c) */
+extern "C" int pc_playtime_plays(void) { return s_plays; }
+extern "C" { void (*ps3_play_line_more)(void); }
 
 namespace {
 
@@ -242,7 +245,12 @@ int main()
     set("energy", 1);
     energy(10, 20); frame();
     CHECK(vm_read32(HERO + 0xEB4) == 10);
-    vm_write32(kScenario, 0x180000); writeFloat(kPlayTimes + 4, 12.5f);
+    vm_write32(kScenario, 0x180000); frame(); CHECK(vm_read32(HERO + 0xEB4) == 10);          /* the title's own world */
+    s_plays = 1;                                                           /* a new game before its difficulty: what stands in memory, not what the save holds */
+    frame(); CHECK(vm_read32(HERO + 0xEB4) == 100 && vm_read32(HERO + 0xED4) == 200);
+    CHECK(!ps3_cheat_set(ps3_cheat_find("xp"), 5000)); frame(); CHECK(vm_read32(kState + XP) == 0);
+    s_plays = 0; energy(10, 20); frame(); CHECK(vm_read32(HERO + 0xEB4) == 10);
+    writeFloat(kPlayTimes + 4, 12.5f);
     const std::vector<uint8_t> before = save();
     vm_write32(kWorldChanges, 1); frame(); CHECK(vm_read32(HERO + 0xEB4) == 10);
     vm_write32(kWorldChanges, 0);

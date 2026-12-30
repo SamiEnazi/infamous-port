@@ -4,6 +4,7 @@ distribution, so it is built the same way everywhere, and what it builds runs wi
   tools-cache/cmake     CMake 3.31.3                        github.com/Kitware/CMake           52 MB
   tools-cache/ninja     Ninja 1.11.1                        github.com/ninja-build/ninja      0.1 MB
   tools-cache/llvm      LLVM 22.1.8 (clang, lld)            github.com/llvm/llvm-project       1.8 GB, what is kept of it 1 GB
+                        (and a stand-in for libxml2.so.2, which lld does not start without: tools/lld_xml.py)
   tools-cache/sysroot   the headers and start files of glibc 2.35, Linux 5.15 and GCC 12: Ubuntu 22.04's packages, 12 MB
   deps/                 SDL3 3.4.22 (built here from its source), the Vulkan headers 1.3.296, the source of glslang 15.1.0 (tools/build_deps.py)
   (tools-cache/python comes first: tools/setup.sh gets it, then runs this.)
@@ -31,6 +32,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 import fetch_tools as ft   # noqa: E402
 import linux_packages   # noqa: E402
+import lld_xml   # noqa: E402
 import port_paths   # noqa: E402
 from fetch_tools import CACHE, DEPS, DL, GH, Stop, say   # noqa: E402
 
@@ -93,7 +95,8 @@ libgl-dev 1.4.0-1 6cda0891ca38204ab3a9a2a9279ecb99989ab100d6e48101306efce28f0759
 libdecor-0-dev 0.1.0-3build1 cb343b184e06f54e2fee380a54efc801b38f95866c2b30395505ffe951083755 main/libd/libdecor-0
 """
 UBUNTU, LAUNCHPAD = "https://archive.ubuntu.com/ubuntu/pool/", "https://launchpad.net/ubuntu/+archive/primary/+files/"
-CFG = "--sysroot=<CFGDIR>/../../sysroot\n-static-libgcc\n"      # (CFGDIR: the port's folder can be moved, and have any name)
+# CFGDIR: the port's folder can be moved, and have any name. Our own linker always: a system may have none, and a step that names none asks for "ld"
+CFG = "--sysroot=<CFGDIR>/../../sysroot\n-fuse-ld=lld\n-static-libgcc\n"
 
 PYCRYPTO = dict(label="pycryptodome 4.3.0", name="pycryptodome-4.3.0-cp39-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", size=2996511,
                 sha256="96bf142ef25544a221a2b4a8f5d449cb07c1736be71b4ea057749318a2cd402c",
@@ -193,6 +196,52 @@ def write_cfg(llvm):
             f.write(text)
 
 
+def tools_start(programs):
+    """Every downloaded tool started once, before the long work: a library that this system lacks is named here and not by a failed build"""
+    for p in programs:
+        try:
+            r = subprocess.run([p, "--version"], capture_output=True, text=True, errors="replace")
+            said = "" if not r.returncode else (r.stderr + r.stdout).strip() or f"it ended with {r.returncode}"
+        except OSError as e:
+            said = str(e)
+        if said:
+            raise Stop(f"{os.path.basename(p)}, a downloaded build tool, does not start on this system: {said[-300:]}")
+
+
+def compiler_works(llvm):
+    """A small program in C and one in C++, compiled, linked and started: what every later step does, tried before the first long one"""
+    at = os.path.join(CACHE, "try")
+    ft.fresh(at)
+    for name, end, text in (("clang", "c", "#include <stdio.h>\nint main(void) { puts(\"works\"); return 0; }\n"),
+                            ("clang++", "cpp", "#include <iostream>\n#include <vector>\nint main() { std::vector<int> v(3, 1); std::cout << \"works\" << std::endl; return (int)v.size() - 3; }\n")):
+        source, program = os.path.join(at, "try." + end), os.path.join(at, "try-" + end)
+        with open(source, "w", newline="\n") as f:
+            f.write(text)
+        for cmd in ([os.path.join(llvm, "bin", name), "-O2", source, "-o", program], [program]):
+            try:
+                r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
+            except OSError as e:
+                raise Stop(f"a program that was just compiled does not start in this folder ({e}). Is the drive mounted without the right to run programs?")
+            if r.returncode:
+                raise Stop("the downloaded compiler does not work on this system: " + why(r, "compiler"))
+        if r.stdout.strip() != "works":
+            raise Stop("a program that was just compiled does not work on this system")
+    ft.remove_tree(at)
+
+
+def why(r, name):
+    """What went wrong in a failed step: the lines that say so, short enough to read. All of it goes to work/logs/<name>.log"""
+    said = (r.stdout + r.stderr).strip()
+    logs = os.path.join(port_paths.ROOT, "work", "logs")
+    os.makedirs(logs, exist_ok=True)
+    with open(os.path.join(logs, name + ".log"), "w", encoding="utf-8", errors="replace") as f:
+        f.write(said + "\n")
+    at = said.find("\nFAILED:") + 1                      # (steps that went well may speak of errors, too: wayland-scanner does)
+    lines = [x.strip() for x in said[at:].split("\n") if x.strip()]
+    told = [x for x in lines if "error" in x.lower() and len(x) < 400] or [x[-300:] for x in lines[-3:]]
+    return " | ".join(told[:3]) + f" (all of it: work/logs/{name}.log)"
+
+
 # ---------------------------------------------------------------- SDL3
 
 SDL_TO = os.path.join(DEPS, "SDL3-linux")
@@ -211,6 +260,26 @@ def sdl_has(library):
     with open(library, "rb") as f:
         b = f.read()
     return [w for n, w in SDL_NAMES.items() if n.encode() in b]
+
+
+# where a part of SDL3 lies in its source, and the switch that leaves it out
+SDL_PARTS = (("/video/wayland/", "WAYLAND"), ("wayland-generated-protocols", "WAYLAND"), ("/video/x11/", "X11"), ("/video/kmsdrm/", "KMSDRM"), ("/video/openvr/", "OPENVR"),
+             ("/audio/pipewire/", "PIPEWIRE"), ("/audio/pulseaudio/", "PULSEAUDIO"), ("/audio/alsa/", "ALSA"), ("/audio/jack/", "JACK"), ("/audio/sndio/", "SNDIO"),
+             ("/audio/dsp/", "OSS"), ("/camera/", "CAMERA"), ("/io/io_uring/", "LIBURING"), ("/core/linux/SDL_ibus", "IBUS"), ("/core/linux/SDL_fcitx", "IBUS"))
+
+
+def sdl_without(said, off):
+    """The parts of SDL3 that did not compile (this system's own headers may be newer than SDL3 knows): the switches that leave them out, []
+    when that is no way out. said: the build's words; off: the switches there are"""
+    failed = [x for x in said.split("\n") if x.startswith("FAILED:")]
+    out = []
+    for x in failed:
+        part = next((s for w, s in SDL_PARTS if w in x), None)
+        if part is None or f"-DSDL_{part}=OFF" in off:
+            return []
+        if f"-DSDL_{part}=OFF" not in out:
+            out.append(f"-DSDL_{part}=OFF")
+    return [] if {"-DSDL_X11=OFF", "-DSDL_WAYLAND=OFF"} <= set(off + out) else out
 
 
 def plain_link(folder):
@@ -259,23 +328,32 @@ def build_sdl3(cmake, ninja, llvm):
                "-DSDL_TESTS=OFF", "-DSDL_EXAMPLES=OFF", "-DSDL_DEPS_SHARED=ON", "-DSDL_RPATH=OFF", "-DPKG_CONFIG_EXECUTABLE=" + pkg,
                "-DCMAKE_INCLUDE_PATH=" + dev + "/usr/include", "-DCMAKE_LIBRARY_PATH=" + dev + "/usr/lib/x86_64-linux-gnu"]
         cmd += ["-DWAYLAND_SCANNER=" + scan] if scan else []
-        # SDL3 stops at a part of X11 that this PC has no library for and names the switch that leaves it out
         off = []
         while True:
-            r = subprocess.run(cmd + off, env=env, capture_output=True, text=True, errors="replace")
+            # SDL3 stops at a part of X11 that this PC has no library for and names the switch that leaves it out
+            while True:
+                r = subprocess.run(cmd + off, env=env, capture_output=True, text=True, errors="replace")
+                if not r.returncode:
+                    break
+                said = (r.stdout + r.stderr)
+                words = said[said.find("CMake Error"):].replace("\n", " ").split()
+                more = next((w.strip("'\".,()") for w in words if w.lstrip("'\"(").startswith("-DSDL_") and "=OFF" in w), "")
+                if not more or more in off or len(off) > 20:
+                    raise Stop("SDL3 could not be set up: " + why(r, "sdl3"))
+                off.append(more)
+                ft.fresh(build)
+            r = subprocess.run([cmake, "--build", build, "-j", os.environ.get("PORT_JOBS") or str(os.cpu_count() or 4), "--", "-k", "0"], env=env, capture_output=True, text=True, errors="replace")
             if not r.returncode:
                 break
-            said = (r.stdout + r.stderr)
-            words = said[said.find("CMake Error"):].replace("\n", " ").split()
-            more = next((w.strip("'\".,()") for w in words if w.lstrip("'\"(").startswith("-DSDL_") and "=OFF" in w), "")
-            if not more or more in off or len(off) > 20:
-                raise Stop("SDL3 could not be set up: " + " ".join(said.strip().split("\n")[-6:]))
-            off.append(more)
+            told, without = why(r, "sdl3"), sdl_without(r.stdout + r.stderr, off)
+            if not without:
+                raise Stop("SDL3 could not be built: " + told)
+            say("SDL3 is built without " + ", ".join(w[len("-DSDL_"):-len("=OFF")] for w in without) + ", which does not compile on this PC: " + told)
+            off += without
             ft.fresh(build)
-        for c in ([cmake, "--build", build, "-j", os.environ.get("PORT_JOBS") or str(os.cpu_count() or 4)], [cmake, "--install", build]):
-            r = subprocess.run(c, env=env, capture_output=True, text=True, errors="replace")
-            if r.returncode:
-                raise Stop("SDL3 could not be built: " + " ".join((r.stdout + r.stderr).strip().split("\n")[-6:]))
+        r = subprocess.run([cmake, "--install", build], env=env, capture_output=True, text=True, errors="replace")
+        if r.returncode:
+            raise Stop("SDL3 could not be installed: " + why(r, "sdl3"))
         has = sdl_has(os.path.join(inst, "lib", "libSDL3.so.0"))
         if not {"X11", "Wayland"} & set(has):
             raise Stop("SDL3 was built without a way to a window: this PC has neither X11's nor Wayland's library")
@@ -357,6 +435,9 @@ def main():
     llvm = port_paths.get("llvm")
     if not port_paths.configured("llvm"):
         write_cfg(llvm)
+        lld_xml.put_beside(llvm)
+        tools_start([os.path.join(llvm, "bin", n) for n in ("clang", "ld.lld", "llvm-ar")] + [port_paths.get("cmake"), port_paths.get("ninja")])
+        compiler_works(llvm)
     if "sdl3" in need:
         build_sdl3(port_paths.get("cmake"), port_paths.get("ninja"), llvm)
     pycrypto()

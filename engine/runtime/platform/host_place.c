@@ -549,9 +549,10 @@ void ps3_host_place_self_once(int role)
 }
 int ps3_host_place_rsx_sibling(void) { return 0; }   /* (deck) Linux rsxcore only */
 int ps3_host_place_main_live(int mode) { (void)mode; return 0; }
+int ps3_host_low_power(void) { return 0; }           /* only Linux asks */
 
 #else  /* !_WIN32 */
-void ps3_host_place_driver(void* thread) { (void)thread; }
+void ps3_host_place_driver(void* thread) { (void)thread; }     /* it has the level of the picture's thread that made it; the jobs' go below (jobs_lower) */
 #include <stdlib.h>
 #include <unistd.h>
 #ifdef __linux__
@@ -659,10 +660,88 @@ int ps3_host_few_cpus(void)
 }
 #ifdef __linux__
 #include <dirent.h>
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/resource.h>
 #include <sys/syscall.h>
+
+/* ---- is this a handheld, or a PC with little power (host_budget.h; PS3_LOW_POWER=0/1 forces the answer) ---- */
+static int sys_line(const char* path, char* out, int cap)       /* the first line of a file of /sys; 0 = there is none */
+{
+    FILE* f = fopen(path, "r");
+    if (!f) return 0;
+    const int ok = fgets(out, cap, f) != NULL;
+    fclose(f);
+    if (ok) out[strcspn(out, "\n")] = 0;
+    return ok;
+}
+static int has_battery(void)
+{
+    DIR* d = opendir("/sys/class/power_supply");
+    if (!d) return 0;
+    int found = 0;
+    for (struct dirent* de; !found && (de = readdir(d)) != NULL;) {
+        char p[320], s[32];
+        if (de->d_name[0] == '.') continue;
+        snprintf(p, sizeof p, "/sys/class/power_supply/%s/type", de->d_name);
+        if (!sys_line(p, s, sizeof s) || strcmp(s, "Battery") != 0) continue;
+        snprintf(p, sizeof p, "/sys/class/power_supply/%s/scope", de->d_name);      /* "Device": a controller's or a mouse's */
+        found = !sys_line(p, s, sizeof s) || strcmp(s, "Device") != 0;
+    }
+    closedir(d);
+    return found;
+}
+int ps3_host_low_power(void)
+{
+    static int s_low = -1;
+    int v = __atomic_load_n(&s_low, __ATOMIC_ACQUIRE);
+    if (v >= 0) return v;
+    char s[64];
+    int watts = 0;
+    const int handheld = (sys_line("/sys/devices/virtual/dmi/id/board_vendor", s, sizeof s) && !strcmp(s, "Valve")) ||      /* as tools/start_linux.py */
+                         (sys_line("/sys/devices/virtual/dmi/id/chassis_type", s, sizeof s) && atoi(s) == 11);              /* SMBIOS: "Hand Held" */
+    const int battery = has_battery();
+    if (sys_line("/sys/class/powercap/intel-rapl:0/constraint_0_power_limit_uw", s, sizeof s)) {
+        const long long w = atoll(s) / 1000000;
+        watts = w < 0 ? 0 : w > 9999 ? 9999 : (int)w;           /* (boards that set no limit say thousands) */
+    }
+    const char* e = getenv("PS3_LOW_POWER");
+    const int forced = e && *e;
+    v = forced ? atoi(e) != 0 : host_budget_low_power(handheld, battery, watts);
+    if (__atomic_exchange_n(&s_low, v, __ATOMIC_ACQ_REL) < 0)
+        fprintf(stderr, "[place] low power: %s (handheld %s, battery %s, the processor's limit %d W%s)\n", v ? "yes" : "no",
+                handheld ? "yes" : "no", battery ? "yes" : "no", watts, forced ? "; forced by PS3_LOW_POWER" : watts ? "" : " = not known");
+    return v;
+}
+
+/* PS3_PLACE_PRIO here: the picture's threads (main, the two RSX threads, the driver's) go before those that run jobs, as on Windows and by
+ * the same rule (scarce cores). Raising a thread is refused without rights, lowering is not: so each thread that runs jobs goes
+ * PS3_PLACE_NICE steps down (3). Both wanting the same processor, one of the picture's then gets two thirds of it, and it mostly
+ * goes first when it wakes. The background threads ask for more (THREAD_PRIORITY_BELOW_NORMAL: 5) and so stay behind the jobs.
+ * There is no way back up, and a thread starts with the level of the one that makes it: so the game's own threads are left alone, one of
+ * them may start a timer or the sound. */
+static void jobs_lower(void)
+{
+    static int s_steps = -1;
+    int n = __atomic_load_n(&s_steps, __ATOMIC_ACQUIRE);
+    if (n < 0) {
+        const char *p = getenv("PS3_PLACE_PRIO"), *d = getenv("PS3_PLACE_NICE");
+        n = !((p && *p) ? atoi(p) > 0 : ps3_host_core_scarce()) ? 0 : (d && *d) ? atoi(d) : 3;
+        n = n < 0 ? 0 : n > 19 ? 19 : n;
+        if (__atomic_exchange_n(&s_steps, n, __ATOMIC_ACQ_REL) < 0 && n)
+            fprintf(stderr, "[place] the threads that run jobs stand %d steps below the picture's (PS3_PLACE_PRIO=0: beside them; PS3_PLACE_NICE)\n", n);
+    }
+    if (!n) return;
+    /* the first thread's level is what the player started the game with; -1 can be a level, too, so nothing is asked of errno but these two */
+    errno = 0;
+    const int base = getpriority(PRIO_PROCESS, (id_t)getpid()), now = getpriority(PRIO_PROCESS, 0);      /* 0 = this thread */
+    const int want = base + n > 19 ? 19 : base + n;
+    if (errno || now >= want) return;
+    if (setpriority(PRIO_PROCESS, 0, want) != 0) fprintf(stderr, "[place] a thread that runs jobs stays at level %d: %s\n", now, strerror(errno));
+}
+
 /* PS3_CPU_PLACE=rsxcore (Linux): the RSX thread runs alone on the first hardware thread of the last core
  * (its sibling stays idle); every other thread of the process runs on the other cores. Measured on the
  * Steam Deck (4 cores / 8 threads, 7 busy game threads; 2026-11-16, city street, external taskset): 30.5 ->
@@ -811,6 +890,7 @@ void ps3_host_place_self(int role)
         else snprintf(nm, sizeof nm, "%s", role == PS3_PLACE_MAIN ? "ps3-main" : "ps3-rsx");
         pthread_setname_np(pthread_self(), nm);
     }
+    if (!t_placed && role == PS3_PLACE_SPU) jobs_lower();
     t_placed = 1;
     if (!s_pl_mode) return;
     if (role == PS3_PLACE_RSX) {
@@ -891,6 +971,7 @@ void ps3_host_name_self(const char* nm) { (void)nm; }
 void ps3_host_place_self_once(int role) { (void)role; }
 int ps3_host_place_rsx_sibling(void) { return 0; }
 int ps3_host_place_main_live(int mode) { (void)mode; return 0; }
+int ps3_host_low_power(void) { return 0; }
 #endif
 #endif
 

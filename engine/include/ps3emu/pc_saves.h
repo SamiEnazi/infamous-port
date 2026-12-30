@@ -75,6 +75,8 @@ double pc_playtime(void);
 void pc_playtime_frame(void);
 /* The same for a title that knows its own clock: runs = it goes, world = a game is loaded. Main thread, once a frame */
 void pc_playtime_title(int runs, int world);
+/* 1 = a game is loaded and the player has had the camera in it: no title screen, also in the first minutes of a new game */
+int  pc_playtime_plays(void);
 /* Quick saves on the disk since the program started: it has grown = the last one is done */
 int  ps3_savedata_quick_count(void);
 /* 1 = there is a save folder of that name with a STATE in it */

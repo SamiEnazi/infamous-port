@@ -4,7 +4,7 @@ build the port; tools/port_paths.py finds every tool).
   - The portable MSVC + Windows SDK in tools-cache (tools/fetch_tools.ps1), when they are there:
     INCLUDE, LIB and PATH set here, the way portable-msvc's setup script does. No vcvars64.bat.
     With PORT_ONLY_CACHE=1, PATH holds only the tools-cache tools and Windows' own folders.
-  - Else the vcvars64.bat of a Visual Studio that was set on purpose (tools/port_paths.py; cached in build/vsenv.json).
+  - Else the vcvars64.bat of a Visual Studio that was set on purpose (tools/port_paths.py; what it changes is kept in build/vsenv.json).
 
     from vsenv import vs_env; subprocess.run([...], env=vs_env())
     python tools/vsenv.py run <program> [args...]     runs one program in that environment
@@ -73,19 +73,27 @@ def rc_compiler():
 
 def _cached_env(vcvars):
     """The environment kept from the last time, while it still holds: the same Visual Studio, its folders still there (an update
-    of Visual Studio puts the compiler in a folder of another version and leaves vcvars64.bat as it was), the same user."""
+    of Visual Studio puts the compiler in a folder of another version and leaves vcvars64.bat as it was), the same user.
+    The file holds only what vcvars64.bat changed. It was a copy of everything once, and somebody's keys and tokens may be in there:
+    a file without "__user" is one of those, and is written anew."""
     try:
         with open(CACHE, encoding="utf-8") as f:
-            env = json.load(f)
-        if os.path.getmtime(CACHE) <= os.path.getmtime(vcvars) or env.pop("__vcvars", None) != vcvars:
+            changed = json.load(f)
+        if os.path.getmtime(CACHE) <= os.path.getmtime(vcvars) or changed.pop("__vcvars", None) != vcvars or \
+                changed.pop("__user", "") != os.environ.get("USERPROFILE"):
             return None
     except (OSError, ValueError):
         return None
-    up = {k.upper(): v for k, v in env.items()}
-    dirs = [up.get("VCTOOLSINSTALLDIR", "")] + [d for d in up.get("INCLUDE", "").split(";") if d]
-    if up.get("USERPROFILE") != os.environ.get("USERPROFILE") or not all(map(os.path.isdir, dirs)):
+    up = {k.upper(): v for k, v in changed.items()}
+    if not all(map(os.path.isdir, [up.get("VCTOOLSINSTALLDIR", "")] + [d for d in up.get("INCLUDE", "").split(";") if d])):
         return None
-    return env
+    return dict({k: v for k, v in os.environ.items() if k.upper() not in up}, **changed)
+
+
+def _changed(env):
+    """What of env is not in this program's own environment, or is there with another value"""
+    own = {k.upper(): v for k, v in os.environ.items()}
+    return {k: v for k, v in env.items() if own.get(k.upper()) != v}
 
 
 def _vcvars_env():
@@ -100,7 +108,7 @@ def _vcvars_env():
         if any(k.upper() == "VCTOOLSINSTALLDIR" for k in env):          # (else Visual Studio is half there: nothing to keep)
             os.makedirs(os.path.dirname(CACHE), exist_ok=True)
             with open(CACHE, "w", encoding="utf-8") as f:
-                json.dump(dict(env, __vcvars=vcvars), f)
+                json.dump(dict(_changed(env), __vcvars=vcvars, __user=os.environ.get("USERPROFILE")), f)
     return env
 
 

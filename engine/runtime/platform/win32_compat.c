@@ -5,13 +5,19 @@
  * units. See the header for the contract of each function; this file is about
  * how they are kept correct.
  *
- * One lock, s_lock, guards every waitable object. That is what makes
- * WaitForMultipleObjects(bWaitAll) mean what Win32 says it means -- either all
- * of the objects are consumed together or none is -- without a lock-ordering
- * scheme across objects. Each object has its own condition variable, used with
- * that shared mutex, so a SetEvent wakes only the threads waiting on that
- * event; a separate condition variable serves multi-object waiters, and every
- * state change broadcasts it only while such a waiter exists.
+ * On Linux every waitable object has a futex word of its own ("The objects'
+ * own words" below): what is waited for is changed and taken by one atomic
+ * operation, without a lock, and only who waits for that object is woken.
+ *
+ * Elsewhere, and with PS3_FUTEX_EVENTS=0, one lock, s_lock, guards every
+ * waitable object. That is what makes WaitForMultipleObjects(bWaitAll) mean
+ * what Win32 says it means -- either all of the objects are consumed together
+ * or none is -- without a lock-ordering scheme across objects. Each object has
+ * its own condition variable, used with that shared mutex, so a SetEvent wakes
+ * only the threads waiting on that event; a separate condition variable serves
+ * multi-object waiters, and every state change broadcasts it only while such a
+ * waiter exists. The thread table and what belongs to a thread's record are
+ * under s_lock either way.
  *
  * Threads are created detached and tracked by a reference-counted object: one
  * reference belongs to the handle, one to the running thread, and whichever
@@ -85,6 +91,14 @@ enum { OBJ_EVENT = 1, OBJ_SEMAPHORE, OBJ_THREAD, OBJ_TIMER, OBJ_SNAPSHOT };
 #define OBJ_MAGIC 0x57333234u   /* 'W324' */
 
 typedef struct ps3_obj {
+#if defined(__linux__)
+    /* The object's own word. This first cache line stays what it is when the object is closed and used again: see obj_new_words. */
+    uint32_t           word;           /* event: 1 = set; semaphore: its count; thread: 1 = ended; timer: a number that moves when it is set */
+    uint32_t           sleepers;       /* threads asleep on `word` or about to be */
+    struct multi_link* multis;         /* threads that wait for this object among others */
+    struct ps3_obj*    next_free;
+    pthread_mutex_t    lk;             /* guards the list `multis` and a timer's times */
+#endif
     uint32_t       magic;
     int            kind;
     int            refs;
@@ -135,9 +149,53 @@ static ps3_obj*        s_threads;                 /* the thread table head */
 
 static _Thread_local ps3_obj* t_current_thread;   /* set by the trampoline */
 
+#if defined(__linux__)
+/* An object with a word is never given back to the C library, only used again, and the oldest first. Reason: the thread that waits
+ * may see the event set, go on and close it while the one that set it is still inside SetEvent and about to look for sleepers.
+ * Windows' kernel holds the object for that long; here the look falls on a closed object, or a new one in its place, and the worst
+ * it does is to wake somebody who looks and sleeps on. For the same reason the lock and the two fields it looks at are not cleared:
+ * without anybody waiting they are empty by themselves. */
+enum { FREE_KEPT = 32 };
+static ps3_obj *s_free_first, *s_free_last;       /* under s_lock */
+static int      s_free_count;
+static int      s_words;                          /* fixed by the first object */
+static pthread_once_t s_words_once = PTHREAD_ONCE_INIT;
+
+static void words_init(void)
+{
+    const char* const e = getenv("PS3_FUTEX_EVENTS");
+    s_words = !(e && *e == '0');
+}
+static ps3_obj* obj_new_words(void)
+{
+    ps3_obj* o = NULL;
+    pthread_mutex_lock(&s_lock);
+    if (s_free_count > FREE_KEPT) {
+        o = s_free_first;
+        s_free_first = o->next_free;
+        s_free_count--;
+    }
+    pthread_mutex_unlock(&s_lock);
+    if (!o) {
+        if (posix_memalign((void**)&o, 64, (sizeof *o + 63) & ~(size_t)63)) return NULL;
+        memset(o, 0, sizeof *o);
+        pthread_mutex_init(&o->lk, NULL);
+        return o;
+    }
+    __atomic_store_n(&o->word, 0, __ATOMIC_SEQ_CST);
+    memset((char*)o + offsetof(ps3_obj, magic), 0, sizeof *o - offsetof(ps3_obj, magic));
+    return o;
+}
+#endif
+
 static ps3_obj* obj_new(int kind)
 {
+#if defined(__linux__)
+    pthread_once(&s_words_once, words_init);
+    ps3_obj* o = s_words ? obj_new_words() : (ps3_obj*)calloc(1, sizeof *o);
+#else
     ps3_obj* o = (ps3_obj*)calloc(1, sizeof *o);
+#endif
     if (!o) { SetLastError(ERROR_NOT_ENOUGH_MEMORY); return NULL; }
     o->magic = OBJ_MAGIC;
     o->kind  = kind;
@@ -154,10 +212,10 @@ static ps3_obj* obj_of(HANDLE h)
     return o->magic == OBJ_MAGIC ? o : NULL;
 }
 
-/* Call with s_lock held. */
+/* Call with s_lock held. (The count itself is atomic: a wait by the object's word takes its reference without the lock.) */
 static void obj_release_locked(ps3_obj* o)
 {
-    if (--o->refs > 0) return;
+    if (__atomic_sub_fetch(&o->refs, 1, __ATOMIC_ACQ_REL) > 0) return;
     if (o->kind == OBJ_THREAD) {
         for (ps3_obj** p = &s_threads; *p; p = &(*p)->thr_next)
             if (*p == o) { *p = o->thr_next; break; }
@@ -168,7 +226,30 @@ static void obj_release_locked(ps3_obj* o)
     free(o->snap_tids);
     o->magic = 0;
     pthread_cond_destroy(&o->cv);
+#if defined(__linux__)
+    if (s_words) {
+        o->next_free = NULL;
+        if (s_free_count++) s_free_last->next_free = o;
+        else s_free_first = o;
+        s_free_last = o;
+        return;
+    }
+#endif
     free(o);
+}
+/* Call without s_lock. */
+static void obj_release(ps3_obj* o)
+{
+#if defined(__linux__)
+    if (s_words && o->kind != OBJ_THREAD) {      /* (a thread's record is also found through the table: under the lock) */
+        int n = __atomic_load_n(&o->refs, __ATOMIC_RELAXED);
+        while (n > 1)
+            if (__atomic_compare_exchange_n(&o->refs, &n, n - 1, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    }
+#endif
+    pthread_mutex_lock(&s_lock);
+    obj_release_locked(o);
+    pthread_mutex_unlock(&s_lock);
 }
 
 /* Something a waiter might be waiting for changed. Call with s_lock held. */
@@ -275,6 +356,225 @@ static unsigned long long deadline_from_ms(DWORD ms)
     return ms == INFINITE ? 0ull : mono_ns() + (unsigned long long)ms * 1000000ull;
 }
 
+/* ---------------------------------------------------------------------------
+ * The objects' own words (Linux; PS3_FUTEX_EVENTS=0: the shared lock, as before)
+ *
+ * Whoever changes an object changes its word by one atomic operation and then looks whether anybody sleeps. Whoever waits says so
+ * first (`sleepers`, or a place in `multis`), then looks at the word, then has the kernel compare it once more as it puts the thread
+ * to sleep. All of it is in one order for all threads (SEQ_CST): either the one who waits sees the change, or the one who made it
+ * sees who waits. So no wake-up is lost, and with nobody there a SetEvent is one atomic operation and two looks.
+ *
+ * Being woken gives nothing yet: the thread takes what is there (word_take) or sleeps on, also when its time is over, it looks once
+ * more before it says so. A wake-up can therefore not get lost with a thread that gives up.
+ *
+ * Who waits for several objects sleeps on a word of its own, the bell, and hangs a link on each of them; only these ring it.
+ * To take all of several objects or none, the thread keeps them for a moment (HELD, in the order of their addresses, so that two
+ * such threads cannot stand in each other's way). Whoever wants to take one of them meanwhile steps aside until it is let go;
+ * SetEvent, ResetEvent and ReleaseSemaphore do not wait for it.
+ *
+ * A thread stopped by SuspendThread may be in the middle of this, as it may be inside malloc: whoever stops one must not wait for
+ * or signal anything that thread uses before it lets it go on.
+ * -----------------------------------------------------------------------*/
+#if defined(__linux__)
+#ifndef WAIT_HERE
+#define WAIT_HERE() ((void)0)         /* a test stops threads here for a while */
+#endif
+#define HELD 0x80000000u              /* a semaphore counts to 0x7FFFFFFF at most */
+enum { MOST = 64 };                   /* MAXIMUM_WAIT_OBJECTS */
+
+typedef struct multi_link { struct multi_link* next; uint32_t* bell; } multi_link;
+
+/* Asleep while *at is `was`, until `until` (CLOCK_MONOTONIC, 0 = for ever). 0 = the time is over. */
+static int futex_sleep(uint32_t* at, uint32_t was, unsigned long long until, uint32_t mask)
+{
+    struct timespec ts = { (time_t)(until / 1000000000ull), (long)(until % 1000000000ull) };
+    return !(syscall(SYS_futex, at, FUTEX_WAIT_BITSET_PRIVATE, was, until ? &ts : NULL, NULL, mask) == -1 && errno == ETIMEDOUT);
+}
+/* The kernel never reads or writes the address, it only compares it: it may be gone by now. */
+static void futex_wake(uint32_t* at, int most) { syscall(SYS_futex, at, FUTEX_WAKE_PRIVATE, most, NULL, NULL, 0); }
+
+static void multis_ring(ps3_obj* o)
+{
+    uint32_t* bells[16];
+    int n = 0;
+    pthread_mutex_lock(&o->lk);
+    for (multi_link* l = o->multis; l; l = l->next)
+        if (!__atomic_exchange_n(l->bell, 1, __ATOMIC_SEQ_CST)) {
+            if (n < 16) bells[n++] = l->bell;
+            else futex_wake(l->bell, 1);
+        }
+    pthread_mutex_unlock(&o->lk);
+    WAIT_HERE();
+    while (n) futex_wake(bells[--n], 1);
+}
+/* The word has changed for the better. */
+static void word_wake(ps3_obj* o, int most)
+{
+    WAIT_HERE();
+    if (__atomic_load_n(&o->sleepers, __ATOMIC_SEQ_CST)) futex_wake(&o->word, most);
+    if (__atomic_load_n(&o->multis, __ATOMIC_SEQ_CST)) multis_ring(o);
+}
+static void word_set(ps3_obj* o)
+{
+    const int most = o->manual ? INT_MAX : 1;
+    /* Set already: whoever set it has woken somebody or is about to, and nobody has taken it yet. */
+    if (__atomic_fetch_or(&o->word, 1u, __ATOMIC_SEQ_CST) & 1u) return;
+    word_wake(o, most);
+}
+
+static int timer_take(ps3_obj* o, unsigned long long* due)
+{
+    pthread_mutex_lock(&o->lk);
+    const unsigned long long now = mono_ns();
+    const int yes = obj_signaled_locked(o, now);
+    if (yes) obj_consume_locked(o, now);
+    else *due = obj_next_due_locked(o);
+    pthread_mutex_unlock(&o->lk);
+    return yes;
+}
+/* Take what a wait for this object takes, if it is there. For a timer that is not due yet *due says when. */
+static int word_take(ps3_obj* o, unsigned long long* due)
+{
+    if (o->kind == OBJ_TIMER) return timer_take(o, due);
+    uint32_t v = __atomic_load_n(&o->word, __ATOMIC_SEQ_CST);
+    for (;;) {
+        if (v & HELD) { sched_yield(); v = __atomic_load_n(&o->word, __ATOMIC_SEQ_CST); continue; }
+        if (!v) return 0;
+        if (o->kind == OBJ_THREAD || (o->kind == OBJ_EVENT && o->manual)) return 1;
+        if (__atomic_compare_exchange_n(&o->word, &v, v - 1, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) return 1;
+    }
+}
+
+static unsigned long long sooner(unsigned long long a, unsigned long long b) { return !a || (b && b < a) ? b : a; }    /* 0 = never */
+
+static DWORD word_wait(ps3_obj* o, DWORD ms)
+{
+    unsigned long long due = 0;
+    if (word_take(o, &due)) return WAIT_OBJECT_0;
+    if (!ms) return WAIT_TIMEOUT;
+    const unsigned long long deadline = deadline_from_ms(ms);
+    DWORD result = WAIT_OBJECT_0;
+    __atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED);      /* the object must outlive the wait even if closed meanwhile */
+    __atomic_add_fetch(&o->sleepers, 1, __ATOMIC_SEQ_CST);
+    for (;;) {
+        WAIT_HERE();
+        /* asleep on 0, "not there", whatever the word was a moment ago; a timer's is read before its times */
+        const uint32_t was = o->kind == OBJ_TIMER ? __atomic_load_n(&o->word, __ATOMIC_SEQ_CST) : 0u;
+        due = 0;
+        if (word_take(o, &due)) break;
+        WAIT_HERE();
+        const unsigned long long until = sooner(deadline, due);
+        if (!futex_sleep(&o->word, was, until, FUTEX_BITSET_MATCH_ANY) && until == deadline) {
+            if (!word_take(o, &due)) result = WAIT_TIMEOUT;
+            break;
+        }
+    }
+    __atomic_sub_fetch(&o->sleepers, 1, __ATOMIC_RELAXED);
+    obj_release(o);
+    return result;
+}
+
+static int take_any(DWORD n, ps3_obj* const* objs, unsigned long long* due)
+{
+    *due = 0;
+    for (DWORD i = 0; i < n; i++) {
+        unsigned long long d = 0;
+        if (word_take(objs[i], &d)) return (int)i;
+        *due = sooner(*due, d);
+    }
+    return -1;
+}
+
+static void obj_hold(ps3_obj* o)
+{
+    if (o->kind == OBJ_TIMER) pthread_mutex_lock(&o->lk);
+    else if (o->kind == OBJ_EVENT || o->kind == OBJ_SEMAPHORE)
+        while (__atomic_fetch_or(&o->word, HELD, __ATOMIC_SEQ_CST) & HELD) sched_yield();
+}
+static void obj_let_go(ps3_obj* o, int take, unsigned long long now)
+{
+    if (o->kind == OBJ_TIMER) {
+        if (take) obj_consume_locked(o, now);
+        pthread_mutex_unlock(&o->lk);
+    } else if (o->kind == OBJ_SEMAPHORE) {
+        __atomic_sub_fetch(&o->word, take ? HELD + 1u : HELD, __ATOMIC_SEQ_CST);
+    } else if (o->kind == OBJ_EVENT) {
+        __atomic_and_fetch(&o->word, take && !o->manual ? 0u : ~HELD, __ATOMIC_SEQ_CST);
+    }
+}
+/* objs: by address, each once. 0 = all taken, -1 = none; *due: when the next of the timers that are missing comes */
+static int take_all(DWORD n, ps3_obj* const* objs, unsigned long long* due)
+{
+    *due = 0;
+    for (DWORD i = 0; i < n; i++) obj_hold(objs[i]);
+    WAIT_HERE();
+    const unsigned long long now = mono_ns();
+    int all = 1;
+    for (DWORD i = 0; i < n; i++) {
+        const ps3_obj* const o = objs[i];
+        if (o->kind == OBJ_TIMER ? obj_signaled_locked(o, now) : (__atomic_load_n(&o->word, __ATOMIC_SEQ_CST) & ~HELD) != 0) continue;
+        all = 0;
+        *due = sooner(*due, obj_next_due_locked(o));
+    }
+    for (DWORD i = n; i--; ) obj_let_go(objs[i], all, now);
+    return all - 1;
+}
+static DWORD by_address(ps3_obj** to, ps3_obj* const* from, DWORD n)
+{
+    DWORD have = 0;
+    for (DWORD i = 0; i < n; i++) {
+        DWORD k = have;
+        while (k && to[k - 1] > from[i]) k--;
+        if (k && to[k - 1] == from[i]) continue;
+        memmove(to + k + 1, to + k, (have - k) * sizeof *to);
+        to[k] = from[i];
+        have++;
+    }
+    return have;
+}
+
+static DWORD words_wait(DWORD n, ps3_obj* const* objs, BOOL wait_all, DWORD ms)
+{
+    ps3_obj* sorted[MOST];
+    multi_link links[MOST];
+    uint32_t bell = 0;
+    unsigned long long due;
+    int (*const take)(DWORD, ps3_obj* const*, unsigned long long*) = wait_all ? take_all : take_any;
+    if (wait_all) { n = by_address(sorted, objs, n); objs = sorted; }
+    int got = take(n, objs, &due);
+    if (got >= 0) return WAIT_OBJECT_0 + (DWORD)got;
+    if (!ms) return WAIT_TIMEOUT;
+    const unsigned long long deadline = deadline_from_ms(ms);
+    for (DWORD i = 0; i < n; i++) {
+        ps3_obj* const o = objs[i];
+        __atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED);
+        links[i].bell = &bell;
+        pthread_mutex_lock(&o->lk);
+        links[i].next = o->multis;
+        __atomic_store_n(&o->multis, &links[i], __ATOMIC_SEQ_CST);
+        pthread_mutex_unlock(&o->lk);
+    }
+    for (;;) {
+        __atomic_exchange_n(&bell, 0, __ATOMIC_SEQ_CST);     /* before the look: what comes after it rings again */
+        WAIT_HERE();
+        if ((got = take(n, objs, &due)) >= 0) break;
+        WAIT_HERE();
+        const unsigned long long until = sooner(deadline, due);
+        if (!futex_sleep(&bell, 0, until, FUTEX_BITSET_MATCH_ANY) && until == deadline) { got = take(n, objs, &due); break; }
+    }
+    for (DWORD i = 0; i < n; i++) {
+        ps3_obj* const o = objs[i];
+        pthread_mutex_lock(&o->lk);
+        multi_link** p = &o->multis;
+        while (*p != &links[i]) p = &(*p)->next;
+        __atomic_store_n(p, links[i].next, __ATOMIC_SEQ_CST);
+        pthread_mutex_unlock(&o->lk);
+        obj_release(o);
+    }
+    return got >= 0 ? WAIT_OBJECT_0 + (DWORD)got : WAIT_TIMEOUT;
+}
+#endif /* __linux__ */
+
 /* --- events ---------------------------------------------------------------- */
 HANDLE CreateEventA(void* sa, BOOL manual_reset, BOOL initial_state, LPCSTR name)
 {
@@ -283,6 +583,9 @@ HANDLE CreateEventA(void* sa, BOOL manual_reset, BOOL initial_state, LPCSTR name
     if (!o) return NULL;
     o->manual   = manual_reset ? 1 : 0;
     o->signaled = initial_state ? 1 : 0;
+#if defined(__linux__)
+    __atomic_store_n(&o->word, (uint32_t)o->signaled, __ATOMIC_SEQ_CST);
+#endif
     return (HANDLE)o;
 }
 HANDLE CreateEventW(void* sa, BOOL manual_reset, BOOL initial_state, LPCWSTR name)
@@ -297,6 +600,9 @@ BOOL SetEvent(HANDLE h)
 {
     ps3_obj* o = obj_of(h);
     if (!o || o->kind != OBJ_EVENT) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+#if defined(__linux__)
+    if (s_words) { word_set(o); return TRUE; }
+#endif
     pthread_mutex_lock(&s_lock);
     o->signaled = 1;
     obj_changed_locked(o);
@@ -307,6 +613,9 @@ BOOL ResetEvent(HANDLE h)
 {
     ps3_obj* o = obj_of(h);
     if (!o || o->kind != OBJ_EVENT) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+#if defined(__linux__)
+    if (s_words) { __atomic_and_fetch(&o->word, ~1u, __ATOMIC_SEQ_CST); return TRUE; }
+#endif
     pthread_mutex_lock(&s_lock);
     o->signaled = 0;
     pthread_mutex_unlock(&s_lock);
@@ -316,6 +625,9 @@ BOOL PulseEvent(HANDLE h)
 {
     ps3_obj* o = obj_of(h);
     if (!o || o->kind != OBJ_EVENT) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+#if defined(__linux__)      /* (the lines below come to the same: whoever they wake finds nothing) */
+    if (s_words) { __atomic_and_fetch(&o->word, ~1u, __ATOMIC_SEQ_CST); return TRUE; }
+#endif
     pthread_mutex_lock(&s_lock);
     o->signaled = 1;
     obj_changed_locked(o);
@@ -333,6 +645,9 @@ HANDLE CreateSemaphoreA(void* sa, LONG initial, LONG maximum, LPCSTR name)
     if (!o) return NULL;
     o->count   = initial;
     o->maximum = maximum;
+#if defined(__linux__)
+    __atomic_store_n(&o->word, (uint32_t)initial, __ATOMIC_SEQ_CST);
+#endif
     return (HANDLE)o;
 }
 HANDLE CreateSemaphoreW(void* sa, LONG initial, LONG maximum, LPCWSTR name)
@@ -343,6 +658,17 @@ BOOL ReleaseSemaphore(HANDLE h, LONG count, LONG* previous)
 {
     ps3_obj* o = obj_of(h);
     if (!o || o->kind != OBJ_SEMAPHORE || count <= 0) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
+#if defined(__linux__)
+    if (s_words) {
+        uint32_t v = __atomic_load_n(&o->word, __ATOMIC_SEQ_CST);
+        do {
+            if ((v & ~HELD) + (uint32_t)count > (uint32_t)o->maximum) { SetLastError(ERROR_INVALID_PARAMETER); return FALSE; }
+        } while (!__atomic_compare_exchange_n(&o->word, &v, v + (uint32_t)count, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST));
+        if (previous) *previous = (LONG)(v & ~HELD);
+        word_wake(o, count);
+        return TRUE;
+    }
+#endif
     pthread_mutex_lock(&s_lock);
     if (o->count + count > o->maximum) {
         pthread_mutex_unlock(&s_lock);
@@ -385,9 +711,22 @@ BOOL SetWaitableTimer(HANDLE h, const LARGE_INTEGER* due, LONG period_ms,
         unsigned long long tgt  = (unsigned long long)due->QuadPart;
         due_ns = tgt > wall ? now + (tgt - wall) * 100ull : now;
     }
+    const unsigned long long period_ns = period_ms > 0 ? (unsigned long long)period_ms * 1000000ull : 0ull;
+#if defined(__linux__)
+    if (s_words) {
+        pthread_mutex_lock(&o->lk);
+        o->due_ns    = due_ns;
+        o->period_ns = period_ns;
+        o->timer_set = 1;
+        __atomic_add_fetch(&o->word, 1, __ATOMIC_SEQ_CST);
+        pthread_mutex_unlock(&o->lk);
+        word_wake(o, INT_MAX);
+        return TRUE;
+    }
+#endif
     pthread_mutex_lock(&s_lock);
     o->due_ns    = due_ns;
-    o->period_ns = period_ms > 0 ? (unsigned long long)period_ms * 1000000ull : 0ull;
+    o->period_ns = period_ns;
     o->timer_set = 1;
     obj_changed_locked(o);       /* waiters re-arm their deadline against the new due time */
     pthread_mutex_unlock(&s_lock);
@@ -397,9 +736,14 @@ BOOL CancelWaitableTimer(HANDLE h)
 {
     ps3_obj* o = obj_of(h);
     if (!o || o->kind != OBJ_TIMER) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-    pthread_mutex_lock(&s_lock);
+#if defined(__linux__)
+    pthread_mutex_t* const lock = s_words ? &o->lk : &s_lock;
+#else
+    pthread_mutex_t* const lock = &s_lock;
+#endif
+    pthread_mutex_lock(lock);
     o->timer_set = 0;
-    pthread_mutex_unlock(&s_lock);
+    pthread_mutex_unlock(lock);
     return TRUE;
 }
 
@@ -477,6 +821,15 @@ static void thread_finish(ps3_obj* t, DWORD code)
     t->exit_code = code;
     t->exited_ft = now_ft();
     t->done = 1;
+#if defined(__linux__)
+    if (s_words) {
+        __atomic_store_n(&t->word, 1, __ATOMIC_SEQ_CST);
+        pthread_mutex_unlock(&s_lock);
+        word_wake(t, INT_MAX);
+        obj_release(t);
+        return;
+    }
+#endif
     obj_changed_locked(t);
     obj_release_locked(t);       /* the running thread's reference */
     pthread_mutex_unlock(&s_lock);
@@ -604,7 +957,8 @@ static HANDLE create_thread(SIZE_T stack, PS3_THREAD_FN fn, unsigned (*fn_crt)(v
     t->arg    = arg;
     t->suspend_count = (flags & CREATE_SUSPENDED) ? 1 : 0;
     if (!thread_arm(t)) {
-        t->magic = 0; pthread_cond_destroy(&t->cv); free(t);
+        t->refs = 1;
+        obj_release(t);
         SetLastError(ERROR_NOT_ENOUGH_MEMORY);
         return NULL;
     }
@@ -705,7 +1059,7 @@ static ps3_obj* thread_self(void)
     t->started = 1;
     t->adopted = 1;
     if (!thread_arm(t)) {
-        t->magic = 0; pthread_cond_destroy(&t->cv); free(t);
+        obj_release(t);
         return NULL;
     }
     pthread_mutex_lock(&s_lock);
@@ -1184,7 +1538,7 @@ HANDLE OpenThread(DWORD access, BOOL inherit, DWORD tid)
         ps3_obj* self = thread_self();          /* so main() can open itself */
         if (self) {
             pthread_mutex_lock(&s_lock);
-            self->refs++;
+            __atomic_add_fetch(&self->refs, 1, __ATOMIC_RELAXED);
             pthread_mutex_unlock(&s_lock);
             return (HANDLE)self;
         }
@@ -1194,7 +1548,7 @@ HANDLE OpenThread(DWORD access, BOOL inherit, DWORD tid)
     /* A record whose thread has not run yet has no id, and must not be found
      * by an id of zero. */
     for (ps3_obj* t = s_threads; t; t = t->thr_next)
-        if (t->tid && t->tid == tid) { t->refs++; h = (HANDLE)t; break; }
+        if (t->tid && t->tid == tid) { __atomic_add_fetch(&t->refs, 1, __ATOMIC_RELAXED); h = (HANDLE)t; break; }
     pthread_mutex_unlock(&s_lock);
     if (!h) SetLastError(ERROR_INVALID_PARAMETER);
     return h;
@@ -1213,7 +1567,7 @@ BOOL DuplicateHandle(HANDLE src_process, HANDLE src, HANDLE dst_process,
     ps3_obj* o = (src == GetCurrentThread()) ? thread_self() : obj_of(src);
     if (!o) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
     pthread_mutex_lock(&s_lock);
-    o->refs++;
+    __atomic_add_fetch(&o->refs, 1, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&s_lock);
     *out = (HANDLE)o;
     /* DUPLICATE_CLOSE_SOURCE on the pseudo handle is a no-op, as on Win32. */
@@ -1339,6 +1693,13 @@ DWORD WaitForSingleObject(HANDLE h, DWORD ms)
 {
     ps3_obj* o = obj_of(h);
     if (!o) { SetLastError(ERROR_INVALID_HANDLE); return WAIT_FAILED; }
+#if defined(__linux__)
+    if (s_words) {
+        const DWORD r = word_wait(o, ms);
+        if (r == WAIT_TIMEOUT) SetLastError(ERROR_TIMEOUT);
+        return r;
+    }
+#endif
     unsigned long long deadline = deadline_from_ms(ms);
     DWORD result = WAIT_TIMEOUT;
 
@@ -1373,6 +1734,13 @@ DWORD WaitForMultipleObjects(DWORD count, const HANDLE* handles, BOOL wait_all, 
         objs[i] = obj_of(handles[i]);
         if (!objs[i]) { SetLastError(ERROR_INVALID_HANDLE); return WAIT_FAILED; }
     }
+#if defined(__linux__)
+    if (s_words) {
+        const DWORD r = words_wait(count, objs, wait_all, ms);
+        if (r == WAIT_TIMEOUT) SetLastError(ERROR_TIMEOUT);
+        return r;
+    }
+#endif
     unsigned long long deadline = deadline_from_ms(ms);
     DWORD result = WAIT_TIMEOUT;
 
@@ -1415,9 +1783,7 @@ BOOL CloseHandle(HANDLE h)
     if (h == GetCurrentThread() || h == GetCurrentProcess()) return TRUE;   /* pseudo-handles */
     ps3_obj* o = obj_of(h);
     if (!o) { SetLastError(ERROR_INVALID_HANDLE); return FALSE; }
-    pthread_mutex_lock(&s_lock);
-    obj_release_locked(o);
-    pthread_mutex_unlock(&s_lock);
+    obj_release(o);
     return TRUE;
 }
 
@@ -1429,29 +1795,38 @@ BOOL CloseHandle(HANDLE h)
  * counts who waits in it, either way: a wake that nobody waits for then costs a look at two numbers, no lock and no call. The counting
  * comes before the comparison here, the change of the value before the look there, both in one order for all threads (SEQ_CST): either
  * the waiter sees the new value or the waker sees the waiter.
+ *
+ * The kernel compares 4 bytes and no other size, and the draw threads' rings wait for positions of 8. On Linux such a wait sleeps on
+ * the bucket's number of wakes: read first, then the value is compared here, and a wake in between has moved the number on, so the
+ * kernel does not let the thread fall asleep. One bit by the address keeps a wake from most of the others in the bucket. No lock, one
+ * call to sleep and one to wake. PS3_FUTEX=4: only for 4 bytes, the rest through the mutex, as before.
  * -----------------------------------------------------------------------*/
 #define PL_BUCKETS 64
-static struct { pthread_mutex_t m; pthread_cond_t c; int waits, futexes; } __attribute__((aligned(128))) s_pl[PL_BUCKETS];
+static struct { pthread_mutex_t m; pthread_cond_t c; int waits, futexes; uint32_t wakes; } __attribute__((aligned(128))) s_pl[PL_BUCKETS];
 static pthread_once_t s_pl_once = PTHREAD_ONCE_INIT;
-static int s_pl_futex;
+static int s_pl_futex;             /* 0 = no, 4 = for 4 bytes, 1 = for every size */
 
 static void pl_init(void)
 {
 #if defined(__linux__)
     const char* e = getenv("PS3_FUTEX");
-    s_pl_futex = !(e && *e == '0');
+    s_pl_futex = e && *e == '0' ? 0 : e && *e == '4' ? 4 : 1;
 #endif
     for (int i = 0; i < PL_BUCKETS; i++) {
         pthread_mutex_init(&s_pl[i].m, NULL);
         pthread_cond_init(&s_pl[i].c, NULL);
     }
 }
-static unsigned pl_bucket(const volatile void* a)
+static unsigned pl_hash(const volatile void* a)
 {
     uintptr_t x = (uintptr_t)a;
     x ^= x >> 17; x *= 0x9E3779B1u; x ^= x >> 13;
-    return (unsigned)(x % PL_BUCKETS);
+    return (unsigned)x;
 }
+static unsigned pl_bucket(const volatile void* a) { return pl_hash(a) % PL_BUCKETS; }
+#if defined(__linux__)
+static uint32_t pl_bit(const volatile void* a) { return 1u << (pl_hash(a) / PL_BUCKETS % 32u); }
+#endif
 static int pl_equal(const volatile void* a, const void* cmp, size_t size)
 {
     switch (size) {
@@ -1480,6 +1855,19 @@ BOOL WaitOnAddress(volatile VOID* address, PVOID compare, SIZE_T size, DWORD ms)
         const long rc = syscall(SYS_futex, address, FUTEX_WAIT_PRIVATE, was, ms == INFINITE ? NULL : &ts, NULL, 0);
         if (rc == -1 && errno == ETIMEDOUT && pl_equal(address, compare, size)) ok = FALSE;
         __atomic_sub_fetch(&s_pl[b].futexes, 1, __ATOMIC_RELAXED);
+        if (!ok) SetLastError(ERROR_TIMEOUT);
+        return ok;
+    }
+    if (s_pl_futex == 1) {
+        const unsigned long long until = deadline_from_ms(ms);
+        __atomic_add_fetch(&s_pl[b].waits, 1, __ATOMIC_SEQ_CST);
+        const uint32_t wakes = __atomic_load_n(&s_pl[b].wakes, __ATOMIC_SEQ_CST);
+        WAIT_HERE();
+        if (pl_equal(address, compare, size)) {
+            WAIT_HERE();
+            if (!futex_sleep(&s_pl[b].wakes, wakes, until, pl_bit(address)) && pl_equal(address, compare, size)) ok = FALSE;
+        }
+        __atomic_sub_fetch(&s_pl[b].waits, 1, __ATOMIC_RELAXED);
         if (!ok) SetLastError(ERROR_TIMEOUT);
         return ok;
     }
@@ -1512,6 +1900,14 @@ static void pl_wake(PVOID address, int most)
     (void)most;
 #endif
     if (!__atomic_load_n(&s_pl[b].waits, __ATOMIC_SEQ_CST)) return;
+#if defined(__linux__)
+    if (s_pl_futex == 1) {
+        __atomic_add_fetch(&s_pl[b].wakes, 1, __ATOMIC_SEQ_CST);
+        WAIT_HERE();
+        syscall(SYS_futex, &s_pl[b].wakes, FUTEX_WAKE_BITSET_PRIVATE, INT_MAX, NULL, NULL, pl_bit(address));  /* all, for one, too: see the header */
+        return;
+    }
+#endif
     pthread_mutex_lock(&s_pl[b].m);
     pthread_cond_broadcast(&s_pl[b].c);         /* all of them, for one, too: see the header */
     pthread_mutex_unlock(&s_pl[b].m);

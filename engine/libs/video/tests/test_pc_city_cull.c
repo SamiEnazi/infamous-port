@@ -6,6 +6,9 @@
  *                  every mark still draws the set its own frame left out -- through failures and a refusal
  * gpu    (a Vulkan device, no window) a made-up city is drawn whole and drawn culled -- two rounds with the depth
  *                  pyramid, along a camera path with a hard cut -- and the two pictures compared pixel by pixel
+ *                  the same with the picture's further marks (PS3_PC_CITY_ONECULL), with another view culled between them, too
+ *                  the near depth laid in front of other draws of the pass (CITY_VIEW_EARLY): the same picture to the last pixel
+ *                  "pictures <hash>": every culled picture and how many objects were drawn; the same whichever way it was culled
  * Environment: PS3_PC_CITY_CULL (1 = the CPU culls), TEST_NO_COUNT=1 (no VK_KHR_draw_indirect_count),
  * TEST_NO_MDI=1 (no multi-draw: one call per object), TEST_NO_GPU=1 (the host part). */
 #define VK_NO_PROTOTYPES
@@ -44,8 +47,15 @@ int pc_city_live(void) { return 1; }
 int pc_city_lists(void) { const char* e = getenv("PS3_PC_CITY_LISTS"); return e ? atoi(e) : 0; }
 void pc_city_drew_get(uint32_t out[2]) { out[0] = 1000; out[1] = 300; }
 const struct pc_city_view* pc_city_view_get(void) { return &R; }
-const struct city_shader* pc_city_shader(uint32_t s) { (void)s; return NULL; }          /* (every kind is drawn at the pass's own mark) */
-uint32_t city_bucket_shader(uint32_t p, uint32_t b) { (void)p; (void)b; return PC_CITY_NONE; }
+/* places 0: every kind is drawn at the pass's own mark. 1: of nine kinds two are drawn behind group 3 and two at the picture's last mark; 2: others */
+static int places;
+const struct city_shader* pc_city_shader(uint32_t s)
+{
+    static struct city_shader S[3];
+    S[1].flags = CITY_SHADER_GLOW; S[2].flags = CITY_SHADER_LATE;
+    return s < 3u ? &S[s] : NULL;
+}
+uint32_t city_bucket_shader(uint32_t p, uint32_t b) { const uint32_t k = (b + (uint32_t)places) % 4u; return !places || p ? PC_CITY_NONE : k == 1u ? 1u : k == 3u ? 2u : 0u; }
 void pc_city_set_drawing(uint32_t pass, int on) { drawing[pass] = (uint32_t)on; }
 
 /* who may have another place in a list than at the last generation (pc_city.c marks them where it changes something) */
@@ -508,7 +518,7 @@ IFN(X) VFN(X)
 #define W 1283u     /* odd on purpose: the pyramid's edges */
 #define H 717u
 static VkDevice dev; static VkPhysicalDevice phys; static VkQueue queue; static VkPhysicalDeviceMemoryProperties mp;
-static VkCommandBuffer cb; static VkPipeline gp; static VkPipelineLayout gpl; static VkDescriptorSetLayout gdsl; static VkDescriptorPool gdp;
+static VkCommandBuffer cb; static VkPipeline gp, gz;       /* gz: depth only */ static VkPipelineLayout gpl; static VkDescriptorSetLayout gdsl; static VkDescriptorPool gdp;
 static VkRenderPass rp; static VkFramebuffer fb; static VkImage col, dep; static VkImageView colv, depv;
 static struct { VkBuffer b; void* p; } bmesh, binst, bidx, ball, bread;
 static unsigned long long nbind, nset;
@@ -528,7 +538,7 @@ static void mkbuf(void* out, VkDeviceSize n, VkBufferUsageFlags u)
 static void mkimg(VkImage* i, VkImageView* v, VkFormat f, VkImageUsageFlags u, VkImageAspectFlags a)
 {
     VkDeviceMemory m;
-    VkImageCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f, .extent = { W, H, 1 }, .mipLevels = 1,
+    VkImageCreateInfo ci = { .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, .imageType = VK_IMAGE_TYPE_2D, .format = f, .extent = { a & VK_IMAGE_ASPECT_DEPTH_BIT ? W + 61u : W, a & VK_IMAGE_ASPECT_DEPTH_BIT ? H + 30u : H, 1 }, .mipLevels = 1,       /* (the game's may be larger than the picture) */
                              .arrayLayers = 1, .samples = 1, .usage = u };
     VK(vkCreateImage(dev, &ci, NULL, i));
     VkMemoryRequirements r; vkGetImageMemoryRequirements(dev, *i, &r);
@@ -673,6 +683,10 @@ static int gpu_open(struct pc_city_cull_vk_dev* cd)
     VkGraphicsPipelineCreateInfo gi = { .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, .stageCount = 2, .pStages = st, .pVertexInputState = &vi, .pInputAssemblyState = &ia, .pViewportState = &vs,
         .pRasterizationState = &rz, .pMultisampleState = &ms, .pDepthStencilState = &ds, .pColorBlendState = &bs, .pDynamicState = &dyi, .layout = gpl, .renderPass = rp };
     VK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gi, NULL, &gp));
+    const VkPipelineColorBlendAttachmentState none = { .colorWriteMask = 0 };
+    const VkPipelineColorBlendStateCreateInfo bn = { .sType = VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO, .attachmentCount = 1, .pAttachments = &none };
+    gi.stageCount = 1; gi.pColorBlendState = &bn;
+    VK(vkCreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &gi, NULL, &gz));
     VkCommandPool cp; VkCommandPoolCreateInfo cpi = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO, .flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT, .queueFamilyIndex = qf };
     VK(vkCreateCommandPool(dev, &cpi, NULL, &cp));
     VkCommandBufferAllocateInfo cai = { .sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO, .commandPool = cp, .commandBufferCount = 1 }; VK(vkAllocateCommandBuffers(dev, &cai, &cb));
@@ -693,7 +707,10 @@ static struct city_cull_table t; static struct city_cull_soa soa; static struct 
 static uint32_t cmd[NI * 5], vis[NI], cnt[1024], serial = 1, cams;
 static unsigned long long inview, refdraw, pixels, camview, camdraw, cam2;
 static struct pc_city_cull_rec rec_of(void)
-{ return (struct pc_city_cull_rec){ .cmd = cb, .slot = serial & 1u, .serial = serial, .w = W, .h = H, .samples = 1, .port = { 0, 0, W, H }, .depth = depv }; }
+{ return (struct pc_city_cull_rec){ .cmd = cb, .slot = serial & 1u, .serial = serial, .w = W, .h = H, .samples = 1, .port = { 0, 0, W, H }, .depth = depv, .full_behind = 1 }; }
+static unsigned long long pictures = 14695981039346656037ull;
+static void picture_add(const void* p, size_t n) { const uint32_t* w = p; for (size_t k = 0; k < n / 4u; k++) pictures = (pictures ^ w[k]) * 1099511628211ull; }
+static uint32_t ncull, nagain;
 /* the reference: every object of the list the game draws at its distance, one call each, in list order. Returns P */
 static struct city_cull_params whole(const struct city_cull_view* v, const struct city_cull_table* l)
 {
@@ -711,23 +728,34 @@ static struct city_cull_params whole(const struct city_cull_view* v, const struc
     vkCmdEndRenderPass(cb); read_back(c0, d0);
     return P;
 }
-/* a mark, as vk_city.inc draws it: into a cleared pass that holds nothing else. Returns the rounds, -1 = nothing to draw */
-static int mark(const struct city_cull_view* v)
+/* a mark, as vk_city.inc records it; ask: count what it draws. Returns the rounds, -1 = nothing to draw */
+static int mark_record(const struct city_cull_view* v, int ask)
 {
     const struct pc_city_cull_rec r = rec_of();
-    begin(); if (qp) vkCmdResetQueryPool(cb, qp, 0, 2); clear();
-    if (!pc_city_cull_begin(v)) { read_back(c1, d1); return -1; }
+    if (!pc_city_cull_begin(v)) return -1;
+    if (pc_city_cull_vk_again(&r, v)) {
+        nagain++;
+        pass_begin(); pc_city_cull_vk_draw(&r, v, 0); vkCmdEndRenderPass(cb);
+        return 0;
+    }
     const int two = pc_city_cull_vk_two_rounds(&r, v);
     for (uint32_t k = (uint32_t)two; k <= (two ? 2u : 0u); k++) {
-        full();
+        full(); ncull++;
         if (!pc_city_cull_vk_cull(&r, v, k)) continue;
         pass_begin();
-        if (qp) vkCmdBeginQuery(cb, qp, k == 2u, 0);
+        if (ask) vkCmdBeginQuery(cb, qp, k == 2u, 0);
         pc_city_cull_vk_draw(&r, v, k);
-        if (qp) vkCmdEndQuery(cb, qp, k == 2u);
+        if (ask) vkCmdEndQuery(cb, qp, k == 2u);
         vkCmdEndRenderPass(cb);
     }
-    read_back(c1, d1);
+    return two;
+}
+/* into a cleared pass that holds nothing else */
+static int mark(const struct city_cull_view* v)
+{
+    begin(); if (qp) vkCmdResetQueryPool(cb, qp, 0, 2); clear();
+    const int two = mark_record(v, qp != 0);
+    read_back(c1, d1); picture_add(c1, sizeof c1); picture_add(d1, sizeof d1);
     return two;
 }
 /* one frame of v: the city whole, the city culled, the two compared */
@@ -746,6 +774,7 @@ static void frame(int f, struct city_cull_view v, int shadow)
         uint64_t q[2] = { 0, 0 };
         vkGetQueryPoolResults(dev, qp, 0, two ? 2 : 1, sizeof q, q, 8, VK_QUERY_RESULT_64_BIT);
         const unsigned long long n1 = q[0] / 12u, n2 = two ? q[1] / 12u : 0u;
+        picture_add(q, sizeof q);
         if (!two) CHECK(n1 == iv, "frame %d: the GPU drew %llu objects, the CPU culler keeps %u", f, n1, iv);
         else { CHECK(n1 + n2 <= iv, "frame %d: %llu + %llu objects drawn, only %u are in the view", f, n1, n2, iv); cams++; camview += iv; camdraw += n1 + n2; cam2 += n2; }
     }
@@ -832,6 +861,145 @@ static void wall_scene(int f)
         frame(f + shown, v, 0);
     }
 }
+/* THE PICTURE'S FURTHER MARKS (pc_city_game_inf1.c): the first one leaves two sorts of kinds out, each has a mark of its own behind it, with the same
+ * view. between: 1 = a shadow map is culled in front of the last mark, 2 = the last mark's view is another one: both have to be culled anew;
+ * 3 = the depth is cleared in front of the last mark: what the first mark's pyramid hides is not hidden any more */
+static void further(int f, struct city_cull_view v, int between)
+{
+    const char* const e = getenv("PS3_PC_CITY_ONECULL"); const int one = e ? atoi(e) : 1, gpu = pc_city_cull_mode() == 2 && cd.multi_draw;
+    pc_city_cull_frame(serial);
+    city_cull_table_build(&t, &R, v.pass);
+    whole(&v, &t);
+    v.generation = pc_city_cull_take(v.pass);
+    struct city_cull_view glow = v, late = v;
+    glow.flags = (v.flags & ~(uint32_t)CITY_VIEW_OCCLUSION) | CITY_VIEW_GLOW; late.flags |= CITY_VIEW_LATE;
+    ncull = nagain = 0;
+    begin(); clear();
+    mark_record(&v, 0); mark_record(&glow, 0);
+    if (between == 1) {
+        struct city_cull_view s; const float pos[3] = { v.cam[0], v.cam[1], v.cam[2] };
+        sun(&s, pos, 9000.0f); s.flags = 0; s.generation = pc_city_cull_take(1);
+        const struct pc_city_cull_rec r = rec_of();
+        if (s.generation && pc_city_cull_begin(&s)) { full(); pc_city_cull_vk_cull(&r, &s, 0); }
+    }
+    if (between == 2) { late.min_px = 1e-6f; }                /* (the same parts, but not the same bits) */
+    if (between == 3) {
+        const VkClearDepthStencilValue d1v = { 1.0f, 0 }; const VkImageSubresourceRange dr = { VK_IMAGE_ASPECT_DEPTH_BIT, 0, 1, 0, 1 };
+        full(); vkCmdClearDepthStencilImage(cb, dep, VK_IMAGE_LAYOUT_GENERAL, &d1v, 1, &dr); full();
+    }
+    mark_record(&late, 0);
+    read_back(c1, d1);
+    if (between == 3) { serial++; return; }
+    uint32_t lit, tie = 0; const uint32_t bad = differ(&lit);
+    for (uint32_t k = 0; k < W * H; k++) tie += d0[k] == d1[k] && c0[k] != c1[k];
+    CHECK(!bad && tie < W * H / 2000u, "further marks, frame %d (%d): %u of %u pixels differ, %u ties", f, between, bad, lit, tie);
+    if (gpu && drawing[0] && v.generation != CITY_GENERATION_TRIAL) {
+        if (one == 1 || one == 2) CHECK(nagain == (between ? 1u : 2u) && ncull == (between ? 4u : 2u), "further marks, frame %d (%d): %u culls, %u marks without one", f, between, ncull, nagain);
+        else CHECK(!nagain && ncull == (one == 3 ? 6u : 5u), "further marks, frame %d: %u culls", f, ncull);
+    }
+    serial++;
+}
+static void further_tests(void)
+{
+    uint64_t missing = 0, n = 0;
+    make_city(9000, 20000.0f);
+    for (int f = 0; f < 40; f++) {
+        places = f < 24 ? 1 : 2;                         /* (the kinds of a list can change their place without the list changing) */
+        struct city_cull_view v; float pos[3];
+        const float a = (float)f * 0.15f;
+        pos[0] = cosf(a) * 9000.0f; pos[1] = sinf(a) * 9000.0f; pos[2] = f % 10 < 5 ? 350.0f : 5000.0f;
+        camera(&v, pos, a + 2.0f, pos[2] > 1000.0f ? -0.4f : 0.02f, (float)W / (float)H);
+        further(f, v, f % 8 == 5 ? 1 : f % 8 == 7 ? 2 : 0);
+    }
+    if (getenv("PS3_PC_CITY_ONECULL") && atoi(getenv("PS3_PC_CITY_ONECULL")) == 3 && pc_city_cull_mode() == 2) {
+        struct city_cull_view v; const float pos[3] = { 9000.0f, 0, 350.0f };
+        n = pc_city_cull_vk_checked(&missing);
+        CHECK(n > 60u && !missing, "%llu further marks compared, %llu parts missing", (unsigned long long)n, (unsigned long long)missing);
+        camera(&v, pos, 2.0f, 0.02f, (float)W / (float)H);
+        for (int f = 0; f < 6; f++) further(100 + f, v, 3);
+        pc_city_cull_vk_checked(&missing);
+        CHECK(missing, "the depth was cleared between the marks: the comparison has to see it");
+    }
+    places = 0;
+    printf("gpu: 40 pictures with two further marks each, the last mark behind another cull or with another view in some%s\n", n ? ", compared" : "");
+}
+/* THE NEAR DEPTH IN FRONT OF OTHER DRAWS (PS3_PC_CITY_EARLYZ). The pass opens, then come things that are not the city's, then its first mark: drawn as
+ * always, and with the near depth laid where the pass opens. bad: 1 = the first mark has another view, 2 = there is none, 3 = a cull in between */
+static uint32_t nearly, not_solid;
+static int z_bind(VkCommandBuffer c, uint32_t two, VkBuffer v, VkDeviceSize o, VkDeviceSize n) { (void)two; bind_common(c, v, o, n); vkCmdBindPipeline(c, 0, gz); nearly++; return 1; }
+static int z_solid(uint32_t bucket) { const int s = bucket % 4u != 3u; not_solid += !s; return s; }
+static void others(void)                /* 700 of the city's sizes at places of their own */
+{
+    pass_begin(); bind_common(cb, ball.b, 0, VK_WHOLE_SIZE);
+    for (uint32_t k = 0; k < 700u; k++) vkCmdDrawIndexed(cb, 36, 1, 0, 0, R.instance_count + k);
+    vkCmdEndRenderPass(cb);
+}
+static int early_frame(struct city_cull_view v, int early, int bad)
+{
+    const struct pc_city_cull_rec r = rec_of();
+    pc_city_cull_frame(serial);
+    v.generation = pc_city_cull_take(0);
+    memcpy(binst.p, I, sizeof I); memcpy(bmesh.p, M, sizeof M);
+    struct city_cull_params P;
+    city_cull_table_build(&t, &R, 0); city_cull_params_make(&P, &v, r.port, W, H, 1, &R, &t, 0, 0);
+    memcpy(push.row, P.row, sizeof push.row); memcpy(push.cam, v.cam, 12); push.cam[3] = 0;
+    int laid = 0;
+    begin(); clear();
+    if (early) {
+        struct city_cull_view e = v;
+        e.flags |= CITY_VIEW_EARLY;
+        if (pc_city_cull_begin(&e)) {
+            full();
+            if (pc_city_cull_vk_early(&r, &e)) { pass_begin(); nearly = 0; pc_city_cull_vk_draw_early(&r, &e); vkCmdEndRenderPass(cb); laid = nearly != 0; }
+        }
+    }
+    others();
+    if (bad == 3) {
+        struct city_cull_view s; const float pos[3] = { v.cam[0], v.cam[1], v.cam[2] };
+        sun(&s, pos, 9000.0f); s.flags = 0; s.generation = pc_city_cull_take(1);
+        if (s.generation && pc_city_cull_begin(&s)) { full(); pc_city_cull_vk_cull(&r, &s, 0); }
+    }
+    if (bad == 1) v.min_px = 1e-6f;                         /* (the same parts, but not the same bits) */
+    ncull = 0;
+    if (bad != 2) mark_record(&v, 0);
+    read_back(early ? c1 : c0, early ? d1 : d0);
+    serial++;
+    return laid;
+}
+static void early_tests(void)
+{
+    static const struct pc_city_depth_ops ops = { z_bind, z_solid };
+    static float d2[W * H]; static uint32_t c2[W * H];
+    uint32_t n = 0, bad = 0, lit, hid = 0;
+    if (pc_city_cull_mode() != 2 || !cd.multi_draw || !cd.draw_count) return;
+    pc_city_cull_depth_ops(&ops);
+    make_city(9700, 20000.0f);
+    for (uint32_t k = 0; k < NM; k++) if (bo[0][M[k].material] != 1u) M[k].flags &= ~(uint32_t)CITY_MESH_ALPHATEST;     /* (one such part, and its whole group is left out) */
+    R.instance_count = R.live_instances = 9000; publish();  /* (the rest: the others) */
+    for (int f = 0; f < 33; f++) {
+        struct city_cull_view v; float pos[3];
+        const float a = (float)f * 0.2f;
+        pos[0] = cosf(a) * 9000.0f; pos[1] = sinf(a) * 9000.0f; pos[2] = f % 10 < 5 ? 350.0f : 5000.0f;
+        camera(&v, pos, a + 2.0f, pos[2] > 1000.0f ? -0.4f : 0.02f, (float)W / (float)H);
+        early_frame(v, 0, 0); early_frame(v, 0, 0);         /* (twice: what was seen last is the same for the one compared with) */
+        const int laid = early_frame(v, 1, f % 8 == 6 ? 3 : 0);
+        CHECK(laid || drawing[0] != 1, "early depth, frame %d: nothing was laid", f);
+        n += (uint32_t)laid; bad = differ(&lit);
+        for (uint32_t k = 0; k < W * H; k++) hid += c0[k] != c1[k];
+        CHECK(!bad && !hid, "early depth, frame %d: %u depths and %u objects differ", f, bad, hid);
+        if (f == 31) { memcpy(c2, c0, sizeof c2); memcpy(d2, d0, sizeof d2); }
+    }
+    CHECK(n > 25u && not_solid, "early depth: laid in %u frames, %u groups left out", n, not_solid);
+    /* the first mark brings another view: it is culled anew, and there is no early depth any more */
+    struct city_cull_view v; const float pos[3] = { 9000.0f, 0, 350.0f };
+    camera(&v, pos, 2.0f, 0.02f, (float)W / (float)H);
+    early_frame(v, 0, 0); early_frame(v, 0, 0);
+    CHECK(early_frame(v, 1, 1), "still laid"); bad = differ(&lit);
+    CHECK(!bad, "early depth, another view of the same parts: %u of %u differ", bad, lit);
+    CHECK(!early_frame(v, 1, 0) && !differ(&lit), "none after a view that was not the same");
+    pc_city_cull_depth_ops(NULL);
+    printf("gpu: near depth in front of 700 other draws in %u pictures: the same pixels; %u groups that were not solid left out\n", n, not_solid);
+}
 static void gpu_tests(void)
 {
     if (!gpu_open(&cd)) { printf("gpu: skipped\n"); return; }
@@ -858,6 +1026,9 @@ static void gpu_tests(void)
     cams = 0; camview = camdraw = cam2 = 0;
     for (int f = 0; f < 200; f++) wall_scene(1000 + f * 2);
     if (cams) printf("gpu: 200 walls with an opening: %.1f objects in the view, %.1f drawn\n", (double)camview / cams, (double)camdraw / cams);
+    printf("pictures %016llx\n", pictures);                  /* (behind this, what was seen last is not the same for all ways) */
+    further_tests();
+    early_tests();
     /* a mark the backend could not draw: the pass goes back, and comes again after another trial */
     make_city(64, 3000.0f);
     struct city_cull_view v; const float pos[3] = { 0, 0, 0 };

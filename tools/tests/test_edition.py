@@ -378,7 +378,10 @@ class Editions(unittest.TestCase):
         self.assertGreater(len(changed), 500)
         e = self.of(d)
         found = {a: e.where(a) for a in e.used if a not in e.lost}
-        self.assertEqual({a: x for a, x in found.items() if x != made.to(a)}, {})
+        # a file's table is reached from its middle: that goes where the table goes, not where the things go that lie there (another file's)
+        right = {a: made.to(a - 0x8000) + 0x8000 if a in ed.numbers()[2] else made.to(a) for a in found}
+        self.assertEqual({a: x for a, x in found.items() if x != right[a]}, {})
+        self.assertGreater(sum(right[a] != made.to(a) for a in found), 2)
         self.assertEqual({i: j for i, j in e.m.same.items() if i not in e.m.strays and i in e.m.alone and e.m.new[j][0] != made.new[i]}, {})
         self.assertLess(len(e.lost), len(e.used) // 50)
         # (these name functions that others look like and that nobody calls by name: where such a one has changed its place, nothing tells them apart)

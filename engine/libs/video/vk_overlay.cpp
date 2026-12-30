@@ -213,8 +213,11 @@ enum {
     V_VOICE_VOLUME, V_EFFECTS_VOLUME,   /* as V_MUSIC_VOLUME: a title's sound driver takes them live, or the row is not there */
     V_STREETS,                /* the title's people and cars, percent of its own numbers, live; no row where nothing takes it */
     V_HUD_EDGES,              /* [wide] the title's port moves its HUD, live, or the row is not there */
+    V_NOTICES,                /* [notes] which messages come up (note_level), live */
+    V_TROPHY_POPUP,           /* [notes] read at every trophy (libs/network/sceNpTrophy.c) */
     V_N
 };
+static_assert(V_N <= 64, "MRow::vars has a bit for each");
 static const char* const kVar[V_N] = {
     "PS3RECOMP_FPS_CAP", "PS3RECOMP_VK_PRESENT", "PS3RECOMP_VK_FULLSCREEN", "PS3RECOMP_VK_CAPTURE_FRIENDLY",
     "PS3RECOMP_AA", "PS3RECOMP_SHARPEN", "PS3RECOMP_RENDER_SCALE", "PS3RECOMP_ANISO", "PS3RECOMP_UPSCALE",
@@ -248,6 +251,8 @@ static const char* const kVar[V_N] = {
     "PS3_VOICE_VOLUME", "PS3_EFFECTS_VOLUME",         /* percent of the game's own */
     "PS3_STREETS",                                    /* 50 | 75 | 100 (the game's) | 150 | 200 | 300 */
     "PS3_HUD_EDGES",                                  /* [wide] 1 = health and minimap at a wide screen's edges, 0 = in the middle 16:9 */
+    "PS3RECOMP_NOTICES",                              /* [notes] on | important | off */
+    "PS3_TROPHY_NOTICE",                              /* [notes] 1 | 0 */
 };
 /* Plain arrays: filled during this file's dynamic initialisation, before
  * main (zero-initialised storage exists before any of it runs). */
@@ -314,7 +319,7 @@ static const struct { const char* var; const char* row; int by; const char* v[4]
     { "PS3RECOMP_AA",              "aa",        BY_CARD, { "fxaa", "smaa", "smaa", "smaa" } },
     { "PS3RECOMP_MSAA",            "aa",        BY_CARD, { "off",  "off",  "off",  "2"    } },   /* (auto_value) */
     { "PS3RECOMP_ANISO",           "aniso",     BY_CARD, { "4",    "8",    "16",   "16"   } },
-    { "PS3RECOMP_DETAIL_DISTANCE", "detail",    BY_CPU,  { "0.70", "1.00", "1.00", "1.50" } },
+    { "PS3RECOMP_DETAIL_DISTANCE", "detail",    BY_CPU,  { PS3_TITLE_INF2 ? "0.70" : "1.00", "1.00", "1.00", "1.50" } },   /* as kPreset */
     { "PS3RECOMP_SHADOW_LOD",      "shlod",     BY_CPU,  { "20",   "1",    "1",    "1"    } },
     { "PS3_CROWD_DENSITY",         "crowd",     BY_CPU,  { "50",   "75",   "100",  "100"  } },
     { "PS3_STREETS",               "streets",   BY_CPU,  { "75",   "100",  "100",  "100"  } },
@@ -724,8 +729,20 @@ static VkFormat     s_rp_format = VK_FORMAT_UNDEFINED;
 enum { SC_MAX = 8 };
 static struct { VkImage img; VkImageView view; VkFramebuffer fb; VkExtent2D ext; } s_fb[SC_MAX];
 
-/* Notices (any thread). */
-struct Notice { char text[160]; double until; };
+/* Notices (any thread). [notes] Each has a kind (vk_overlay.h, VK_OV_NOTE_*), and PS3RECOMP_NOTICES says from which kind on they are shown:
+ * on = all, important = without what comes up by itself, off = only what tells that something is lost. */
+static const char* const kNotices[] = { "on", "important", "off" };
+static std::atomic<int> s_note_level{ 0 };
+static int note_level(void) { return s_note_level.load(std::memory_order_relaxed); }
+static int notices_apply(const char* v)
+{
+    int l = 0;
+    for (int i = 0; i < 3; i++) if (v && !strcmp(v, kNotices[i])) l = i;
+    if (v && !strcmp(v, "0")) l = 2;
+    s_note_level.store(l, std::memory_order_relaxed);      /* those on the screen go, too (draw_notices) */
+    return 1;
+}
+struct Notice { char text[160]; double until; int kind; };
 static Notice s_notice[3];
 static std::mutex s_notice_lock;
 static volatile double s_notice_until;
@@ -752,33 +769,36 @@ static struct MovieRing { MovieRing() { inf2_movie_skip_set_refresh(movie_refres
 /* [saves] a system dialog can be drawn (vk_overlay_saves.cpp waits for the player) */
 extern "C" int vk_overlay_can_show(void) { return s_enabled && s_color_ok && !s_failed; }
 
-static void notice_for(const char* text, double secs)
+static void notice_for(const char* text, double secs, int kind = VK_OV_NOTE_ANSWER)
 {
-    if (!s_enabled || !text) return;
+    if (!s_enabled || !text || kind < note_level()) return;
     {
         std::lock_guard<std::mutex> g(s_notice_lock);
         memmove(&s_notice[1], &s_notice[0], sizeof s_notice[0] * 2);
         snprintf(s_notice[0].text, sizeof s_notice[0].text, "%s", text);
         s_notice[0].until = now_s() + secs;
+        s_notice[0].kind = kind;
         if (s_notice[0].until > s_notice_until) s_notice_until = s_notice[0].until;
     }
     update_active();
 }
 
 extern "C" void vk_overlay_notice(const char* text) { notice_for(text, 3.0); }
+extern "C" void vk_overlay_notice_kind(const char* text, double secs, int kind) { notice_for(text, secs, kind); }
 extern "C" void vk_overlay_trophy(int id);   /* [trophies] the unlock popup (vk_overlay_trophies.inc) */
 extern "C" void vk_overlay_notice_for(const char* text, double secs) { notice_for(text, secs); }
 /* (shader064) A notice that replaces the newest one when that one starts with the same `key` (a progress
  * line updated every second: "Preparing shaders: 400 of 1700"), else a new one like vk_overlay_notice_for. */
 extern "C" void vk_overlay_notice_update(const char* key, const char* text, double secs)
 {
-    if (!s_enabled || !text || !key) return;
+    if (!s_enabled || !text || !key || VK_OV_NOTE_SELF < note_level()) return;
     {
         std::lock_guard<std::mutex> g(s_notice_lock);
         if (strncmp(s_notice[0].text, key, strlen(key)) != 0)
             memmove(&s_notice[1], &s_notice[0], sizeof s_notice[0] * 2);
         snprintf(s_notice[0].text, sizeof s_notice[0].text, "%s", text);
         s_notice[0].until = now_s() + secs;
+        s_notice[0].kind = VK_OV_NOTE_SELF;
         if (s_notice[0].until > s_notice_until) s_notice_until = s_notice[0].until;
     }
     update_active();
@@ -844,9 +864,9 @@ static void set_open(int o)
         if (s_rel_mouse_saved && s_vk.sdl_window) SDL_SetWindowRelativeMouseMode((SDL_Window*)s_vk.sdl_window, true);
         s_rel_mouse_saved = false;
         if (s_dirty) {
-            if (settings_save(10)) vk_overlay_notice("Settings saved");
+            if (settings_save(10)) notice_for("Settings saved", 3.0, VK_OV_NOTE_SELF);
             else if (!s_ini_path[0]) vk_overlay_notice("Settings kept for this session (PS3_OVERLAY_INI is empty)");
-            else vk_overlay_notice("Could not save the settings");
+            else notice_for("Could not save the settings", 3.0, VK_OV_NOTE_LOSS);
         }
     }
     update_active();
@@ -895,7 +915,7 @@ static const MGroup kGroups[] = {
     { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:trigger,3:camspeed,3:mouse,3:sens,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
     { "Audio and language",   "audio",     2,            "2:vol,2:musicvol,2:voicevol,2:fxvol,2:speakers,2:subs,2:lang,2:voice,2:text,2:menulang" },
-    { "Interface",            "interface", 0,            "0:theme,0:hudscale,11:discord,#Saves,0:qsnow,0:qlnow,0:qsave,0:mishist,0:ptimer,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu,#Advanced,4:debug" },
+    { "Interface",            "interface", 0,            "0:theme,0:notices,0:tropop,0:hudscale,11:discord,#Saves,0:qsnow,0:qlnow,0:qsave,0:mishist,0:ptimer,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu,#Advanced,4:debug" },
     { "Mods",                 "mods",      TAB_MODS,     "7:*" },
     { "Cheats",               "cheats",    TAB_CHEATS,   "10:*" },
     { "Trophies",             "trophies",  TAB_TROPHIES, "9:*" },
@@ -1124,7 +1144,7 @@ extern "C" void vk_overlay_poll(void)
       else if (w && !s_open && text_on) { SDL_StopTextInput(w); text_on = false; } }
     if (g_pad_layout_note == 1) {   /* once, for a player who knew Esc as this menu's key */
         g_pad_layout_note = 2;
-        notice_for("Esc is Pause now (it was Enter). F2 opens this port's menu.", 12.0);
+        notice_for("Esc is Pause now (it was Enter). F2 opens this port's menu.", 12.0, VK_OV_NOTE_SELF);
     }
     if (s_n_script) script_poll(now);
     dbg_poll(now);                       /* [debug] */
@@ -1617,7 +1637,7 @@ static bool sdl_setup(void)
 static const int kCap[] = { 30, 60, 72, 120, 144, 0 };
 static const char* const kPresent[] = { "fifo", "mailbox", "immediate" };
 /* [res] PS3RECOMP_RENDER_SCALE (rsx_vulkan_backend.c's [res] block) */
-static const char* const kScale[] = { "1", "1.5", "2", "3" };
+static const char* const kScale[] = { "1", "1.25", "1.5", "1.75", "2", "2.25", "2.5", "3" };   /* (the menu's names: vk_overlay_menu.inc "res") */
 static const char* const kAniso[] = { "1", "2", "4", "8", "16" };
 /* [wide] PS3RECOMP_ASPECT (vk_postfx.c ps3_aspect_wanted, docs/WIDESCREEN.md) */
 static const char* const kAspect[] = { "16:9", "auto", "21:9", "32:9", "16:10", "4:3" };   /* 4:3: GitHub #164 */
@@ -1633,10 +1653,10 @@ enum { kFovMin = 70, kFovMax = 130 };
 /* (GitHub #174) PS3RECOMP_HUD_SCALE: the game's HUD size, percent (rsx_draw_engine.c eng_hs_*; 100 = the game's) */
 enum { kHudScaleMin = 60, kHudScaleMax = 120 };
 static const double kFovGameV = 0.9;   /* the free camera's vertical field of view in play, rad (NOTES.md) */
-/* [lod] PS3RECOMP_DETAIL_DISTANCE: how far the game's detailed models reach (the title's cheats.cpp; normal = the game's) */
+/* [lod] PS3RECOMP_DETAIL_DISTANCE: how far the game's detailed models reach (the title's cheats.cpp, port/detail_distance.cpp; normal = the game's) */
 static const char* const kDetail[] = { "low", "normal", "high", "ultra" };
 static const int kDetailPct[] = { 70, 100, 150, 250 };   /* the names' multipliers (cheats.cpp kLodNames), in percent */
-enum { kDetailMin = 25, kDetailMax = 250 };              /* the slider (cheats.cpp kLodMin..kLodMax) */
+enum { kDetailMin = PS3_TITLE_INF2 ? 25 : 50, kDetailMax = PS3_TITLE_INF2 ? 250 : 400 };   /* the slider (cheats.cpp kLodMin..kLodMax; detail_distance.cpp) */
 static const char* const kCrowdPct[4] = { "100", "75", "50", "25" };   /* [crowd] PS3_CROWD_DENSITY */
 /* (The rows' short names, as the menu shows them, are in vk_overlay_menu.inc [menu-e].) */
 
@@ -1727,7 +1747,8 @@ static void ui_load(void)
       if (e && !SDL_strcasecmp(e, "1080p")) v = 1.5;
       else if (e && !SDL_strcasecmp(e, "1440p")) v = 2.0;
       else if (e && (!SDL_strcasecmp(e, "4k") || !SDL_strcasecmp(e, "2160p"))) v = 3.0;
-      s_ui.scale = v >= 2.5 ? 3 : v >= 1.75 ? 2 : v >= 1.25 ? 1 : 0; }
+      s_ui.scale = 0;                                  /* (the nearest one: the setting takes any number) */
+      for (int i = 1; i < (int)(sizeof kScale / sizeof *kScale); i++) if (fabs(atof(kScale[i]) - v) < fabs(atof(kScale[s_ui.scale]) - v)) s_ui.scale = i; }
     { const int v = vk_postfx_aniso();
       s_ui.aniso = v >= 16 ? 4 : v >= 8 ? 3 : v >= 4 ? 2 : v >= 2 ? 1 : 0; }
     { const char* e = getenv(kVar[V_ASPECT]);   /* [wide] what the next start reads */
@@ -1849,6 +1870,9 @@ struct LangUi {
     char win[64];                       /* the display language's name */
 };
 static LangUi s_lang;
+static const char* s_langMore[12];      /* what the title found beside the lists (vk_overlay_add_language) */
+static int s_langMoreN;
+extern "C" void vk_overlay_add_language(const char* name) { if (s_langMoreN < 12) s_langMore[s_langMoreN++] = name; }
 
 static const char* lang_label(const char* name)
 {
@@ -1960,6 +1984,7 @@ static void lang_ui_load(void)
         s_lang.ntext = s_lang.nvoice = 0;
         const MenuLang* text = menu_text(cellGame_get_title_id());
         for (const MenuLang* n = text; n->name; n++) snprintf(s_lang.text[s_lang.ntext++], sizeof s_lang.text[0], "%s", n->name);
+        for (int i = 0; i < s_langMoreN && s_lang.ntext < 32; i++) snprintf(s_lang.text[s_lang.ntext++], sizeof s_lang.text[0], "%s", s_langMore[i]);
         for (const MenuLang* n = kMenuTitle.voice; !menu_listed(cellGame_get_title_id()) && n->name; n++) snprintf(s_lang.voice[s_lang.nvoice++], sizeof s_lang.voice[0], "%s", n->name);
     } else if (!s_lang.ntext) {
         s_lang.nvoice = ps3_lang_available(0, s_lang.voice, 32);
@@ -2477,7 +2502,7 @@ static void draw_notices(double now)
     float y = io.DisplaySize.y - S(14.0f);
     if (s_open && s_card_top > 0.0f) y = s_card_top - S(10.0f);   /* [menu-e] above the menu's card */
     for (int i = 0; i < 3; i++) {
-        if (n[i].until <= now) continue;
+        if (n[i].until <= now || n[i].kind < note_level()) continue;
         const float a = (float)((n[i].until - now) < 0.5 ? (n[i].until - now) / 0.5 : 1.0);
         ImGui::SetNextWindowPos(ImVec2(left ? S(14.0f) : io.DisplaySize.x - S(14.0f), y), ImGuiCond_Always,
                                 ImVec2(left ? 0.0f : 1.0f, 1.0f));
@@ -2657,10 +2682,12 @@ extern "C" void vk_overlay_attach(const vk_overlay_attach_info* info)
       if (s_cpu_log > 0) { cpu_want(true); cpu_want(false); } }   /* starts the sampler; s_cpu_log keeps it sampling */
 #endif
     script_load();
+    notices_apply(getenv(kVar[V_NOTICES]));                         /* [notes] before the first one */
+    ps3_setting_register("PS3RECOMP_NOTICES", notices_apply);
     s_enabled = true;
     g_pad_overlay_present = 1;
     if (env_on("PS3RECOMP_OVERLAY_MENU_OPEN") || env_on("PS3_OVERLAY_FORCE_OPEN")) set_open(1);
-    notice_for("F2: settings    F1: performance HUD", 6.0);
+    notice_for("F2: settings    F1: performance HUD", 6.0, VK_OV_NOTE_SELF);
     lowend_attach();                 /* (lowend) the automatic lighter settings, said once */
     vk_overlay_cheats_attach();      /* remembered cheats on again, and a notice naming them */
     vk_overlay_saves_attach();       /* [saves] the save-data list dialog for cellSaveData */

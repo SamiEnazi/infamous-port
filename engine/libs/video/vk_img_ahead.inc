@@ -182,7 +182,7 @@ void vk_image_ahead_note(VkFormat fmt, uint32_t w, uint32_t h, VkImageUsageFlags
 /* what decides the images' kinds; a list with another line is another setting's */
 static void vk_ia_sig(char* s, size_t cap, const vk_ia_set* c)
 {
-    snprintf(s, cap, "frame %ux%u scale %d %u/%u %u/12 depth %d read-in-place %d input-attachments %d loop-copy %d samples %u "
+    snprintf(s, cap, "frame %ux%u scale %d %u/%u %u lines depth %d read-in-place %d input-attachments %d loop-copy %d samples %u "
              "hud %d %ux%u %d%d steps %u %u,%u,%u,%u shadows %u effects %u+%u glow %d dof %d passes %d%d occlusion %d%d aa %d%d%d%d",
              c->gw, c->gh, c->res, c->xn, c->xd, c->q, (int)c->depth, c->zdirect, c->fbf_in, c->loop, c->samples,
              c->split, c->uw, c->uh, c->sdepth, c->spatial, c->dn, c->dq[0], c->dq[1], c->dq[2], c->dq[3],
@@ -201,7 +201,7 @@ typedef struct { const vk_ia_set* c; vk_ia_emit fn; void* u; } vk_ia_out;
 #define VK_IA_SRC      VK_IMAGE_USAGE_TRANSFER_SRC_BIT
 #define VK_IA_DST      VK_IMAGE_USAGE_TRANSFER_DST_BIT
 #define VK_IA_CATT     VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
-static u32 vk_ia_px(u32 v, u32 q) { return (v * q + 6u) / 12u; }                                    /* vk_res_px, vk_drs_px */
+static u32 vk_ia_px(u32 v, u32 q) { return (v * q + VK_RES_ONE / 2u) / VK_RES_ONE; }                                    /* vk_res_px, vk_drs_px */
 static u32 vk_ia_px_x(const vk_ia_set* c, u32 v) { return (u32)(((u64)v * c->xn + c->xd / 2u) / c->xd); }        /* vk_res_px_x */
 static u32 vk_ia_kq(u32 v, u32 kq) { return kq > 4u ? (v * kq + 3u) / 4u : v; }                      /* eng_fxres_px */
 static void vk_ia_abs(const vk_ia_out* o, u32 n, VkFormat fmt, u32 w, u32 h, VkImageUsageFlags usage)
@@ -306,14 +306,14 @@ static void vk_ia_settings(vk_ia_set* c)
     memset(c, 0, sizeof *c);
     c->gw = s_vk.width; c->gh = s_vk.height;
     c->res = s_res.on != 0;
-    c->q = c->res ? s_res.q : 12u; c->xn = c->res ? s_res.xn : 1u; c->xd = c->res ? s_res.xd : 1u;
+    c->q = c->res ? s_res.q : VK_RES_ONE; c->xn = c->res ? s_res.xn : 1u; c->xd = c->res ? s_res.xd : 1u;
     c->split = s_up.on != 0;
     if (c->split) { c->uw = s_up.w; c->uh = s_up.h; c->sdepth = s_up.dblit || s_up.hudz; c->spatial = vk_postfx_upscaler() == 0; }
     if (s_drs.on && !s_drs.dead) {
         c->dn = (u32)s_drs.d.n <= 4u ? (u32)s_drs.d.n : 0u;
         for (u32 k = 0; k < c->dn; k++) c->dq[k] = (u32)s_drs.d.q[k];
         if (c->dn) {                                             /* the ladder's top, whatever step is in use */
-            c->q = c->xn = c->dq[0]; c->xd = 12u;
+            c->q = c->xn = c->dq[0]; c->xd = VK_RES_ONE;
             if (s_wide.on) { c->xn *= s_wide.cw; c->xd *= s_vk.width; }
         }
     }

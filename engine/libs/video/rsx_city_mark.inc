@@ -36,9 +36,11 @@ void rsx_draw_engine_city_mark(const struct city_cull_view* mark)
         s_city_open.on = 1; s_city_open.color = at.color_offset[0]; s_city_open.zeta = at.zeta_offset;
         s_city_open.stencil = rsx_dsp_reg(&g.rsx, M_STENCIL_FUNC_REF) & 0xFFu;
         rsx_draw_engine_decode_render_state(&g.rsx, &s_city_open.rs);
-        return;
+        if (!(mark->flags & CITY_VIEW_EARLY)) return;
     }
+    const int early = (mark->flags & CITY_VIEW_EARLY) != 0;     /* the near depth of the mark to come: everything as there */
     struct city_cull_view v = *mark;
+    v.flags &= ~(u32)CITY_VIEW_OPENS;
     rsx_pcd_sync(PCD_WHY_BE);                           /* (pc_draws) what was collected before the mark is drawn before it */
     s_dl_ev++;                                          /* (as a clear) the next draw goes the whole way */
     s_dl.valid = 0;
@@ -50,9 +52,10 @@ void rsx_draw_engine_city_mark(const struct city_cull_view* mark)
     rsx_dsp_get_surface(&g.rsx, &sf);
     rsx_dsp_get_viewport(&g.rsx, &vp);
     const int opened = s_city_open.on && s_city_open.color == sf.color_offset[0] && s_city_open.zeta == sf.zeta_offset;
-    s_city_open.on = 0;
+    if (!early) s_city_open.on = 0;
     const u32 tkq = n && g.surfaces[targets[0]].kq > 4u ? g.surfaces[targets[0]].kq : 4u;
     const u32 z = n ? eng_zdepth_get(sf.zeta_location, sf.zeta_offset, eng_fxres_px(sf.clip_w, tkq), eng_fxres_px(sf.clip_h, tkq)) : ENG_INVALID;
+    if (z == ENG_INVALID && early) return;
     if (z == ENG_INVALID) {                             /* no picture or no depth: the backend counts it as not drawn */
         v.flags |= CITY_VIEW_NOTARGET;
         g.be->city_draw(g.be->user, &v);
@@ -94,7 +97,7 @@ void rsx_draw_engine_city_mark(const struct city_cull_view* mark)
 
     g.be->city_draw(g.be->user, &v);
     rsx_pcr_native_engine_drew();                       /* the backend holds this pass's binds, not the last native draw's */
-    if (v.pass < CITY_PASS_COUNT && city_view_place(&v) == v.pass) s_city_objects += pc_city_view_get()->draw_capacity[v.pass];
+    if (!early && v.pass < CITY_PASS_COUNT && city_view_place(&v) == v.pass) s_city_objects += pc_city_view_get()->draw_capacity[v.pass];
 
     g.zdepths[z].had_write = 1; g.zdepths[z].stamp = ++s_surf_clock; g.zdepths[z].kq = (u8)tkq;
     eng_shres_note_draw(tkq, targets[0]);
@@ -102,7 +105,7 @@ void rsx_draw_engine_city_mark(const struct city_cull_view* mark)
     g.zdepths[z].snapshot_rgba_valid = 0; g.zdepths[z].crop_valid = 0;
 
     static u32 said;
-    if (v.pass < CITY_PASS_COUNT && !(said >> v.pass & 1u)) {
+    if (!early && v.pass < CITY_PASS_COUNT && !(said >> v.pass & 1u)) {
         said |= 1u << v.pass;
         fprintf(stderr, "[city-cull] first mark, %s: %u target(s) %ux%u, zeta 0x%08X, viewport scale %.1f %.1f %.3f at %.1f %.1f %.3f, "
                 "scissor %u,%u %ux%u, stencil 0x%02X\n", v.pass == CITY_PASS_SHADOW ? "shadow map" : "main picture", n, sf.clip_w, sf.clip_h, sf.zeta_offset,

@@ -8,7 +8,8 @@ static const MenuOff kMenuOff[] = {
     /* Quality, World */
     { 1, "hdtex",    "the pack is made of inFAMOUS 2's textures" },
     { 1, "bench",    "a tour of inFAMOUS 2's city" },
-    { 1, "detail",   "sets inFAMOUS 2's distances" }, { 1, "crowd", "" }, { 1, "trim", "" },
+    { 1, "crowd",    "inFAMOUS 2's street crowd; here it is People and cars" },
+    { 1, "trim",     "a patch of inFAMOUS 2's SPU code" },
     { 1, "dof",      "a pass of inFAMOUS 2's; its program is not in this game" }, { 1, "edge", "" }, { 6, "dofres", "" },
     /* Lighting: this game's lights are the SPUs' */
     { 5, "shdist",   "inFAMOUS 2's shadow maps" },
@@ -29,7 +30,7 @@ static const MenuOff kMenuOff[] = {
 };
 
 /* Every disc carries more, but the program has a list for each edition, by the title ID (a table in its data), and shows the first of it
- * for any other language. An edition that it does not name, a copy from the PlayStation Store too, gets the American list. Europe's is the
+ * for any other language (port/languages.cpp adds what the copy carries beside it). An edition that it does not name, a copy from the PlayStation Store too, gets the American list. Europe's is the
  * one of the update 01.02. */
 static const MenuLang kMenuText[] = { { "english", "English" }, { "french", "French" }, { "spanish", "Spanish" }, { NULL, NULL } };
 static const MenuLang kTextEurope1[] = { { "british", "English" }, { "french", "French" }, { "italian", "Italian" }, { "german", "German" },
@@ -52,7 +53,7 @@ static const MenuTitle kMenuTitle = {
     { "Low: 720p, FXAA, 4x filtering, the PS3's shadows and effects, a quarter fewer people and cars. For 4-core PCs and GTX 1050-class cards.",
       "Medium: 1080p, SMAA, 8x filtering, High shadows, High effects.",
       "High: 1080p, SMAA, 16x filtering, High shadows, Full effects.",
-      "Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, Ultra shadows, Full effects. For strong PCs.",
+      "Ultra: 1440p, SMAA + MSAA 2x, 16x filtering, 150% detail, Ultra shadows, Full effects. For strong PCs.",
       "Custom: your own mix. Pick a level to set them all.",
       "Auto: what fits this PC, from its graphics card, processor and screen. A setting you change stays yours." },
 };

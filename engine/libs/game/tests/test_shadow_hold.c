@@ -4,11 +4,15 @@
  *   - a picture that shows the map again starts nothing for the far cascade (no walk, no lists, no still map laid), tells the draw engine so
  *     and has the matrix of the map; the cascade before it is drawn as ever;
  *   - old against new: all that this picture's far cascade shows lies inside what the kept map was made for;
+ *   - with PS3_PC_SHADOW_FAR_SLOW a game that is too slow for that has a map in every second picture, never one that is older than a picture;
+ *   - with PS3_PC_SHADOW_STILL_LATER what can wait comes so many times a second and no more, for every cascade, and the maps stay in use;
+ *   - cascade 1 kept as well (PS3_PC_SHADOW_STILL=3), and given up alone when it does not pay;
  *   - a drawn picture lays the still map and lists what moves, as without this;
  *   - a piece of a standing thing that is hidden or shown (0x112058) is seen in the next picture, with the guard asleep.
  *   clang -std=gnu17 -O1 -msse4.1 -I engine/include -DSHADOW_HOLD_TEST engine/libs/game/tests/test_shadow_hold.c engine/libs/game/inf1_shadowcache.c \
  *         -o t.exe && t.exe        (Windows: test_shadow_hold_win.py) */
 #include "../inf1_shadowstill.c"
+#include "../inf1_shadow_hold.h"
 #include "../../../include/ps3emu/ps3_settings.h"
 
 uint8_t* vm_base;
@@ -16,6 +20,7 @@ unsigned char g_vm_page_bitmap[65536 / 8];
 volatile uint32_t g_shc_saves, g_shc_pins, g_shc_save_miss, g_shc_restores, g_shc_restore_hits, g_shc_restore_miss, g_shc_broken;
 shst_answers g_shst = { .tiles = 32 };
 void inf1_shadowcache_install(void);
+int ps3_host_few_cpus(void) { return 0; }
 static double t_now = 100.0;
 double shadow_hold_test_seconds(void) { return t_now; }
 void ppu_lean_st32(uint32_t ea, uint32_t v) { v = __builtin_bswap32(v); memcpy(vm_base + ea, &v, 4); }
@@ -38,6 +43,7 @@ void ppu_hook_call(struct ppu_context* c, ppu_hook_body b) { b(c); }
 enum { T_CAMERA = 0x20000, T_LIGHT = 0x22000, T_KIND = 0x23000, T_VIEWS = 0x30000, T_NODES = 0x50000, T_MANAGERS = 0x70000, T_CHUNK = 0x80000, T_ARRAY = 0x8F000,
        T_THINGS = 0x90000, T_JOINTS = 0xA0000, T_COMMANDS = 0xB0000, T_BUFFER = 0xC0000, T_WORDS = 0xD0000, T_JOBS = 0xF0000, T_GROUPS = 0xF8000 };
 static float t_eye[3], t_yaw;
+static int t_first = 2;                 /* the first cascade the game asks for: 1 with all three kept */
 static int t_own_views, t_bad, t_walks[8], t_walked[8], t_passes[8];    /* by cascade; 4 on: the still maps' own views */
 static float t_reader[2];               /* the matrix the readers' one was made from */
 static float t_hull[2][16][2]; static int t_hull_n[2];                  /* what the cascade shows, over the sun's plane; 1: the far one's */
@@ -135,7 +141,7 @@ void ps3_indirect_call_to(ppu_context* c, uint32_t f)
 /* ---- pictures ---- */
 static uint32_t rnd(void) { static uint32_t s = 1; s ^= s << 13; s ^= s >> 17; s ^= s << 5; return s; }
 static float some(float a, float b) { return a + (b - a) * (float)(rnd() & 0xFFFFu) / 65535.f; }
-typedef struct { int pictures, drawn, again, laid; double oldest; float outside; } tally;
+typedef struct { int pictures, drawn, again, laid, later[CASCADES], later_most; double oldest; float outside; } tally;      /* later: blocks of tiles that could wait */
 static struct { float hull[16][4], scissor[4], fit[2]; int n; double at; int have; } K;      /* the kept map: its opened outline and rectangle */
 
 static void things_move(void)
@@ -167,14 +173,18 @@ static void picture(ppu_context* c, tally* t)
     camera_is(); things_move();
     memset(t_walks, 0, sizeof t_walks); memset(t_walked, 0, sizeof t_walked); memset(t_passes, 0, sizeof t_passes);
     p32(T_BUFFER + 8u, T_WORDS);
-    for (int i = 2; i < 4; i++) {
+    uint64_t had[CASCADES]; int at_once = 0;
+    for (int i = 0; i < CASCADES; i++) had[i] = S.c[i].tiles_for[FOR_LATER];
+    for (int i = t_first; i < 4; i++) {
         c->gpr[3] = view_at(i); c->gpr[4] = T_LIGHT; c->gpr[5] = T_CAMERA;
         to_game(c, F_FIT, f_fit);
         if (!(c->gpr[3] & 1u)) BAD("no fit");
         c->gpr[3] = SCENE; c->gpr[4] = view_at(i); c->gpr[5] = T_LIGHT;
         to_game(c, 0x002541E8, f_kick);
     }
-    for (int i = 2; i < 4; i++) {
+    for (int i = 0; i < CASCADES; i++) if (S.c[i].tiles_for[FOR_LATER] != had[i]) { t->later[i]++; at_once++; }
+    if (at_once > t->later_most) t->later_most = at_once;
+    for (int i = t_first; i < 4; i++) {
         const uint32_t from = g32(T_BUFFER + 8u);
         c->gpr[3] = view_at(i);
         to_game(c, 0x00254900, f_pass);
@@ -188,12 +198,17 @@ static void picture(ppu_context* c, tally* t)
             if (w >> 24 == 0u) a += w >> 18 << 2;       /* a command's numbers are no commands */
         }
         if (draws != 1) BAD("cascade %d has %d passes", i, draws);
-        if (i == 2) { if (keep || serve_) BAD("the wrong cascade is kept"); if (S.c[1].now && (!lay || !t_walks[2])) BAD("cascade 2 lacks its still map or its walk"); continue; }
+        if (i < 3) {
+            if (keep || serve_) BAD("the wrong cascade is kept");
+            if (S.c[3 - i].now && (!lay || !t_walks[i])) BAD("cascade %d lacks its still map or its walk", i);
+            if (S.c[3 - i].out && (lay || t_walks[i] != 1 || t_walked[i] != 40)) BAD("cascade %d is not drawn the game's way: laid %d, walks %d, %d things", i, lay, t_walks[i], t_walked[i]);
+            continue;
+        }
         const uint32_t v = view_at(3);
         if (keep && serve_) BAD("kept and served at once");
         if (serve_) {
             t->again++;
-            if (lay || t_walks[3] || t_walks[4] > (S.c[1].now ? 2 : 0) + (S.c[0].now ? 0 : 9)) BAD("work for a map that is shown again: laid %d, walks %d, own %d", lay, t_walks[3], t_walks[4]);
+            if (lay || t_walks[3] || t_walks[4] > (S.c[1].now ? 2 : 0) + (S.c[2].now ? 2 : 0) + (S.c[0].now ? 0 : 9)) BAD("work for a map that is shown again: laid %d, walks %d, own %d", lay, t_walks[3], t_walks[4]);
             if (!K.have) { BAD("shown again, but never kept"); continue; }
             if (t_reader[0] != K.fit[0] || t_reader[1] != K.fit[1]) BAD("the readers look with another matrix than the map's");
             if (t_now - K.at > t->oldest) t->oldest = t_now - K.at;
@@ -261,6 +276,25 @@ static void pieces(ppu_context* c)
     printf("pieces hidden and shown: seen in the next picture; without the hook not once in 40 (the guard asleep)\n");
 }
 
+/* cascade 1 kept as well: all three share what can wait; then it does not pay, and goes alone */
+static void three(ppu_context* c)
+{
+    static tally warm, t, after;
+    S.level = 3; S.later_hz = 15.0; t_first = 1;
+    for (int i = 0; i < 900; i++) {
+        t_now += 1.0 / 40.0; t_yaw += 0.01f; t_eye[0] += 15.f * cosf(t_yaw); t_eye[1] += 15.f * sinf(t_yaw);
+        picture(c, i < 300 ? &warm : &t);
+    }
+    const double seconds = t.pictures / 40.0;
+    printf("three kept: what can wait, blocks a second: far %.1f, cascade 2 %.1f, cascade 1 %.1f; at most %d in a picture\n", t.later[0] / seconds, t.later[1] / seconds, t.later[2] / seconds, t.later_most);
+    if (S.off || !S.c[0].now || !S.c[1].now || !S.c[2].now) BAD("the three still maps are not in use");
+    if (t.later[0] + t.later[1] + t.later[2] > 15.5 * seconds) BAD("more of what can wait than asked for");
+    if (t.later[1] < 3 * seconds || t.later[2] < 3 * seconds) BAD("a cascade does not get its share of what can wait");
+    S.c[2].sum_ours = 1000000u; S.c[2].sum_game = 0; S.c[2].n_judged = JUDGED - 1;
+    for (int i = 0; i < 60; i++) { t_now += 1.0 / 40.0; picture(c, &after); }
+    if (S.off || !S.c[2].out || S.c[2].now || !S.c[0].now || !S.c[1].now) BAD("cascade 1 was not given up, or not alone");
+}
+
 int main(void)
 {
     vm_base = calloc(0x0F000000u, 1);
@@ -287,14 +321,21 @@ int main(void)
     }
     inf1_shadowcache_install(); inf1_shadowstill_install();
     if (S.level != 2) { printf("not installed\n"); return 1; }
-    ps3_setting_fn hz = ps3_setting_applier("PS3_PC_SHADOW_FAR_HZ");
+    ps3_setting_fn hz = ps3_setting_applier("PS3_PC_SHADOW_FAR_HZ"), slow = ps3_setting_applier("PS3_PC_SHADOW_FAR_SLOW");
+    S.log = 0;                                          /* (its counts start again every ten seconds) */
+    if (hold_second_due(1, 0.03, 0.0) || !hold_second_due(1, 0.06, 0.0) || !hold_second_due(2, 0.03, 0.0)) BAD("every second picture, and after a long one");
 
-    static const struct { double fps, hz; float walk, turn; } kRun[] = {        /* cm and degrees a second */
+    static const struct { double fps, hz; float walk, turn; double slow, later; } kRun[] = {        /* cm and degrees a second */
         { 60, 30, 600, 20 }, { 24, 30, 600, 40 }, { 30, 30, 600, 40 }, { 40, 30, 600, 40 }, { 60, 30, 600, 40 }, { 72, 30, 600, 40 }, { 90, 30, 3000, 40 }, { 120, 30, 600, 40 }, { 144, 30, 3000, 90 },
-        { 240, 30, 600, 90 }, { 300, 30, 600, 200 }, { 30, 20, 600, 40 }, { 33, 20, 600, 40 }, { 45, 20, 600, 40 }, { 60, 20, 600, 40 }, { 144, 20, 600, 40 }, { 60, 0, 600, 40 }, { 60, 30, 3000, 200 }, { 60, 30, 0, 0 } };
-    printf("pictures  maps  walk  turn |  maps/s  shown again  oldest ms  outside, texels\n");
+        { 240, 30, 600, 90 }, { 300, 30, 600, 200 }, { 30, 20, 600, 40 }, { 33, 20, 600, 40 }, { 45, 20, 600, 40 }, { 60, 20, 600, 40 }, { 144, 20, 600, 40 }, { 60, 0, 600, 40 }, { 60, 30, 3000, 200 }, { 60, 30, 0, 0 },
+        { 24, 30, 600, 40, 34 }, { 30, 30, 600, 40, 34 }, { 32, 30, 600, 40, 34 }, { 36, 30, 600, 40, 34 }, { 40, 30, 600, 40, 34, 15 }, { 40, 30, 3000, 200, 34, 15 }, { 45, 30, 600, 40, 34, 15 },
+        { 50, 30, 600, 40, 34, 15 }, { 56, 30, 600, 40, 34, 15 }, { 60, 30, 600, 40, 34, 15 }, { 144, 30, 600, 40, 34, 15 }, { 40, 0, 600, 40, 34, 15 }, { 45, 20, 600, 40, 34, 15 }, { 40, 30, 3000, 90, 0, 60 } };
+    printf("pictures  maps  walk  turn  slow  later |  maps/s  shown again  oldest ms  outside, texels | what can wait, blocks a second: far, cascade 2\n");
     for (unsigned r = 0; r < sizeof kRun / sizeof kRun[0]; r++) {
         char text[16]; snprintf(text, sizeof text, "%g", kRun[r].hz); hz(text);
+        snprintf(text, sizeof text, "%g", kRun[r].slow); slow(text);
+        S.later_hz = kRun[r].later;
+        const int clocked = kRun[r].hz > 0 && kRun[r].fps > 1.7 * kRun[r].hz, second = !clocked && kRun[r].hz > 0 && kRun[r].slow > 0 && kRun[r].fps > kRun[r].slow;
         tally warm = { 0 }, t = { 0 };
         const int bad = t_bad;
         float turn = kRun[r].turn;
@@ -306,9 +347,18 @@ int main(void)
             if (S.off) { printf("still maps went off\n"); return 1; }
         }
         const double seconds = t.pictures / kRun[r].fps, rate = t.drawn / seconds;
-        printf("%8.0f %5.0f %5.0f %5.0f | %7.1f  %11d  %9.1f  %6.2f%s\n", kRun[r].fps, kRun[r].hz, (double)kRun[r].walk, (double)kRun[r].turn, rate, t.again, 1e3 * t.oldest, (double)t.outside, t_bad > bad ? "   <- WRONG" : "");
+        printf("%8.0f %5.0f %5.0f %5.0f %5.0f %6.0f | %7.1f  %11d  %9.1f  %6.2f | %5.1f %5.1f%s\n", kRun[r].fps, kRun[r].hz, (double)kRun[r].walk, (double)kRun[r].turn, kRun[r].slow, kRun[r].later,
+               rate, t.again, 1e3 * t.oldest, (double)t.outside, t.later[0] / seconds, t.later[1] / seconds, t_bad > bad ? "   <- WRONG" : "");
         if (!S.c[0].now || !S.c[1].now) BAD("the still maps are not in use");
-        if (kRun[r].hz == 0 || kRun[r].fps <= 1.7 * kRun[r].hz) { if (t.again) BAD("a slow game does not get a map a picture"); }
+        if (kRun[r].later > 0) {
+            if (t.later[0] + t.later[1] > (kRun[r].later + 0.5) * seconds) BAD("more of what can wait than asked for");
+            if (kRun[r].walk > 1000.f && t.later[1] < 0.3 * kRun[r].later * seconds) BAD("cascade 2 does not get its share of what can wait");
+        }
+        if (second) {
+            if (rate < 0.49 * kRun[r].fps || rate > (kRun[r].turn <= 40 ? 0.55 : 1.0) * kRun[r].fps) BAD("not every second picture has a map");
+            if (t.oldest > 1.07 / kRun[r].fps) BAD("a map older than a picture");
+            if (t.outside > 4.5f) BAD("this picture shows more than the map was made for");
+        } else if (!clocked) { if (t.again) BAD("a slow game does not get a map a picture"); }
         else {
             if (t.oldest > 1.15 / kRun[r].hz) BAD("a map was shown for too long");
             if (kRun[r].turn <= 40 && rate > 1.25 * kRun[r].hz) BAD("more maps than asked for");
@@ -317,7 +367,9 @@ int main(void)
         }
         if (t.again + t.drawn != t.pictures) BAD("pictures without either");
     }
+    S.later_hz = 0.0;
     pieces(&c);
+    three(&c);
     printf(t_bad ? "%d WRONG\n" : "all right\n", t_bad);
     return t_bad != 0;
 }

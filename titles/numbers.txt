@@ -2,6 +2,8 @@
 # (tools/edition.py --check finds them).
 #   number   it only looks like an address of the game: never changed
 #   address  it is one, though no function, no variable that the program names and no return from a call begins there
+#   middle   it is one, and stands for a source file's own table of addresses, which is reached from its middle: where the program's entry for that
+#            table points, not where the things go that lie there (they are another file's)
 00040000  number   # a flag; in the graphics chip's commands: data in main memory
 00041EF8  number   # a command of the graphics chip
 00080100  number   # the same
@@ -36,13 +38,14 @@
 003FD1B0  address  # behind a jump
 00489440  address  # behind a jump
 005767F0  address  # in the middle of a kilobyte of zeros
-0071FF80  address  # between the program's two segments: the port's own
+0071FF40  address  # between the program's two segments: the port's own
+0071FF80  address  # the same
 0071FFE0  address  # the same
 0071FFF0  address  # the same
-0076DBC4  address  # a source file's own table of addresses is reached from its middle (so all "a table's middle")
-00773D24  address  # a table's middle
-00775DE4  address  # a table's middle
-007781C8  address  # a table's middle
+0076DBC4  middle   # the films
+00773D24  middle
+00775DE4  middle
+007781C8  middle
 007878E8  address  # the second to fourth of four numbers
 007878EC  address  # the same
 007878F0  address  # the same

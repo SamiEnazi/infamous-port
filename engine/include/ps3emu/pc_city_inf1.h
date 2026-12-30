@@ -71,6 +71,7 @@ const pc_city_host* pc_city_host_table(void);
 /* engine only */
 void     pc_city1_mark_run(uint32_t id);        /* the draw engine's thread, in stream order: the city's place in a pass */
 void     pc_city1_object_changed(uint32_t object);     /* any thread: the game hid one object of a thing */
+void     pc_city1_lamp_changed(uint32_t thing);          /* any thread: one of a thing's lamps shines more or less than before */
 uint32_t pc_city1_why(uint32_t item);           /* why an item was refused, 0 = it was not */
 uint32_t pc_city1_bucket(uint32_t item);        /* a refused item's class */
 const char* pc_city1_why_text(uint32_t why);    /* NULL = no such reason */

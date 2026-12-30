@@ -65,7 +65,9 @@ void rsx_spirv_set_nan_preserve(int on);
 void rsx_spirv_set_denorm(int mode);
 
 /* Translate one HLSL shader whose entry point is `main` into SPIR-V 1.0 for a
- * Vulkan 1.0 client.
+ * Vulkan 1.0 client (1.3 for 1.1 when the text has WaveReadLaneFirst). In the
+ * functions _rsx_nsat, _rsx_nmin and _rsx_nmax (RSX_FP_NAN_NCLAMP) saturate,
+ * min and max become NClamp, NMin and NMax.
  *   hlsl      : NUL-terminated HLSL, as the decompilers emit it.
  *   stage     : RSX_SHADER_STAGE_VERTEX or RSX_SHADER_STAGE_FRAGMENT.
  *   words     : receives the SPIR-V, max_words 32-bit words at most.

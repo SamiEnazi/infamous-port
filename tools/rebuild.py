@@ -417,7 +417,8 @@ def engine_counts():
       default                    counts/engine.txt, which comes with the port; without that file, or PORT_COUNTS=0: no counts
       PORT_ENGINE_COUNTS=<file>  another file of that kind (tools/compare_counts.ps1, before one is in the repository)
       PORT_ENGINE_PGO=gen        an engine that counts (tools/train.ps1); PORT_ENGINE_PGO=use:<file>.profdata: counts of this PC's own
-      PORT_ENGINE_LTO=1          the compiler looks across the engine's files (ThinLTO). Off until it is measured."""
+      PORT_ENGINE_LTO=1          the compiler looks across the engine's files (ThinLTO). Off until it is measured.
+    On Linux the same, but for PORT_ENGINE_PGO=gen; there PORT_ENGINE_ISA, too (tools/linux_build.py)."""
     import counts
     import port_paths
     llvm = port_paths.get("llvm")
@@ -447,16 +448,18 @@ def engine_counts():
 def step_engine_linux(t):
     """The same with clang, lld and the system's own headers (tools/linux_build.py, docs/LINUX.md)."""
     import linux_build
-    if os.environ.get("PORT_ENGINE_PGO") == "gen" or os.environ.get("PORT_ENGINE_LTO") == "1":
-        raise StepError("PORT_ENGINE_PGO=gen and PORT_ENGINE_LTO work on Windows only")
+    if os.environ.get("PORT_ENGINE_PGO") == "gen":
+        raise StepError("PORT_ENGINE_PGO=gen works on Windows only")
     write_title_values(t)
     try:
-        found = linux_build.tools()
+        found, isa = linux_build.tools(), linux_build.engine_isa()
     except linux_build.Missing as e:
         raise StepError(str(e))
     env = linux_build.environment()
     cc, _, used = engine_counts()
-    configure(linux_build.configure_cmd(found, ROOT, os.path.join(ROOT, "engine"), PORT, BUILD, DEPS, PY, cc.replace("/clang:", "")), env)
+    link = " -Wl,--thinlto-jobs=" + BUILD_JOBS if os.environ.get("PORT_ENGINE_LTO") == "1" else ""
+    print("  the engine is built for " + ("AVX2 (x86-64-v3)" if isa else "SSE4.1") + (", ThinLTO" if link else ""), flush=True)
+    configure(linux_build.configure_cmd(found, ROOT, os.path.join(ROOT, "engine"), PORT, BUILD, DEPS, PY, cc.replace("/clang:", ""), link, isa), env)
     said = compile_engine([found["cmake"], "--build", BUILD], env)
     if used:
         import counts

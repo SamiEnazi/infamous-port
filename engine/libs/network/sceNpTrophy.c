@@ -550,7 +550,6 @@ static void trophy_report_start(const TrophyContext* ctx)
 
 static void trophy_notice(int id)
 {
-    if (trophy_env_off("PS3_TROPHY_NOTICE")) return;
     const trophy_def* d = s_set_state == 1 ? trophy_set_find(&s_set, id) : NULL;
     char lb[32];
     const char* l = ps3_setting_read("PS3_LANG", lb, sizeof lb);
@@ -559,7 +558,8 @@ static void trophy_notice(int id)
     if (d && d->name[0]) snprintf(text, sizeof text, pt ? "Troféu desbloqueado: %s" : "Trophy unlocked: %s", d->name);
     else snprintf(text, sizeof text, pt ? "Troféu desbloqueado (#%d)" : "Trophy unlocked (#%d)", id);
     printf("[sceNpTrophy] %s\n", text);
-    if (ps3_ach_quiet()) return;
+    const char* on = ps3_setting_read("PS3_TROPHY_NOTICE", lb, sizeof lb);     /* (F2 may have changed it) */
+    if (ps3_ach_quiet() || (on && !strcmp(on, "0"))) return;
 #ifdef TROPHY_POPUP
     vk_overlay_trophy(id);
 #else

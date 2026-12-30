@@ -215,6 +215,20 @@ int main(void)
             }
         }
         if (shape == 0) printf("---- fragment twin (array) ----\n%s\n", tf);
+        /* PS3_VK_FP_WAVE: the same program with its rows' words loaded once a wave; SPIR-V 1.3 for these alone */
+        ok("fragment twin: SPIR-V 1.0", s_spv[1] == 0x00010000u, NULL);
+        for (int w = 1; w < 4; w++) {
+            s_bl_wave = w;
+            char* tw = vk_bl_fs_hlsl(fs, 16384u, 2048u);
+            s_bl_wave = 0;
+            snprintf(t, sizeof t, "fragment %s: wave mode %d", names[shape], w);
+            const u32 wn = tw ? compile(tw, RSX_SHADER_STAGE_FRAGMENT, t) : 0;
+            const decos wi = find(s_spv, wn, "dm_t"), wa = find(s_spv, wn, "dm_u"), wt = find(s_spv, wn, "rsx_btex");
+            ok(t, wn > 0 && s_spv[1] == 0x00010300u && strcmp(tw, tf) && wi.loc == vs_loc && wi.flat && wa.set == 1 && wa.binding == 0 &&
+                  wt.set == 2 && wt.binding == (int)VK_BL_VIEW_BINDING, tw);
+            if (shape == 0 && w == 1) printf("---- fragment twin (array), wave mode 1 ----\n%s\n", tw ? tw : "");
+            free(tw);
+        }
         free(tf);
     }
     /* PS3_VK_SKIN_INST: the skinning twin (rsx_vp_apply_skin) with its offsets by instance; position only, with a

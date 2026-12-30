@@ -21,7 +21,7 @@ typedef uint8_t u8; typedef uint16_t u16; typedef uint32_t u32; typedef uint64_t
 typedef struct vk_image { VkImage img; VkDeviceMemory mem; VkImageView view; VkFormat fmt; u32 w, h, levels;
                           VkImageUsageFlags usage; VkImageAspectFlags aspect; u8 alias, ia; } vk_image;
 static struct { VkDevice device; u32 width, height; VkFormat depth_format; } s_vk = { (VkDevice)1, 1280, 720, VK_FORMAT_D32_SFLOAT_S8_UINT };
-static struct { int on; u32 xn, xd, q; float s, sx; u32 gw, gh; } s_res = { 0, 12, 12, 12, 1, 1, 1280, 720 };
+static struct { int on; u32 xn, xd, q; float s, sx; u32 gw, gh; } s_res = { 0, 720, 720, 720, 1, 1, 1280, 720 };
 static struct { int on; u32 w, h; int dblit, hudz; } s_up;
 static struct { int on, dead; struct { int n, q[6]; } d; } s_drs;
 static struct { int on; } s_loop, s_aat;
@@ -29,6 +29,10 @@ static struct { int zdirect, fbf_in; } s_ropt = { 1, 1 };
 static struct { u32 n; } s_ms = { 1 };
 #define VK_DS_ASPECT 6
 #include "img_ahead_px.h"
+#ifndef PS3_TITLE_INF2
+#define PS3_TITLE_INF2 0
+#endif
+static struct { int on; u32 cw; } s_wide;                /* [wide] the ladder with a wide picture */
 /* the engine's side and the other settings */
 static rsx_eng_target_facts g_facts = { 8, 4, 0, 1, 0, 1, 1 };
 static int g_ssao, g_half, g_aa = VK_POSTFX_AA_SMAA, g_upscaler; static float g_sharp = 0.1f;
@@ -189,7 +193,7 @@ static void asked(list* l)
     }
     if (s_drs.on || !(s_up.on && g_upscaler)) { add(l, 0, 16, 160, 560, 6, 1, 1); add(l, 0, 9, 64, 16, 6, 1, 1); }
 }
-static void scale(u32 q) { s_res.on = q != 12; s_res.q = q; s_res.xn = q; s_res.xd = 12; }
+static void scale(u32 q) { q *= 60u; s_res.on = q != VK_RES_ONE; s_res.q = q; s_res.xn = q; s_res.xd = VK_RES_ONE; }   /* (twelfths) */
 static void split(u32 w, u32 h) { s_up.on = w != 0; s_up.w = w; s_up.h = h; s_up.dblit = 1; }
 static void against(const char* what) { list a, b; listed(&a); asked(&b); printf("  %s: %u images of %u kinds\n", what, total(&a), a.n); CHECK(same(&a, &b, what), "%s", what); }
 static void lists(void)
@@ -212,6 +216,9 @@ static void lists(void)
           count_of(&l, 0, 130, 2048, 2048, 0x27) == 1 && count_of(&l, 0, 37, 384, 384, 0x97) == 6 && count_of(&l, 0, 37, 768, 432, 0x97) == 5 &&
           count_of(&l, 0, 37, 320, 180, 0x97) == 2 && count_of(&l, 0, 100, 640, 360, 0x15) == 1, "1920x1080 by hand");
     scale(24); against("2560x1440");
+    s_res.on = 1; s_res.q = s_res.xn = 1600; s_res.xd = VK_RES_ONE; against("2844x1600");
+    s_res.xn = 1600 * 1152; s_res.xd = VK_RES_ONE * 1280; against("2560x1600, 16:10"); listed(&l);
+    CHECK(count_of(&l, 0, 130, 2560, 1600, 0x27) == 15, "2560x1600 by hand");
     scale(36); against("3840x2160"); listed(&l);
     CHECK(count_of(&l, 0, 130, 3840, 2160, 0x27) == 15 && count_of(&l, 0, 37, 40, 22, 0x97) == 2, "3840x2160 by hand");
     s_res.xn = 45; s_res.xd = 16; against("3440x1440's width"); 
@@ -230,10 +237,10 @@ static void lists(void)
     scale(24); split(3840, 2160); against("scale 2/3 of 3840x2160");
     g_upscaler = 2; against("a temporal upscaler"); g_upscaler = 0;
     /* the Auto preset: 1920x1080 on a ladder of four */
-    scale(18); split(1920, 1080); s_drs.on = 1; s_drs.d.n = 4; { const int q[4] = { 18, 16, 14, 12 }; memcpy(s_drs.d.q, q, sizeof q); }
+    scale(18); split(1920, 1080); s_drs.on = 1; s_drs.d.n = 4; { const int q[4] = { 1080, 960, 840, 720 }; memcpy(s_drs.d.q, q, sizeof q); }
     against("dynamic resolution"); listed(&l);
     CHECK(count_of(&l, 1, 130, 1280, 720, 0x27) == 15 && count_of(&l, 1, 37, 1280, 720, 0x97) == 12 && count_of(&l, 0, 100, 1493, 840, 0x16) == 1, "the ladder by hand");
-    s_res.q = s_res.xn = 14; listed(&c); CHECK(same(&l, &c, "a step down"), "the step in use changes the list");
+    s_res.q = s_res.xn = 14 * 60; listed(&c); CHECK(same(&l, &c, "a step down"), "the step in use changes the list");
     memset(&s_drs, 0, sizeof s_drs); scale(12); split(0, 0);
     /* what the engine cannot say is left out, not guessed */
     g_facts = (rsx_eng_target_facts){ 8, 0, 0, -1, 0, 0, 0 }; listed(&l);
@@ -307,10 +314,10 @@ int main(void)
     vk_ia_begin(); title_until(72); CHECK(s_ia.builtin && s_ia.made == 72, "made %u, want 72", s_ia.made);
     world(0); settle(); CHECK(s_ia.freed > 50, "%u given back", s_ia.freed); end(); scale(12);
     { size_t n; u8* t = vk_sc_read_all("targets.lst", &n); t[n] = 0;
-      CHECK(strstr((char*)t, "scale 1 18/12") && !strstr((char*)t, "1920 1080"), "what nobody took is on the list:\n%s", t); free(t); }
+      CHECK(strstr((char*)t, "scale 1 1080/720 1080 lines") && !strstr((char*)t, "1920 1080"), "what nobody took is on the list:\n%s", t); free(t); }
     CHECK(g_live == 0, "%ld images left", g_live);
     printf("session 11: dynamic resolution\n");
-    remove("targets.lst"); scale(18); split(1920, 1080); s_drs.on = 1; s_drs.d.n = 3; s_drs.d.q[0] = 18; s_drs.d.q[1] = 15; s_drs.d.q[2] = 12;
+    remove("targets.lst"); scale(18); split(1920, 1080); s_drs.on = 1; s_drs.d.n = 3; s_drs.d.q[0] = 18 * 60; s_drs.d.q[1] = 15 * 60; s_drs.d.q[2] = 12 * 60;
     for (int round = 0; round < 3; round++) {
         struct vk_drs_bank* b[40]; int nb = 0;
         vk_ia_begin(); title(200); for (int i = 0; i < 5000 && s_ia.nb < (round ? 27u : 38u); i++) { vk_ia_tick(); Sleep(1); }
@@ -318,7 +325,7 @@ int main(void)
         for (int i = 0; i < 27; i++) {
             const int z = i < 15;
             b[nb] = vk_ia_bank_take(z ? 130 : 37, 1280, 720, z ? 0x27 : 0x97, z ? 6 : 1, 3, s_drs.d.q);
-            CHECK(b[nb] && b[nb]->sp.depth == z && b[nb]->sp.n == 3 && b[nb]->sp.q[1] == 15 && b[nb]->sp.gw == 1280, "bank %d", i);
+            CHECK(b[nb] && b[nb]->sp.depth == z && b[nb]->sp.n == 3 && b[nb]->sp.q[1] == 15 * 60 && b[nb]->sp.gw == 1280, "bank %d", i);
             vk_ia_bank_note(z ? 130 : 37, 1280, 720, z ? 0x27 : 0x97, z ? 6 : 1, 1, 0); nb++;
             if (round == 2 && i == 9) { s_drs.d.n = 2; CHECK(!vk_ia_bank_take(130, 1280, 720, 0x27, 6, 2, s_drs.d.q), "a bank of another ladder"); s_drs.d.n = 3; break; }
         }

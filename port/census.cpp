@@ -11,6 +11,8 @@
  *                            name or number, [:<checkpoint>]) or x,y,z[,degrees], as in test_story.cpp, which has to be on (PS3_TEST_STORY=1).
  *                            Not set: one stay without an end
  * PS3_CENSUS_QUIT=1          the game ends when the plan is done
+ * PS3_CENSUS_DEAD=1          and a line in the log for everybody who dies, 0, 0.5, 1, 2, 4 and 8 s after it: how high a tenth, half and nine tenths of his
+ *                            joints are over the ground he stood on, and how far he got since the line before (do the dead lie, float or sink?)
  *
  * A stay begins when the world stands and the hero is in it. When the world begins again (a death) so does the stay, twice at most.
  *
@@ -25,6 +27,8 @@
  */
 #include "ppu_recomp.h"                     /* before the system's headers, as in main.cpp */
 
+#include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -33,6 +37,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -218,6 +223,85 @@ double now()
 void go(ppu_context* c, ppu_hook_body body, ppu_hook_fn before) { if (before) before(c, body); else ppu_hook_call(c, body); }
 bool onMain(const ppu_context* c) { return c->thread_id == 1; }
 
+/* ---- the dead (PS3_CENSUS_DEAD) ---- */
+
+struct Dead { double since; float ground; int said; Place last; bool alive, floats[2]; double floatSince[2]; };
+std::unordered_map<uint32_t, Dead> s_dead;
+bool s_deadToo;
+const double kDeadAt[] = { 0, 0.5, 1, 2, 4, 8 };
+/* The joints as the game reads them (+0xF8; +0xFC how many, the first is the thing itself). The heights in order and the middle one's place. false: none there */
+bool jointsOf(uint32_t thing, const Place& root, std::vector<float>* heights, Place* middle)
+{
+    const uint32_t joints = word(thing + JOINTS), many = word(thing + JOINTS + 4);
+    std::vector<float> all[3];
+    for (uint32_t k = 1; joints && k < many && k < 256; k++) {
+        uint8_t m[64];
+        if (!readBytes(joints + 64 * k, m, sizeof m)) break;
+        const Place p = { { number(m + 48), number(m + 52), number(m + 56) } };
+        if (!sound(p) || between(p, root) > 1000.0f) continue;    /* (joints nobody has written lie anywhere) */
+        for (int i = 0; i < 3; i++) all[i].push_back(p.v[i]);
+    }
+    if (all[0].size() < 5) return false;
+    for (int i = 0; i < 3; i++) { std::sort(all[i].begin(), all[i].end()); middle->v[i] = all[i][all[i].size() / 2]; }
+    *heights = all[2];
+    return true;
+}
+/* What makes a person light for a while is the game's own work, in two ways, and both keep the weight before at +0xF30 (one that begins while
+ * the other runs would keep the light one):
+ *   stun   a good hero's improved shock wave: 0x1ED030 begins it with so many seconds, 0x1EE670 ends it; +0xF4C the tick it ends at
+ *   lift   the scripts' APPLY_TK_FLOAT with a share of the weight and seconds: 0x1ED288, 0x1EE878; +0xF24
+ * -14400 for none. +0x120 is the weight now */
+const uint32_t kWorldClock = EA(0x007BC650);
+constexpr uint32_t WEIGHT = 0x120, WEIGHT_BEFORE = 0xF30, FLOATS_UNTIL[2] = { 0xF4C, 0xF24 };
+constexpr int32_t kNoFloat = -14400;
+const char* const kFloats[] = { "stun", "lift" };
+float weightOf(uint32_t thing, uint32_t at) { uint8_t b[4]; return readBytes(thing + at + 8, b, 4) ? number(b) : 0.0f; }
+bool floats(uint32_t thing, int how)
+{
+    const int32_t until = (int32_t)word(thing + FLOATS_UNTIL[how]);
+    return until != kNoFloat && until;
+}
+float floatsFor(uint32_t thing)                                  /* seconds left of the longer one, 0 = he does not float */
+{
+    float most = 0.0f;
+    for (int how = 0; how < 2; how++)
+        if (floats(thing, how)) most = (std::max)(most, (float)((int32_t)word(thing + FLOATS_UNTIL[how]) - (int32_t)word(kWorldClock + 4)) / 1440.0f);
+    return most;
+}
+void floatToo(uint32_t thing, Dead& d, float health)
+{
+    for (int how = 0; how < 2; how++) {
+        const bool now = floats(thing, how);
+        if (now == d.floats[how]) continue;
+        fprintf(stderr, "[float] %08X at %.2f: %s %s, health %.0f, weight %.0f (before %.0f)", thing, s_time, kFloats[how], now ? "begins" : "ends", (double)health,
+                (double)weightOf(thing, WEIGHT), (double)weightOf(thing, WEIGHT_BEFORE));
+        if (now) fprintf(stderr, ", for %.1f s\n", (double)floatsFor(thing));
+        else fprintf(stderr, ", after %.1f s\n", s_time - d.floatSince[how]);
+        d.floats[how] = now;
+        d.floatSince[how] = s_time;
+    }
+}
+void deadToo(uint32_t thing, int cls, const Place& at, float health, float most)
+{
+    if (cls == HERO || most <= 0) return;
+    Dead& d = s_dead[thing];
+    floatToo(thing, d, health);
+    if (health > 0) { d.alive = true; d.ground = at.v[2]; d.said = 0; d.last = at; return; }       /* (his own place is at his feet) */
+    if (!d.alive) return;                                        /* (he was never seen alive) */
+    if (!d.said) d.since = s_time;
+    if (d.said >= (int)(sizeof kDeadAt / sizeof *kDeadAt) || s_time - d.since < kDeadAt[d.said]) return;
+    std::vector<float> z;
+    Place middle = {};
+    const Place hero = s_way.empty() ? at : s_way.back().p;
+    if (jointsOf(thing, at, &z, &middle))
+        fprintf(stderr, "[dead] %08X at %.2f, %.1f s after: joints %+.0f %+.0f %+.0f cm over the ground (%.0f), the lowest %+.0f of %u; %.0f cm since the last line; %.0f m from him; at %.0f,%.0f,%.0f; weight %.0f, floats %.1f s more\n",
+                thing, s_time, s_time - d.since, (double)(z[z.size() / 10] - d.ground), (double)(z[z.size() / 2] - d.ground), (double)(z[z.size() * 9 / 10] - d.ground), (double)d.ground,
+                (double)(z[0] - d.ground), (unsigned)z.size(), (double)between(middle, d.last), (double)between(middle, hero) / 100.0, (double)middle.v[0], (double)middle.v[1], (double)middle.v[2],
+                (double)weightOf(thing, WEIGHT), (double)floatsFor(thing));
+    d.said++;
+    d.last = middle;
+}
+
 /* what a look at a thing finds */
 struct Look { bool placed, turns; Place at; float axis[9]; int state, hidden; uint32_t layer, animation; float played, health, mostHealth; };
 
@@ -348,6 +432,7 @@ void walk()
             uint8_t head[NEXT + 4];
             if (!readBytes(thing, head, sizeof head) || !lookAt(thing, cls, &l)) { s_broken++; break; }
             const uint32_t form = swapped(head + FORM);
+            if (s_deadToo && cls >= FIRST_BODY && cls <= LAST_BODY && l.placed) deadToo(thing, cls, l.at, l.health, l.mostHealth);
             const auto known = s_byAddress.find(thing);
             if (known != s_byAddress.end() && s_rows[(size_t)known->second].form == form && s_rows[(size_t)known->second].cls == cls) goesOn(s_rows[(size_t)known->second], l);
             else if (s_rows.size() < kMostRows) newRow(thing, cls, l, form);
@@ -410,22 +495,33 @@ std::string table(bool whole, const char* why)
     tallies("script", s_scripts);
     return t;
 }
-void write(const std::string& stay)
+/* In the background: the file grows to 10 MB and more, and a slow disk took 8 s for it, in which the game stood. One at a time; while one is
+ * on its way, what is only a state in between is left out */
+std::mutex s_fileLock;
+std::atomic<bool> s_writing;
+void writeAll(const std::string& all)
 {
+    std::lock_guard<std::mutex> hold(s_fileLock);
     const std::string made = s_file + ".new";
     FILE* f = fopen(made.c_str(), "wb");
     if (!f) { fprintf(stderr, "[census] %s cannot be written\n", made.c_str()); return; }
-    const bool all = fwrite(s_head.data(), 1, s_head.size(), f) == s_head.size() && fwrite(s_done.data(), 1, s_done.size(), f) == s_done.size() &&
-                     fwrite(stay.data(), 1, stay.size(), f) == stay.size();
-    if (fclose(f) || !all) { fprintf(stderr, "[census] %s could not be written to its end\n", made.c_str()); return; }
+    const bool whole = fwrite(all.data(), 1, all.size(), f) == all.size();
+    if (fclose(f) || !whole) { fprintf(stderr, "[census] %s could not be written to its end\n", made.c_str()); return; }
     remove(s_file.c_str());
     if (rename(made.c_str(), s_file.c_str())) fprintf(stderr, "[census] %s cannot be replaced\n", s_file.c_str());
+}
+void write(const std::string& stay, bool between)
+{
+    if (!between) { writeAll(s_head + s_done + stay); return; }
+    if (s_writing.exchange(true)) return;
+    std::thread([all = s_head + s_done + stay] { writeAll(all); s_writing = false; }).detach();
 }
 
 /* ---- one stay after the other ---- */
 
 void forget()
 {
+    s_dead.clear();
     s_rows.clear(); s_byAddress.clear(); s_alive.clear(); s_way.clear();
     s_births.clear(); s_voices.clear(); s_scripts.clear(); s_emitters.clear(); s_voice.clear(); s_running.clear();
     s_time = s_next = s_lastWalk = 0; s_nextFile = 10.0; s_walk = s_broken = 0; s_firstScript = word(kScripts);
@@ -442,7 +538,7 @@ void stayEnds(bool whole, const char* why)
         s_done += "end\n";
         fprintf(stderr, "[census] the plan is done\n");
     }
-    write("");
+    write("", false);
     if (s_finished && s_quit) std::thread([] { ps3_host_quit("the census is done"); }).detach();
 }
 bool stands()
@@ -492,7 +588,7 @@ void step(ppu_context* c, ppu_hook_body body)
         while (s_next <= s_time + 1e-4) s_next += s_every;
     }
     if (last) { stayEnds(true, ""); return; }
-    if (s_time >= s_nextFile) { s_nextFile += 10.0; write(table(false, "it goes on")); }
+    if (s_time >= s_nextFile) { s_nextFile += 10.0; write(table(false, "it goes on"), true); }
 }
 
 /* ---- what is too short for a look: counted where it happens. All of these on the main thread only ---- */
@@ -580,6 +676,7 @@ void census_init(void)
     const char* plan = text("PS3_CENSUS_PLAN");
     if (plan && !readPlan(plan)) { fprintf(stderr, "[census] PS3_CENSUS_PLAN is no plan: %s\n", plan); s_plan.clear(); }
     if (s_plan.empty()) s_plan.push_back({ "here", 0, "" });
+    s_deadToo = text("PS3_CENSUS_DEAD") && atoi(text("PS3_CENSUS_DEAD"));
     s_file = text("PS3_CENSUS_FILE") ? text("PS3_CENSUS_FILE") : "census.tsv";
     const char* quit = text("PS3_CENSUS_QUIT");
     s_quit = quit && *quit != '0';

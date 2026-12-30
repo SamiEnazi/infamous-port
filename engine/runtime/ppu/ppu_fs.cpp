@@ -18,6 +18,8 @@
 #include "../../include/ps3emu/ps3_problems.h"
 #ifndef _WIN32
 #include <atomic>
+#include <chrono>
+#include <thread>
 #include <execinfo.h>
 #endif
 #include "ppu_recomp.h"      /* ppu_context */
@@ -599,6 +601,25 @@ static void pc_stats_read(uint64_t bytes)
     }
     pc_stat_add(reads, 1); pc_stat_add(total, bytes);
 }
+/* FOR TESTS ONLY. PS3_TEST_DISC=<MB a second>[,<ms for each read>[,<s>]]: every read of the game, from s seconds after the first on, takes as
+ * long as from one slow disc that serves them one after another (the PS3's own: about 9,20). Finds what only goes wrong when the city loads late. */
+static void test_disc(uint64_t bytes)
+{
+    static const char* const e = getenv("PS3_TEST_DISC");
+    if (!e || !*e) return;
+    static double mb = 0, ms = 0, from = 0;
+    static const int fields = sscanf(e, "%lf,%lf,%lf", &mb, &ms, &from);
+    static const unsigned long long first = ps3_gfs_now();
+    if (fields < 1 || mb <= 0 || (double)(ps3_gfs_now() - first) < from * 1e9) return;
+    static std::mutex mu;
+    static unsigned long long free_at;
+    unsigned long long until;
+    { std::lock_guard<std::mutex> lk(mu);
+      const unsigned long long now = ps3_gfs_now();
+      if (free_at < now) free_at = now;
+      until = free_at += (unsigned long long)((double)bytes / mb * 1e3 + ms * 1e6); }
+    for (unsigned long long now; (now = ps3_gfs_now()) < until; ) std::this_thread::sleep_for(std::chrono::nanoseconds(until - now));
+}
 /* inf1_archive.h: the archives the game has open, and the PC's own reads of them */
 static std::mutex s_ar_mu;
 static std::vector<std::string> s_ar_paths;
@@ -629,6 +650,7 @@ extern "C" void ps3_fs_host_write(uint32_t ea, uint32_t bytes, int end)
 extern "C" void ps3_fs_host_done(uint64_t bytes)
 {
     pc_stats_read(bytes);
+    test_disc(bytes);
     { void (*const n)(int) = g_ps3_io_note; if (n) n(1); }
 }
 
@@ -665,6 +687,7 @@ static void cellFsRead(ppu_context* ctx)
            fs_note_short(fd, (uint64_t)fpos_before, nbytes, n); }
     ps3_gfs_note(n, gfs_t0);
     pc_stats_read(n);
+    test_disc(n);
     fsc::note((int64_t)((ps3_gfs_now() - gfs_t0) / 1000ull), fd, fpos_before, n, (uint64_t)ctx->thread_id);
     if (io_hook) io_hook(buf, (uint32_t)nbytes, 1);
     if (fpos_before >= 0) lang_apply(fd, (uint64_t)fpos_before, vm_base + buf, n);
@@ -1162,6 +1185,7 @@ static void cellFsAioRead(ppu_context* ctx)
             fs_note_short(fd, offset, size, n); }
         ps3_gfs_note(n, gfs_t0);
         pc_stats_read(n);
+        test_disc(n);
         if (io_hook) io_hook(buf, (uint32_t)size, 1);
         lang_apply(fd, offset, vm_base + buf, n);
         gmods::live_note_read(n);

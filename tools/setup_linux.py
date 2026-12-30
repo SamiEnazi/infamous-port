@@ -26,6 +26,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import game_copy   # noqa: E402
+import linux_build   # noqa: E402
 import start_linux   # noqa: E402
 
 TITLE = os.path.join(ROOT, "titles", "BCUS98119.json")
@@ -346,9 +347,10 @@ def translation_stamp():
 
 
 def sources_stamp(of=size_and_time):
-    """What the game is compiled from: an update of the port changes it. Looked at before every start, so only sizes and times"""
+    """What the game is compiled from: an update of the port changes it. Looked at before every start, so only sizes and times.
+    And for which kind of processor: a folder that comes to a PC of another kind is built again there"""
     return stamp(*((d, "**") for d in ("engine/libs", "engine/runtime", "engine/include", "engine/tools", "natives", "port", "titles", "counts")), ("engine", "CMakeLists.txt"),
-                 ("tools", "*build*.py"), of=of)
+                 ("tools", "*build*.py"), of=of) + linux_build.processor_level()
 
 
 def is_built():

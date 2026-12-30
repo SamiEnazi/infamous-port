@@ -2784,7 +2784,16 @@ extern "C" void ppu_register_function(uint64_t addr, ppu_fn fn)
      * count >= PPU_HASH_SIZE) would otherwise spin forever here at startup. */
     for (uint32_t probes = 0; probes < PPU_HASH_SIZE; probes++) {
         if (g_fn[i] == nullptr) { g_addr[i] = a; g_fn[i] = fn; g_fn_count++; return; }
-        if (g_addr[i] == a) { if (g_fn[i] != fn) { g_fn[i] = fn; ppu_icache_invalidate(); } return; }   /* overwrite */
+        if (g_addr[i] == a) {                                    /* overwrite */
+            if (g_fn[i] != fn) {
+                /* nothing here does this to the title's own code: a wrong address did once, and people hung in the air */
+                static int said = 0;
+                if (a < 0x30000000u && PS3_LOG_FIRST(said, 8)) fprintf(stderr, "[ppu] the function at 0x%08X is REPLACED by another one\n", a);
+                g_fn[i] = fn;
+                ppu_icache_invalidate();
+            }
+            return;
+        }
         i = (i + 1) & PPU_HASH_MASK;
     }
     static int warned = 0;

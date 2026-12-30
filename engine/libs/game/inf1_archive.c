@@ -6,7 +6,7 @@
  * own, kicks a SPURS job, waits for it, goes on to the next: one block at a time, about half a millisecond each, most of it four
  * threads waking each other. A start reads about 3,000 blocks that way.
  *
- * Here the same function reads all the blocks of a request in one go from the host's file (which Windows keeps in memory) and
+ * Here the same function reads all the blocks of a request in one go from the host's file (which the system keeps in memory) and
  * unpacks them straight to where the game wants them (pc_inflate.c). While the game waits for its files (a loading screen, a
  * stopped clock) up to three helpers unpack with it; in play the calling thread does it alone, so nothing else loses its core.
  *
@@ -17,6 +17,7 @@
  *   PS3_PC_ARCHIVE=0      the game's code
  *   PS3_PC_ARCHIVE=2      check: unpacks into memory of its own, lets the game's code run, compares bytes and result
  *   PS3_PC_ARCHIVE_LOG=1  a line for each request
+ *   PS3_PC_ARCHIVE_SOON=0 (Linux) the disk is not told of a request's next piece while this one is unpacked
  *
  * What the game's structures hold (all big-endian, found by reading the function):
  *   the request (op+0x24): +0x04 error, 1 = under way; +0x30 where in the file, +0x38 how much, +0x40 how much is done (64 bits
@@ -37,11 +38,14 @@
 #include "ps3emu/inf1_archive.h"
 #include "ps3emu/ps3_problems.h"
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__linux__)
 void inf1_archive_install(int (*waits)(void)) { (void)waits; }
 #else
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "../../runtime/platform/win32_compat.h"    /* <windows.h>, or its threads and locks on Linux' own */
+#ifndef _WIN32
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 #include "ps3emu/pc_inflate.h"
 #include "ps3emu/pc_stats.h"
 
@@ -59,11 +63,54 @@ enum {
     UNDER_WAY = 1, CALLED_OFF = -132, TOO_SHORT = -133
 };
 
+/* ---- the host's files: read at a place, by any thread ---- */
+#ifdef _WIN32
+typedef HANDLE host_file;
+#define NO_FILE INVALID_HANDLE_VALUE
+static host_file file_open(const char* path)
+{
+    wchar_t wide[1200];
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 1200) && !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, 1200)) return NO_FILE;
+    return CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+}
+static void file_close(host_file h) { CloseHandle(h); }
+static int read_at(host_file h, uint64_t at, void* to, uint32_t n)
+{
+    while (n) {
+        OVERLAPPED o = { 0 };
+        o.Offset = (DWORD)at; o.OffsetHigh = (DWORD)(at >> 32);
+        DWORD got = 0;
+        if (!ReadFile(h, to, n, &got, &o) || !got) return 0;
+        at += got; to = (uint8_t*)to + got; n -= got;
+    }
+    return 1;
+}
+static void read_soon(host_file h, uint64_t at, uint32_t n) { (void)h; (void)at; (void)n; }
+#else
+typedef int host_file;
+#define NO_FILE (-1)
+static int s_soon = 1;
+static host_file file_open(const char* path) { return open(path, O_RDONLY | O_CLOEXEC); }
+static void file_close(host_file h) { close(h); }
+static int read_at(host_file h, uint64_t at, void* to, uint32_t n)
+{
+    while (n) {
+        const ssize_t got = pread(h, to, n, (off_t)at);
+        if (got < 0 && errno == EINTR) continue;
+        if (got <= 0) return 0;
+        at += (uint64_t)got; to = (uint8_t*)to + got; n -= (uint32_t)got;
+    }
+    return 1;
+}
+/* These bytes are wanted next: the disk begins, nobody waits. Costs a few microseconds when the system has them already. */
+static void read_soon(host_file h, uint64_t at, uint32_t n) { if (s_soon) posix_fadvise(h, (off_t)at, (off_t)n, POSIX_FADV_WILLNEED); }
+#endif
+
 /* ---- the archives ---- */
 typedef struct {
     uint32_t game, table;           /* the game's object and its table */
     int state;                      /* 0 not looked at, 1 known, -1 not one of ours */
-    HANDLE file;
+    host_file file;
     uint8_t* bytes;                 /* the table, its entries in the game's order */
     uint32_t files, blocks, size;
     uint32_t* packed;               /* each block's size in the file */
@@ -88,28 +135,14 @@ static double now_us(void)
     return (double)c.QuadPart * f;
 }
 
-static int read_at(HANDLE h, uint64_t at, void* to, uint32_t n)
-{
-    while (n) {
-        OVERLAPPED o = { 0 };
-        o.Offset = (DWORD)at; o.OffsetHigh = (DWORD)(at >> 32);
-        DWORD got = 0;
-        if (!ReadFile(h, to, n, &got, &o) || !got) return 0;
-        at += got; to = (uint8_t*)to + got; n -= got;
-    }
-    return 1;
-}
-
 static int entry_order(const void* a, const void* b) { return memcmp(a, b, ENTRY); }
 
 /* Is this file the archive whose table lies at `table`? The game has sorted the entries by their names' checksums since it read
  * them (it looks for a name by halves), so the two are compared sorted; its order is the one that counts. */
 static int same_table(archive* a, const char* path, uint32_t files)
 {
-    wchar_t wide[1200];
-    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, wide, 1200) && !MultiByteToWideChar(CP_ACP, 0, path, -1, wide, 1200)) return 0;
-    HANDLE h = CreateFileW(wide, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
-    if (h == INVALID_HANDLE_VALUE) return 0;
+    const host_file h = file_open(path);
+    if (h == NO_FILE) return 0;
     uint8_t head[HEAD];
     uint8_t *t = NULL, *own = NULL;
     uint32_t* packed = NULL;
@@ -140,7 +173,7 @@ static int same_table(archive* a, const char* path, uint32_t files)
 no:
     free(t);
     free(own);
-    CloseHandle(h);
+    file_close(h);
     return 0;
 }
 
@@ -339,6 +372,7 @@ static int64_t fetch(const archive* a, uint32_t f, uint64_t from, uint64_t to, u
         while (c <= b1 && c - b < (uint32_t)(shared ? PIECE_BLOCKS : ALONE_BLOCKS) && n + a->packed[c] <= PIECE) n += a->packed[c++]; \
         if (!read_at(a->file, at, s->in[w], n)) { ok = 0; break; } \
         at += n; \
+        if (c <= b1 && !shared) read_soon(a->file, at, n);      /* the next piece is about as big */ \
         const uint8_t* in = s->in[w]; \
         for (uint32_t k = b; k < c; k++) { \
             const uint64_t lies = (uint64_t)(k - first) * BLOCK; \
@@ -398,7 +432,7 @@ static void check(ppu_context* ctx, ppu_hook_body body, const archive* a, uint32
     const int good = n == theirs && n == (int64_t)(to - from) && !memcmp(mine, vm_base + ea, (size_t)n);
     const LONG k = InterlockedIncrement(good ? &same : &different);
     if (!good || !(k & (k - 1)) || !(k % 500)) fprintf(stderr, "[archive] check: %ld the same, %ld different%s (file %u, %llu bytes at %llu: mine %lld, the game's %lld, error %d)\n",
-        same, different, good ? "" : "  <= THIS ONE", f, (unsigned long long)(to - from), (unsigned long long)from, (long long)n, (long long)theirs, (int)g32(req + 4));
+        (long)same, (long)different, good ? "" : "  <= THIS ONE", f, (unsigned long long)(to - from), (unsigned long long)from, (long long)n, (long long)theirs, (int)g32(req + 4));
     free(mine);
 }
 
@@ -463,6 +497,10 @@ void inf1_archive_install(int (*waits)(void))
     if (e && *e) s_mode = atoi(e);
     e = getenv("PS3_PC_ARCHIVE_LOG");
     s_log = e && *e && *e != '0';
+#ifndef _WIN32
+    e = getenv("PS3_PC_ARCHIVE_SOON");
+    if (e && *e) s_soon = *e != '0';
+#endif
     if (!s_mode) return;
     s_waits = waits;
     s_requests = pc_stat_slot("Loading", "archive requests", "parts of files read from the archives by the PC's code", PC_STAT_COUNT);

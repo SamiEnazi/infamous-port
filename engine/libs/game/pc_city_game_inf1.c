@@ -16,6 +16,8 @@
  *             go on and off (0x112898, 0x1128F8, 0x112928, 0x112980, 0x1129B0, 0x112D48). A build without this hook: the guard finds it
  *   0x16C838  a lamp is as bright as its number says (r3 lamp: +33 it still fades, +40 -> +0x18 its entity, there +284 the thing): the
  *             light, the lit or the dark form (0x112058), how much its glass shines (0x112B98, object +2). May be missing, too
+ *   0x1127E0  a thing's objects have got other colours (r3 thing; their three at +0x14): the end of whoever shifts a colour (0x285FA0:
+ *             the lamps of a battery, a script's SET_HSV_SHIFT). May be missing, too
  *   0x0BA628  the main picture opens: its surface is bound and cleared
  *   0x0B8310  the picture's own classes are drawn (what follows reads or blends with them): the city's place (level 2 up)
  *   0x0B1470  the classes with nothing in them are taken out: not those the city draws, they still have to be begun (level 3)
@@ -134,7 +136,10 @@ static void v_joints(void)
         v_give();
         if (in) { pc_city_src_moves_off(thing[k]); pc_stat_add(V.left, 1); }
     }
-    pc_stat_add(V.joints, watched);
+    uint32_t still = 0;
+    const uint32_t moved = pc_city_src_still_joints(&still);
+    pc_stat_add(V.joints, watched + still);
+    if (moved) pc_stat_add(V.left, moved);
 }
 /* Who are the visible things the registry has no answer for? With PS3_STATS_LOG, one picture in 2,400 is asked: its items' objects
  * point at their joint's matrix, and that belongs to a thing of the list */
@@ -294,16 +299,31 @@ static void hook_pieces(ppu_context* c, ppu_hook_body body)
     if (from - MAKES >= MAKES_END - MAKES) changed(t);
 }
 
-/* Once, when the fade is over: told at each step, a lamp would soon count as something that keeps changing and be the old path's for good */
+/* At each step of its fade: what shines is the old path's until the lamp has come to rest. (PS3_PC_CITY_FADES=0: told once, when the fade
+ * is over; until then the city shows what was before) */
 #define LAMP         EA(0x0016C838)
 static ppu_hook_fn s_lamp_was;
 static void hook_lamp(ppu_context* c, ppu_hook_body body)
 {
     const uint32_t lamp = (uint32_t)c->gpr[3];
     if (s_lamp_was) s_lamp_was(c, body); else ppu_hook_call(c, body);
-    if (!gok(lamp) || vm_base[lamp + 33u]) return;
+    static int s_fades = -1;
+    if (s_fades < 0) { const char* const e = getenv("PS3_PC_CITY_FADES"); s_fades = !(e && *e == '0'); }
+    if (!gok(lamp) || (!s_fades && vm_base[lamp + 33u])) return;
     const uint32_t of = g32(lamp + 40u), entity = gok(of) ? g32(of + 0x18u) : 0u;
-    if (gok(entity)) changed(g32(entity + 284u));
+    const uint32_t thing = gok(entity) ? g32(entity + 284u) : 0u;
+    if (!s_fades) changed(thing);
+    else if (gok(thing) && (uint8_t)(vm_base[thing + 0x96u] - 1u) < 2u) pc_city1_lamp_changed(thing);
+}
+
+/* The colours of a thing are others: the same way, whatever kind of thing it is. A lamp that blinks stays the old path's */
+#define TINT         EA(0x001127E0)
+static ppu_hook_fn s_tint_was;
+static void hook_tint(ppu_context* c, ppu_hook_body body)
+{
+    const uint32_t thing = (uint32_t)c->gpr[3];
+    if (s_tint_was) s_tint_was(c, body); else ppu_hook_call(c, body);
+    if (gok(thing)) pc_city1_lamp_changed(thing);
 }
 
 /* ---- the city's place in the picture ---------------------------------------------------------------------------------------------- *
@@ -691,6 +711,34 @@ static void place_missing(struct place* p, uint32_t place)
     if (pc_city_level() < 3 || s_unplaced >= 3u || !place_any(place)) return;
     fprintf(stderr, "[city] a picture went by without the city's place %s%s\n", place == CITY_PLACE_GLOW ? "behind group 3" : "behind class 57", ++s_unplaced == 3u ? ": from now on nothing is left out" : "");
 }
+/* PS3_PC_CITY_EARLYZ=1 (0): the mark that opens the picture's pass brings the view and the generation of the first mark, and the city's near depth is
+ * laid there: what the game draws in between is not shaded where a building covers it (pc_city_cull.c). The view has to be the one the first
+ * mark will have: both are compared in every picture, early depth begins after EARLY_SURE equal ones and ends for good with the first that is not. */
+#define EARLY_SURE 120u
+static struct { int on, have, sent; uint32_t same; struct city_cull_view v; } s_early;
+static void early_over(const char* why)
+{
+    s_early.on = s_early.have = s_early.sent = 0;
+    fprintf(stderr, "[city] no early depth any more: %s\n", why);
+}
+static int early_view(uint32_t camera)      /* 1 = the opening mark brings it */
+{
+    if (s_early.sent) { early_over("a picture went by without the city's place"); return 0; }
+    const walk_t* const w = pc_city_level() >= 3 && s_unplaced < 3u ? walk_find(camera, g32(camera + 0x8B8u)) : NULL;
+    const uint32_t g = w ? w->generation : 0u;
+    s_early.have = g && g != CITY_GENERATION_TRIAL && view_make(&s_early.v, camera, CITY_PASS_MAIN);
+    if (!s_early.have) return 0;
+    s_early.v.generation = g;
+    return s_early.same >= EARLY_SURE;
+}
+static void early_look(const struct city_cull_view* v)      /* the first mark's view; NULL = there is no such mark */
+{
+    const int same = v && s_early.have && !memcmp(v, &s_early.v, sizeof *v);
+    if (!same && s_early.sent) { early_over(v ? "the camera was not final where the picture began" : "a picture went by without the city's place"); return; }
+    if (same && ++s_early.same == EARLY_SURE) fprintf(stderr, "[city] the city's near depth is laid where the picture begins from now on (PS3_PC_CITY_EARLYZ)\n");
+    if (!same && s_early.have) s_early.same = 0;
+    s_early.have = s_early.sent = 0;
+}
 static void hook_picture(ppu_context* c, ppu_hook_body body)
 {
     if (s_glow.camera) place_missing(&s_glow, CITY_PLACE_GLOW);
@@ -714,7 +762,8 @@ static void hook_picture(ppu_context* c, ppu_hook_body body)
     struct city_cull_view v;
     memset(&v, 0, sizeof v);
     v.pass = CITY_PASS_MAIN; v.flags = CITY_VIEW_OPENS;
-    (void)mark_send(c, &v);
+    if (s_early.on && early_view(camera)) { v = s_early.v; v.flags |= CITY_VIEW_OPENS | CITY_VIEW_EARLY; s_early.sent = 1; }
+    if (!mark_send(c, &v)) s_early.sent = 0;
 }
 /* A further mark: with the view and the generation of the picture's first. Its classes are begun in every picture the city draws in once it
  * has something of them (hook_empty) */
@@ -751,8 +800,10 @@ static void hook_place(ppu_context* c, ppu_hook_body body)
         struct city_cull_view v;
         walk_t* w = pc_city_level() >= 3 && s_unplaced < 3u ? walk_find(camera, g32(camera + 0x8B8u)) : NULL;
         const uint32_t g = w ? w->generation : pc_city_level() >= 3 && s_unplaced < 3u ? 0u : s_swap.step ? 0u : pc_city_cull_take(CITY_PASS_MAIN);
-        if (g && view_make(&v, camera, CITY_PASS_MAIN)) {
-            v.generation = g;
+        const int seen = g && view_make(&v, camera, CITY_PASS_MAIN);
+        if (seen) v.generation = g;
+        if (s_early.on) early_look(seen ? &v : NULL);
+        if (seen) {
             if (mark_send(c, &v)) {
                 if (w) w->placed = 1;
                 s_late.v = s_glow.v = v; s_late.camera = camera; placed = 1;
@@ -922,10 +973,12 @@ void pc_city_game_install(void)
     }
     s_swap_on = pc_city_level() >= 2 && pc_city_part('a');
     s_glow_on = pc_city_part('g');
+    { const char* const e = getenv("PS3_PC_CITY_EARLYZ"); s_early.on = e && *e == '1'; }
     if (s_glow_on) pc_city1_glow_place();
     for (int i = 0; i < last; i++) { s_was[i] = ppu_hook_get(H[i].at); ppu_hook_set(H[i].at, H[i].fn); }
     if (ppu_hook_exists(PIECES)) { s_pieces_was = ppu_hook_get(PIECES); ppu_hook_set(PIECES, hook_pieces); }
     if (ppu_hook_exists(LAMP)) { s_lamp_was = ppu_hook_get(LAMP); ppu_hook_set(LAMP, hook_lamp); }
+    { const char* const e = getenv("PS3_PC_CITY_FADES"); if (!(e && *e == '0') && ppu_hook_exists(TINT)) { s_tint_was = ppu_hook_get(TINT); ppu_hook_set(TINT, hook_tint); } }
     static const char* const what[4] = { "", "registering only: the picture is the game's", "drawn on top of the game's own draws", "drawn instead of the game's own draws" };
     fprintf(stderr, "[city] PS3_PC_CITY=%d: %s\n", pc_city_level(), what[pc_city_level() & 3]);
     fprintf(stderr, "[city] parts: moving and swapped textures %s, the place behind group 3 %s, lights in the object's own space %s\n", pc_city_part('a') ? "on" : "off",

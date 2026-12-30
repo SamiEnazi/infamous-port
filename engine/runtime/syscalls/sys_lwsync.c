@@ -16,8 +16,11 @@
  * own word and is woken by whoever dequeues it, with the result it is to
  * return already set.
  *
- * PS3_PC_SYNC=1 (not set or 0 = as before; off until it has been played for hours):
- *  - Windows is called after the lock is free, and only for a thread that is
+ * PS3_PC_SYNC=1 (0 = as before). Not set: on for Linux, where the thread woken
+ * the way before wants a condition variable's mutex and then this lock, both of
+ * which the caller may still hold, and sleeps again. Off for Windows until it
+ * has been played for hours; there it is 1 to 2 % at most.
+ *  - The system is called after the lock is free, and only for a thread that is
  *    really asleep. (Before: under the lock, and the woken thread wanted that
  *    same lock at once, only to read its own result.)
  *  - A signal nobody waits for takes no lock (ps3_lwcond_idle).
@@ -244,6 +247,9 @@ static int32_t wait_queued(waiter* w, uint64_t timeout_us, waiter** q, waiter** 
             if (unqueue(q, w) || (mq && unqueue(mq, w))) w->ret = (int32_t)CELL_ETIMEDOUT;
             uncount(w);
         }
+#ifndef _WIN32
+        ps3_cv_drop(&w->cv);                  /* (it lies on this thread's stack; who woke it did so under the lock) */
+#endif
         ReleaseSRWLockExclusive(&s_lock);
         return w->ret;
     }
@@ -613,7 +619,11 @@ void ps3_lwsync_switches(int spare_cores)
     const char *on = getenv("PS3_PC_SYNC"), *us = getenv("PS3_PC_SYNC_SPIN_US");
     LARGE_INTEGER f;
     QueryPerformanceFrequency(&f);
+#ifdef __linux__
+    s_pc = !(on && *on == '0');
+#else
     s_pc = on && *on && *on != '0';
+#endif
     const int spin = us && *us ? atoi(us) : spare_cores ? 6 : 0;
     s_spin_ticks = s_pc && spin > 0 ? (uint64_t)(spin < 200 ? spin : 200) * (uint64_t)f.QuadPart / 1000000u : 0;
 }

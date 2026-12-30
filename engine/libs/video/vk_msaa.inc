@@ -147,9 +147,66 @@ static VkResolveModeFlagBits vk_ms_zresolve(void)
     return got;
 }
 
+/* PS3RECOMP_MSAA_LAYOUT (default 1; 0 = GENERAL, as every other image here): the layout the twins live in. A twin is only ever drawn
+ * into, resolved by the pass that draws and cleared; no program reads one. In GENERAL a driver has to keep it in a form that anything
+ * could read: Mesa's RADV then compresses neither its colours nor its depth and has no coarse depth to reject whole blocks with. In the
+ * layouts for targets it does, without loss: the samples, the tests and the resolved picture stay the same.
+ * Around a clear by command a twin is in TRANSFER_DST_OPTIMAL (a clear takes no attachment layout). The targets' own images, which
+ * the passes resolve into, stay in GENERAL. */
+static VkImageLayout vk_ms_layout(int z)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char* e = getenv("PS3RECOMP_MSAA_LAYOUT"); on = !(e && *e == '0');
+        VK_LOG("[aa] the multisampled images are kept %s (PS3RECOMP_MSAA_LAYOUT)\n", on ? "as targets only" : "in the general layout");
+    }
+    return !on ? VK_IMAGE_LAYOUT_GENERAL : z ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+}
+/* A barrier for one twin from layout a to b. Drawing, the depth test and both resolves (the depth's too) are in these stages. */
+static void vk_ms_move(VkImage img, int z, VkImageLayout a, VkImageLayout b)
+{
+    const VkPipelineStageFlags ds = VK_PIPELINE_STAGE_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_LATE_FRAGMENT_TESTS_BIT |
+                                    VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
+    const VkAccessFlags dw = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+    const VkAccessFlags dr = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
+    const int is_new = a == VK_IMAGE_LAYOUT_UNDEFINED, cleared = a == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear = b == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const VkImageMemoryBarrier m = {
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .srcAccessMask = is_new ? VK_ACCESS_MEMORY_WRITE_BIT : cleared ? VK_ACCESS_TRANSFER_WRITE_BIT : dw,
+        .dstAccessMask = clear ? VK_ACCESS_TRANSFER_WRITE_BIT : dr | dw,
+        .oldLayout = a, .newLayout = b,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = img, .subresourceRange = { z ? VK_DS_ASPECT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+    rsx_tc_count(TCC_BAR_IMG, 1);
+    pvkCmdPipelineBarrier(s_vk.cmd, is_new ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : cleared ? VK_PIPELINE_STAGE_TRANSFER_BIT : ds,
+                          clear ? VK_PIPELINE_STAGE_TRANSFER_BIT : ds, 0, 0, NULL, 0, NULL, 1, &m);
+}
+/* In front of a clear by command of a twin (is_new: just made, nothing in it), the layout the clear names, and behind it */
+static VkImageLayout vk_ms_clear_begin(VkImage img, int z, int is_new)
+{
+    const VkImageLayout l = vk_ms_layout(z);
+    if (l == VK_IMAGE_LAYOUT_GENERAL) {
+        vk_barrier_image(img, z ? VK_DS_ASPECT : VK_IMAGE_ASPECT_COLOR_BIT, is_new ? VK_IMAGE_LAYOUT_UNDEFINED : l);
+        return l;
+    }
+    vk_ms_move(img, z, is_new ? VK_IMAGE_LAYOUT_UNDEFINED : l, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+}
+static void vk_ms_clear_end(VkImage img, int z)
+{
+    if (vk_ms_layout(z) != VK_IMAGE_LAYOUT_GENERAL) vk_ms_move(img, z, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk_ms_layout(z));
+}
+/* In front of a pass that draws into the colour twin: what the pass before drew */
+static void vk_ms_barrier(VkImage img)
+{
+    const VkImageLayout l = vk_ms_layout(0);
+    if (l == VK_IMAGE_LAYOUT_GENERAL) vk_barrier_image(img, VK_IMAGE_ASPECT_COLOR_BIT, l);
+    else if (!(vk_bb_on() && vk_bb_clean())) vk_ms_move(img, 0, l, l);      /* (left out as vk_barrier_image leaves it out) */
+}
+
 /* The MSAA twin of vk_eng_render_pass(n): n colours + depth at s_ms.n
- * samples, LOAD/STORE in GENERAL as everywhere here, resolved into the
- * targets' own images (attachments n+1 .. 2n+1). No input attachments: a
+ * samples, LOAD/STORE in vk_ms_layout, resolved into the
+ * targets' own images (attachments n+1 .. 2n+1, in GENERAL). No input attachments: a
  * draw reading its targets that way is drawn 1x. */
 static VkRenderPass vk_ms_render_pass(u32 n)
 {
@@ -169,17 +226,17 @@ static VkRenderPass vk_ms_render_pass(u32 n)
                 .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
                 .stencilLoadOp = (z && st) ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                 .stencilStoreOp = (z && st) ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE,
-                .initialLayout = VK_IMAGE_LAYOUT_GENERAL, .finalLayout = VK_IMAGE_LAYOUT_GENERAL };
+                .initialLayout = k ? VK_IMAGE_LAYOUT_GENERAL : vk_ms_layout(z), .finalLayout = k ? VK_IMAGE_LAYOUT_GENERAL : vk_ms_layout(z) };
         }
     }
     for (u32 i = 0; i < n; i++) {
         cref[i] = (VkAttachmentReference2){ .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
-                                            .attachment = i, .layout = VK_IMAGE_LAYOUT_GENERAL };
+                                            .attachment = i, .layout = vk_ms_layout(0) };
         rref[i] = (VkAttachmentReference2){ .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
                                             .attachment = n + 1u + i, .layout = VK_IMAGE_LAYOUT_GENERAL };
     }
     dref  = (VkAttachmentReference2){ .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
-                                      .attachment = n, .layout = VK_IMAGE_LAYOUT_GENERAL };
+                                      .attachment = n, .layout = vk_ms_layout(1) };
     drref = (VkAttachmentReference2){ .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
                                       .attachment = 2u * n + 1u, .layout = VK_IMAGE_LAYOUT_GENERAL };
     const VkSubpassDescriptionDepthStencilResolve dsr = {
@@ -251,6 +308,7 @@ static int vk_ms_create_image(vk_image* im, VkFormat fmt, u32 w, u32 h, VkImageU
 static int vk_ms_twin(vk_eng_obj* o)
 {
     if (o->ms.img) return 0;
+    if (s_pclr_n && vk_begin()) return -1;       /* a clear of the target that still waits is recorded while it has no twin */
     const int z = o->kind == VK_ENG_DEPTH;
     if (vk_ms_create_image(&o->ms, o->fmt, o->w, o->h,
                            z ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
@@ -263,16 +321,17 @@ static int vk_ms_twin(vk_eng_obj* o)
         return -1;
     }
     if (vk_begin()) return -1;
-    vk_barrier_image(o->ms.img, z ? VK_DS_ASPECT : VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_UNDEFINED);
+    const VkImageLayout l = vk_ms_clear_begin(o->ms.img, z, 1);
     if (z) {
         const VkClearDepthStencilValue far_plane = { 1.0f, 0 };
         const VkImageSubresourceRange r = { VK_DS_ASPECT, 0, 1, 0, 1 };
-        pvkCmdClearDepthStencilImage(s_vk.cmd, o->ms.img, VK_IMAGE_LAYOUT_GENERAL, &far_plane, 1, &r);
+        pvkCmdClearDepthStencilImage(s_vk.cmd, o->ms.img, l, &far_plane, 1, &r);
     } else {
         const VkClearColorValue zero = { .float32 = { 0.0f, 0.0f, 0.0f, 0.0f } };
         const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-        pvkCmdClearColorImage(s_vk.cmd, o->ms.img, VK_IMAGE_LAYOUT_GENERAL, &zero, 1, &r);
+        pvkCmdClearColorImage(s_vk.cmd, o->ms.img, l, &zero, 1, &r);
     }
+    vk_ms_clear_end(o->ms.img, z);
     if (!s_batch.recording && vk_submit_and_wait()) return -1;
     o->ms_ok = 0;
     o->ms_dw = (u16)o->w; o->ms_dh = (u16)o->h;   /* all of it */
@@ -294,15 +353,17 @@ static void vk_ms_obj_release(vk_eng_obj* o)
 static void vk_ms_clear_color(vk_eng_obj* o, const VkClearColorValue* v)
 {
     const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    vk_barrier_image(o->ms.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
-    pvkCmdClearColorImage(s_vk.cmd, o->ms.img, VK_IMAGE_LAYOUT_GENERAL, v, 1, &r);
+    const VkImageLayout l = vk_ms_clear_begin(o->ms.img, 0, 0);
+    pvkCmdClearColorImage(s_vk.cmd, o->ms.img, l, v, 1, &r);
+    vk_ms_clear_end(o->ms.img, 0);
     o->ms_ok = 1; o->ms_dw = o->ms_dh = 0;
 }
 static void vk_ms_clear_depth(vk_eng_obj* o, VkImageAspectFlags a, const VkClearDepthStencilValue* d)
 {
     const VkImageSubresourceRange r = { a, 0, 1, 0, 1 };
-    vk_barrier_image(o->ms.img, VK_DS_ASPECT, VK_IMAGE_LAYOUT_GENERAL);
-    pvkCmdClearDepthStencilImage(s_vk.cmd, o->ms.img, VK_IMAGE_LAYOUT_GENERAL, d, 1, &r);
+    const VkImageLayout l = vk_ms_clear_begin(o->ms.img, 1, 0);      /* (both aspects move, whichever is cleared) */
+    pvkCmdClearDepthStencilImage(s_vk.cmd, o->ms.img, l, d, 1, &r);
+    vk_ms_clear_end(o->ms.img, 1);
     o->ms_ok |= (u8)(((a & VK_IMAGE_ASPECT_DEPTH_BIT) ? 1u : 0u) | ((a & VK_IMAGE_ASPECT_STENCIL_BIT) ? 2u : 0u));
     if (o->ms_ok == vk_ms_full(o)) o->ms_dw = o->ms_dh = 0;
 }
@@ -326,10 +387,11 @@ static VkImageView vk_ms_scratch(u32 w, u32 h)
                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_DS_ASPECT) ||
         vk_begin())
         return VK_NULL_HANDLE;
-    vk_barrier_image(s_ms.scratch.img, VK_DS_ASPECT, VK_IMAGE_LAYOUT_UNDEFINED);
+    const VkImageLayout l = vk_ms_clear_begin(s_ms.scratch.img, 1, 1);
     const VkClearDepthStencilValue far_plane = { 1.0f, 0 };
     const VkImageSubresourceRange r = { VK_DS_ASPECT, 0, 1, 0, 1 };
-    pvkCmdClearDepthStencilImage(s_vk.cmd, s_ms.scratch.img, VK_IMAGE_LAYOUT_GENERAL, &far_plane, 1, &r);
+    pvkCmdClearDepthStencilImage(s_vk.cmd, s_ms.scratch.img, l, &far_plane, 1, &r);
+    vk_ms_clear_end(s_ms.scratch.img, 1);
     if (!s_batch.recording && vk_submit_and_wait()) return VK_NULL_HANDLE;
     s_ms.scratch_w = w; s_ms.scratch_h = h;
     return s_ms.scratch.view;
@@ -382,8 +444,8 @@ static int vk_ms_copy_init(void)
         .format = VK_FORMAT_R8G8B8A8_UNORM, .samples = s_ms.bits,
         .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .initialLayout = VK_IMAGE_LAYOUT_GENERAL, .finalLayout = VK_IMAGE_LAYOUT_GENERAL };
-    const VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_GENERAL };
+        .initialLayout = vk_ms_layout(0), .finalLayout = vk_ms_layout(0) };
+    const VkAttachmentReference ref = { 0, vk_ms_layout(0) };
     const VkSubpassDescription sub = { .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
                                        .colorAttachmentCount = 1, .pColorAttachments = &ref };
     const VkRenderPassCreateInfo rci = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,
@@ -546,8 +608,8 @@ static int vk_ms_zcopy_init(void)
         .loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
         .stencilLoadOp = st ? VK_ATTACHMENT_LOAD_OP_CLEAR : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
         .stencilStoreOp = st ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE,
-        .initialLayout = VK_IMAGE_LAYOUT_GENERAL, .finalLayout = VK_IMAGE_LAYOUT_GENERAL };
-    const VkAttachmentReference ref = { 0, VK_IMAGE_LAYOUT_GENERAL };
+        .initialLayout = vk_ms_layout(1), .finalLayout = vk_ms_layout(1) };
+    const VkAttachmentReference ref = { 0, vk_ms_layout(1) };
     const VkSubpassDescription sub = { .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
                                        .pDepthStencilAttachment = &ref };
     const VkRenderPassCreateInfo rci = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO,

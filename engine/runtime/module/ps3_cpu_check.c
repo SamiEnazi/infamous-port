@@ -34,6 +34,10 @@ static uint64_t xgetbv0(void)
 }
 #endif
 
+#ifndef PS3_ENGINE_LEVEL
+#  define PS3_ENGINE_LEVEL 2      /* 3: the rest of the engine was compiled for x86-64-v3 (engine/CMakeLists.txt, PS3RECOMP_ENGINE_ISA) */
+#endif
+
 static ps3_cpu_info s_cpu;
 static volatile int s_done;
 
@@ -122,12 +126,20 @@ void ps3_cpu_require_engine(void)
     if (checked) return;
     checked = 1;
     const ps3_cpu_info* c = ps3_cpu_get();
-    if (c->level >= 2) return;                  /* (the log's first lines say which processor it is: runtime/diag/ps3_start_block.c) */
+    /* (real_level: PS3_CPU_LEVEL=2 on an AVX2 PC tests the other game library, and an engine for v3 still runs there) */
+    if (c->level >= 2 && c->real_level >= PS3_ENGINE_LEVEL) return;     /* (the log's first lines say which processor it is: runtime/diag/ps3_start_block.c) */
     fprintf(stderr, "[cpu] %s (%s): x86-64-v%d%s%s%s%s\n", c->brand, c->vendor, c->real_level,
             c->level != c->real_level ? ", run as v" : "", c->level != c->real_level ? (c->level == 2 ? "2 (PS3_CPU_LEVEL)" : "1 (PS3_CPU_LEVEL)") : "",
             c->missing_v3[0] ? "; missing for v3: " : "", c->missing_v3);
     char msg[1024];
-    snprintf(msg, sizeof msg,
+    if (c->level >= 2)
+        snprintf(msg, sizeof msg,
+                 "This copy of the " PS3_TITLE_PORT " was built on another PC, for a processor with AVX2 (x86-64-v3).\n\n"
+                 "Processor: %s\nMissing: %s\n\n"
+                 "Run Setup in this folder: it builds the game for this PC.",
+                 c->brand, c->missing_v3);
+    else
+        snprintf(msg, sizeof msg,
              "The " PS3_TITLE_PORT " cannot run on this processor.\n\n"
              "Processor: %s\nMissing: %s\n\n"
              "It needs a 64-bit processor with SSE4.2 and POPCNT (x86-64-v2): Intel Core from 2009 "

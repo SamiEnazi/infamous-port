@@ -102,11 +102,11 @@ static int grow(void** p, uint32_t* cap, size_t each, uint32_t first)
 
 /* ---- why an item stays with the old path ------------------------------------------------------------------------------------ */
 enum { R_NOTHING = 0, R_NOCLASS, R_PLACE, R_KIND, R_SPLIT, R_BARRIER, R_CAMERA, R_WALL, R_LIGHTS, R_EYE, R_SHEET, R_ANIM, R_CONST, R_TEXTURE, R_RECORD,
-       R_PASSES, R_TWICE, R_MEMORYREAD, R_CHANGES, R_DISTANCE, R_LAYOUT, R_GEOMETRY, R_MATERIAL, R_ROOM, R_DEPTH, R_JOINT, R_COUNT };
+       R_PASSES, R_TWICE, R_MEMORYREAD, R_CHANGES, R_DISTANCE, R_LAYOUT, R_GEOMETRY, R_MATERIAL, R_ROOM, R_DEPTH, R_JOINT, R_FADES, R_COUNT };
 static const char* const k_why[R_COUNT] = {
     "", "no class", "drawn at another place in the picture", "patched per object", "split", "barriers", "made anew for each camera", "a picture on a wall", "lights of its own",
     "the eye", "a sheet of the scene's", "moves its texture", "a constant without a source", "a texture of the frame's", "wants a record", "one shadow map only",
-    "listed twice", "not readable", "keeps changing", "distances round several centres", "vertex layout", "geometry", "material block", "no room", "its depth is drawn apart, before it", "can move, on a joint of its own" };
+    "listed twice", "not readable", "keeps changing", "distances round several centres", "vertex layout", "geometry", "material block", "no room", "its depth is drawn apart, before it", "can move, on a joint of its own", "a lamp that gets brighter or darker" };
 static uint32_t s_why[CITY_PASS_COUNT][R_COUNT];        /* entries refused now, by pass and reason */
 static uint32_t* sum_of(uint32_t why)                   /* the registry's five kinds */
 {
@@ -500,6 +500,7 @@ struct ent {
     uint8_t  by;                                        /* the ways (BY_*) it is counted under */
     struct span sp;
     uint64_t hash;                                      /* what the guard compares */
+    uint32_t place, look;                               /* parts of it: its two matrices; the object's own numbers */
     uint32_t inst, mesh, rmat;                          /* registry ids (inst + 1); mesh: index in W.m */
     struct city_instance pend;
 };
@@ -507,6 +508,9 @@ struct src {
     uint32_t ea, next, nent, block, wait_until, cursor, sweep;      /* block: the instance block */
     uint32_t sw[4];                                     /* the switches its streams ask */
     volatile int gone, touched;
+    volatile uint32_t faded;                            /* the picture in which one of its lamps last had another brightness, 0 = never */
+    uint32_t life, born;                                /* another one for each thing that was ever here (Still); since which picture */
+    uint8_t moved;                                      /* a joint of it moved before: it was read again for that */
     uint8_t joints;                                     /* 1: some of its joints are in J */
     uint8_t phase;                                      /* 0 = to be read, 1 = its entries are being registered, 2 = in place */
     struct ent* e;
@@ -528,8 +532,23 @@ static struct {
 #define JOINTS_EACH 64u
 struct joint { uint32_t ea, thing, own; uint8_t place[16], was[64]; };   /* own, place: the thing's own joint and where that was */
 static struct { city_lock l; struct joint* j; uint32_t n, cap; } J;
-static uint32_t s_alone[4096];                          /* joints that moved alone */
-static inline uint32_t* alone_at(uint32_t ea) { return &s_alone[(ea >> 4) * 0x9E3779B1u >> 20]; }
+static uint32_t s_alone[16384];                         /* joints that moved alone */
+static inline uint32_t* alone_at(uint32_t ea) { return &s_alone[(ea >> 4) * 0x9E3779B1u >> 18]; }
+/* The same for the things that "never move". It is only the thing that does not: a tower that falls when it is shot, a grate in the
+ * street, a gate are animated all the same, each part on its joint, and their own joint may be the one. A part of them is looked at in
+ * a picture (STILL_TURN pictures for all): there are thousands. PS3_PC_CITY_JOINTS=0: only the guard finds it, every two seconds */
+#define STILL_TURN 4u
+#define STILL_SETTLES 120u                              /* pictures: many take their first pose only after they are linked. That is no moving yet */
+#define STILL_EACH 512u
+struct still { uint32_t ea, src, life; uint8_t was[64]; };
+static struct { city_lock l; struct still* j; uint32_t n, cap, at; } Still;
+static uint32_t s_life;                                 /* (s_sl) */
+static int still_on(void)
+{
+    static int on = -1;
+    if (on < 0) { const char* const e = getenv("PS3_PC_CITY_JOINTS"); on = !(e && *e == '0'); }
+    return on;
+}
 static void joints_out(uint32_t thing)
 {
     city_lock_take(&J.l);
@@ -556,6 +575,7 @@ static struct {
     uint32_t cur, gsweep, pending; uint64_t backoff, guard_at;
 } W;
 
+static uint32_t src_find(uint32_t ea);
 void pc_city_set_memory(const struct pc_city_memory* m)
 {
     if (!m || W.have_mem) return;
@@ -934,7 +954,18 @@ static int src_read(struct src* s)
     if (!W.nit) return no(N_READ);
     /* what hangs on another joint than the thing's own may move alone: that joint is watched (as it is now, in front of what is read below) */
     static struct joint hang[JOINTS_EACH];              /* (one worker) */
-    uint32_t nj = 0;
+    static struct still stand[STILL_EACH];
+    uint32_t nj = 0, ns = 0;
+    if (!can_move && still_on()) for (uint32_t i = 0; i < W.nit; i++) {
+        const uint8_t* o = G(W.it[i].obj, 32);
+        const uint32_t at = o ? R32(o + 12) : 0u;
+        uint32_t k = ns;
+        while (k && stand[k - 1u].ea != at) k--;        /* (from the last one: neighbours hang on the same) */
+        if (k) continue;
+        const uint8_t* q = at ? G(at, 64) : NULL;
+        if (!q || ns == STILL_EACH || __atomic_load_n(alone_at(at), __ATOMIC_RELAXED) == at) { W.it[i].first = R_JOINT; continue; }
+        stand[ns].ea = at; stand[ns].src = (uint32_t)(s - T.s); stand[ns].life = s->life; memcpy(stand[ns++].was, q, 64);
+    }
     if (can_move) for (uint32_t i = 0; i < W.nit; i++) {
         const uint8_t* o = G(W.it[i].obj, 32);
         const uint32_t at = o ? R32(o + 12) : 0u;
@@ -956,6 +987,12 @@ static int src_read(struct src* s)
     if (!e) return 1;
     memcpy(e, W.it, W.nit * sizeof *e);
     s->e = e; CITY_AT(3); __atomic_store_n(&s->nent, W.nit, __ATOMIC_RELEASE);
+    if (ns) {
+        city_lock_take(&Still.l);
+        const int room = GROW(Still.j, Still.n + ns, Still.cap, 8192);
+        if (room) { memcpy(Still.j + Still.n, stand, ns * sizeof *stand); Still.n += ns; }      /* (no room: the guard finds it) */
+        city_lock_give(&Still.l);
+    }
     if (nj) {
         city_lock_take(&J.l);
         const int room = GROW(J.j, J.n + nj, J.cap, 1024);
@@ -998,10 +1035,25 @@ static uint64_t ent_hash(const struct ent* e, const struct cls* c, const struct 
     if (x) h = mix(h, x, 16);
     return h | 1u;
 }
-static uint64_t ent_hash_now(const struct src* s, const struct ent* e)
+static uint32_t place_of(const struct objdata* d) { return (uint32_t)mix(mix(2, d->P, sizeof d->P), d->L, sizeof d->L); }
+static uint32_t look_of(const struct objdata* d) { return (uint32_t)mix(3, d->o, sizeof d->o); }
+static uint64_t ent_hash_now(const struct src* s, const struct ent* e, struct objdata* d)
 {
-    struct objdata d;
-    return obj_read(s, e, &d) ? ent_hash(e, cls_get(e->pass, e->bucket), &d) : 0;
+    return obj_read(s, e, d) ? ent_hash(e, cls_get(e->pass, e->bucket), d) : 0;
+}
+/* PS3_PC_CITY_GUARD_LOG=<lines>: what changed of whom, as the guard finds it */
+static void guard_say(const struct src* s, const struct ent* e, const struct objdata* d, uint64_t now)
+{
+    static long left = -1;
+    if (left < 0) { const char* const v = getenv("PS3_PC_CITY_GUARD_LOG"); left = v ? strtol(v, NULL, 10) : 0; }
+    if (left <= 0 || !e->hash) return;
+    left--;
+    const uint32_t who = g32(s->ea + 4u), form = who ? g32(who + 0x14u) : 0u;
+    const uint8_t* const at = who ? G(who + 0xE0u, 12) : NULL, *const I = G(s->ea, 0xA0);
+    fprintf(stderr, "[city-guard] picture %u: %s%s%s of name %u at %.0f %.0f %.0f, class %u, part %u, moves %u, %s, level %u, seen %u times\n", city_frame_now(),
+            !now ? "gone" : "", now && place_of(d) != e->place ? "PLACE " : "", now && look_of(d) != e->look ? "LOOK" : now && place_of(d) == e->place ? "something else" : "",
+            form ? g32(form + 0xCu) : 0u, at ? (double)RF(at) : 0.0, at ? (double)RF(at + 4) : 0.0, at ? (double)RF(at + 8) : 0.0, e->bucket, (unsigned)(e - s->e),
+            I ? I[0x96] : 0u, e->pass ? "shadow" : "picture", now ? d->o[2] : 0u, e->strikes + 1u);
 }
 /* the animations' rows (job 220, set_animations; what they mean in the vertex program: pc_city_hlsl.h, CITY_HLSL_ANIM). 0 = numbers the
  * program could not work with: the old path keeps the item. t: the thing's block */
@@ -1119,7 +1171,7 @@ static void ent_make(struct src* s, struct ent* e)
     struct objdata d;
     struct cls* c = cls_get(e->pass, e->bucket);
     if (!obj_read(s, e, &d)) { e->hash = 0; if (src_left()) e->state = E_NEW; else refuse(e, R_MEMORYREAD); return; }
-    e->hash = ent_hash(e, c, &d);
+    e->hash = ent_hash(e, c, &d); e->place = place_of(&d); e->look = look_of(&d);
     if (src_left()) { e->state = E_NEW; return; }
     if (e->first) { refuse(e, e->first); return; }
     if (!c || c->why) { refuse(e, c ? c->why : R_NOCLASS); return; }
@@ -1237,6 +1289,48 @@ static void again(struct src* s, uint32_t i)
     if (s->phase == 2) { s->phase = 1; s->cursor = i; W.pending = 1; }
     city_urgent();
 }
+/* Lamps that get brighter or darker (a street light that flickers, the lights of a battery that is charged): what shines is a number of
+ * the object. While it changes the old path draws those objects, which reads it anew for each picture; the guard takes them back when
+ * all of the thing's lamps have been as they are for a while */
+#define FADE_N 256u
+#define FADE_REST 60u
+static uint32_t s_fade[FADE_N], s_fade_in, s_fade_out;   /* sources (s_sl) */
+static void fades_look(void)
+{
+    uint32_t who[FADE_N], k = 0;
+    if (__atomic_load_n(&s_fade_in, __ATOMIC_ACQUIRE) == s_fade_out) return;
+    city_lock_take(&s_sl);
+    while (s_fade_out != s_fade_in) who[k++] = s_fade[s_fade_out++ % FADE_N];
+    city_lock_give(&s_sl);
+    for (uint32_t i = 0; i < k; i++) {
+        struct src* s = src_take(who[i]);
+        for (uint32_t j = 0; s && j < s->nent && !s->gone; j++) {
+            struct ent* e = &s->e[j];
+            if (e->state != E_LIVE) continue;
+            const uint8_t* o = G(e->obj, 32);
+            uint8_t now[32];
+            if (!o) continue;
+            memcpy(now, o, 32);
+            if ((uint32_t)mix(3, now, 32) == e->look) continue;
+            ent_drop(e); refuse(e, R_FADES);
+            city_urgent();
+        }
+        src_give();
+    }
+}
+void pc_city1_lamp_changed(uint32_t thing)
+{
+    if (!__atomic_load_n(&T.n, __ATOMIC_ACQUIRE)) return;
+    city_lock_take(&s_sl);
+    const uint32_t i = src_find(thing);
+    if (i) {
+        const uint32_t f = city_frame_now();
+        __atomic_store_n(&T.s[i - 1].faded, f ? f : 1u, __ATOMIC_RELEASE);
+        if (s_fade_in - s_fade_out < FADE_N) { s_fade[s_fade_in % FADE_N] = i - 1u; __atomic_store_n(&s_fade_in, s_fade_in + 1u, __ATOMIC_RELEASE); }      /* (full: its next step) */
+    }
+    city_lock_give(&s_sl);
+    if (i) city_rest_wake(&s_rest);
+}
 /* n entries of a source against what they were made of */
 static void guard(struct src* s, uint32_t n)
 {
@@ -1245,8 +1339,12 @@ static void guard(struct src* s, uint32_t n)
         struct ent* e = &s->e[i];
         if (e->state < E_LIVE || (e->state == E_OUT && !e->hash)) continue;
         if (e->state == E_OUT && e->why == R_ROOM && W.va.used < W.va.size / 10u * 9u) { again(s, i); continue; }
+        if (e->state == E_OUT && e->why == R_FADES) { if (city_frame_now() - s->faded > FADE_REST) again(s, i); continue; }
         g_city_stats.guard_checked++;
-        if (ent_hash_now(s, e) == e->hash) continue;
+        struct objdata d;
+        const uint64_t h = ent_hash_now(s, e, &d);
+        if (h == e->hash) continue;
+        guard_say(s, e, &d, h);
         g_city_stats.guard_changed++; pc_stat_add(st_of(2), 1);
         if (e->state == E_LIVE) g_city_stats.thrown_out++;
         if (++e->strikes > 8u) { ent_drop(e); e->hash = 0; refuse(e, R_CHANGES); continue; }    /* keeps changing: not static, whatever the game calls it */
@@ -1335,7 +1433,7 @@ void pc_city_src_step(uint32_t max_us)
     CITY_AT(4);
     const uint32_t n = __atomic_load_n(&T.n, __ATOMIC_ACQUIRE);        /* (behind the word: what it was set for is among them) */
     if (__atomic_exchange_n(&s_bytes_go, 0, __ATOMIC_ACQ_REL)) bytes_look(n);
-    hidden_look(n);
+    hidden_look(n); fades_look();
     if (!work && !W.pending) goto idle;
     uint32_t q = 0;
     for (; q < n && now_us() < end; q++) {
@@ -1388,7 +1486,7 @@ idle:;
 static uint32_t src_hash(uint32_t ea) { return (ea >> 4) * 0x9E3779B1u >> 19; }
 static uint32_t src_find(uint32_t ea) { for (uint32_t i = T.h[src_hash(ea)]; i; i = T.s[i - 1].next) if (T.s[i - 1].ea == ea) return i; return 0; }
 void pc_city_src_moves(uint32_t n[2]) { n[0] = __atomic_load_n(&s_attach, __ATOMIC_RELAXED); n[1] = __atomic_load_n(&s_detach, __ATOMIC_RELAXED); }
-void pc_city_src_attach(uint32_t ea)
+static void attach(uint32_t ea, uint8_t moved)
 {
     if (!pc_city_on() || !ea) return;
     city_count(&s_attach, 1);
@@ -1400,6 +1498,7 @@ void pc_city_src_attach(uint32_t ea)
         struct src* s = &T.s[i - 1];
         memset(s, 0, sizeof *s);
         s->wait_until = city_frame_now() + 2u;                  /* its maker is done with it by then */
+        s->life = ++s_life; s->born = city_frame_now(); s->moved = moved;
         s->next = T.h[src_hash(ea)]; T.h[src_hash(ea)] = i;
         __atomic_store_n(&s->ea, ea, __ATOMIC_RELEASE);         /* last: src_take */
         if (i == T.n + 1u) __atomic_store_n(&T.n, i, __ATOMIC_RELEASE);
@@ -1409,6 +1508,7 @@ void pc_city_src_attach(uint32_t ea)
     city_lock_give(&s_sl);
     city_rest_wake(&s_rest);
 }
+void pc_city_src_attach(uint32_t ea) { attach(ea, 0); }
 static void take_out(uint32_t ea, int stays)
 {
     if (!__atomic_load_n(&T.n, __ATOMIC_ACQUIRE)) return;
@@ -1474,6 +1574,36 @@ uint32_t pc_city_src_joints(uint32_t* thing, uint32_t cap, uint32_t* watched)
     }
     *watched = J.n;
     city_lock_give(&J.l);
+    return n;
+}
+/* The things that never move: a STILL_TURNth of their joints. One that is another now is left to the old path for good (not when the thing
+ * is only settling); the thing leaves the city and is read again at once, the rest of it is back a few pictures later. Returns how many */
+uint32_t pc_city_src_still_joints(uint32_t* watched)
+{
+    uint32_t who[256], n = 0;
+    const uint32_t f = city_frame_now();
+    if (!__atomic_load_n(&Still.n, __ATOMIC_RELAXED)) { *watched = 0; return 0; }
+    city_lock_take(&Still.l);
+    for (uint32_t left = Still.n / STILL_TURN + 1u; left && Still.n && n < 256u; left--) {
+        if (Still.at >= Still.n) Still.at = 0;
+        struct still* const j = &Still.j[Still.at];
+        if (Still.at + 16u < Still.n) __builtin_prefetch(vm_base + Still.j[Still.at + 16u].ea);
+        const struct src* const s = &T.s[j->src];
+        if (__atomic_load_n(&s->life, __ATOMIC_RELAXED) != j->life || s->gone) { *j = Still.j[--Still.n]; continue; }      /* it left */
+        const uint8_t* q = G(j->ea, 64);
+        if (q && same64(q, j->was)) { Still.at++; continue; }
+        if (s->moved || f - s->born > STILL_SETTLES) __atomic_store_n(alone_at(j->ea), j->ea, __ATOMIC_RELAXED);
+        const uint32_t ea = __atomic_load_n(&s->ea, __ATOMIC_ACQUIRE);
+        if (ea && (!n || who[n - 1u] != ea)) who[n++] = ea;
+        *j = Still.j[--Still.n];
+    }
+    *watched = Still.n;
+    city_lock_give(&Still.l);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t k = 0;
+        while (k < i && who[k] != who[i]) k++;
+        if (k == i) { take_out(who[i], 1); attach(who[i], 1); }
+    }
     return n;
 }
 void pc_city_src_detach(uint32_t ea) { take_out(ea, 0); }

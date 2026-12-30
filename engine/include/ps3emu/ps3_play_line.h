@@ -8,6 +8,9 @@ extern "C" {
 #endif
 /* Once a presented frame, on the thread that presents. card_ms: what the last finished frame took on the graphics card, 0 = not measured. */
 void ps3_play_line_frame(double card_ms);
+
+/* What else the log should say of a play: called every 10 s of play on the thread that shows the pictures. It prints when something changed. */
+extern void (*ps3_play_line_more)(void);
 #ifdef __cplusplus
 }
 #endif

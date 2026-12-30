@@ -4,7 +4,7 @@
 #ifndef INF1_SHADOW_HOLD_H
 #define INF1_SHADOW_HOLD_H
 
-typedef struct { double last, picture; int on; } hold_clock;    /* seconds: when the last picture was, how long one takes (smoothed); hold_worth */
+typedef struct { double last, picture; int on, second; } hold_clock;    /* seconds: when the last picture was, how long one takes (smoothed); hold_worth, hold_second */
 
 static inline void hold_tick(hold_clock* h, double now)
 {
@@ -20,6 +20,16 @@ static inline int hold_worth(hold_clock* h, double hz)
     const double maps = h->picture * hz;                /* in a picture */
     return h->on = maps > 0.0 && (h->on ? 1.58 : 1.7) * maps < 1.0;
 }
+/* A PC with few processors that does not get as far as hold_worth asks for: there every second picture shows the map of the one before, from
+ * `from` pictures a second on and until they are 7 % fewer. The map is no older then than one of 30 a second gets at 144 pictures a second: one
+ * picture, 20 to 29 ms. What gets less is how often it is made: half as often as the pictures, 17 to 25 times a second. from 0: never */
+static inline int hold_second(hold_clock* h, double from)
+{
+    const double pictures = h->picture * from;
+    return h->second = pictures > 0.0 && (h->second ? 0.93 : 1.0) * pictures < 1.0;
+}
+/* ... and this is when the next one is due (age: pictures since it was made, this one included). After a picture that took long it is, too */
+static inline int hold_second_due(int age, double now, double drawn) { return age > 1 || !(now - drawn < 0.05); }
 /* A map is due when the next picture would be nearer to its end than
  * this one: so one that comes a hair too early does not put it off by a whole picture */
 static inline int hold_due(const hold_clock* h, double hz, double now, double drawn) { return !((now - drawn + 0.5 * h->picture) * hz < 1.0); }

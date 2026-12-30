@@ -1,7 +1,8 @@
 /* ps3_cpu.h -- what this PC's processor can run (cpu-compat, 2026-11-30).
  *
  * The lifted game module is built for x86-64-v3 (AVX2, FMA3, BMI1/2, LZCNT, MOVBE, F16C: clang-cl
- * /arch:AVX2 = -march=haswell), the engine itself for SSE4.1. A processor without what a binary
+ * /arch:AVX2 = -march=haswell), the engine itself for SSE4.1 (on Linux, where each PC builds its
+ * own, for x86-64-v3 without FMA3 if it has that: tools/linux_build.py). A processor without what a binary
  * was built for stops on the first such instruction with an illegal-instruction crash and no
  * word. So the engine asks cpuid (and xgetbv: the OS must save the YMM registers) once, at start:
  *   - level 3 (x86-64-v3): the default module, Infamous2Game.dll / libInfamous2Game.so;
@@ -31,7 +32,8 @@ typedef struct ps3_cpu_info {
 
 const ps3_cpu_info* ps3_cpu_get(void);   /* filled on first call (thread-safe enough: idempotent) */
 static inline int ps3_cpu_has_v3(void) { return ps3_cpu_get()->level >= 3; }
-/* The engine's start check: below level 2, a message box (Windows) or stderr line and exit(4).
+/* The engine's start check: below level 2, or below what the engine was compiled for, a message box
+ * (Windows) or stderr line and exit(4).
  * Runs as an early initialiser before main; ps3_module_attach calls it again (no-op). */
 void ps3_cpu_require_engine(void);
 /* "PS3_CPU_QUERY=1": the exe prints "x86-64-v<level>" and exits at once (tools/build_module.py

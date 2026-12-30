@@ -7,7 +7,7 @@ rewritten as PC code; not measured again since). Setup does not play the game to
 | File | What it holds | Who uses it | Off |
 |---|---|---|---|
 | `counts/library.txt` | our own functions in the game library: name, checksum of the control flow, how often each part ran | `build_module.py`, for `natives/` and the engine's files in the library | `PORT_COUNTS=0` |
-| `counts/engine.txt` (not made yet) | the same for the engine | `rebuild.py --only engine` | `PORT_COUNTS=0` |
+| `counts/engine.txt` | the same for the engine | `rebuild.py --only engine` | `PORT_COUNTS=0` |
 | `titles/<id>.heat.txt` | which of the game's functions run, which run all the time: addresses only | `build_module.py`: they lie together in the library instead of spread over 74 MB | `PORT_HEAT=0` |
 
 Of everything counted in the library four fifths happen in our own functions, one fifth in translated ones. The counts of translated
@@ -23,6 +23,11 @@ functions are not in the repository; `tools/counts.py` refuses to write them, an
   functions of the middle were inlined less or made small. With it, and with where calls through pointers go, the hot ones come out as
   in a library trained in full (the hot functions of the animation, skinning and draw list jobs within 4 instructions of it; compiled one by one, 2026-12-28).
 - What is still missing against a full training: the branches in the game's own functions, 15 to 16 % of all counts.
+- On Linux C++ functions have other names than on Windows, where the training runs. `tools/itanium_names.py` writes them anew when the text is turned into
+  the compiler's form (`PORT_COUNTS_CPP=0`: as before, C++ goes without). Of the 393 counted functions that `natives/main` has under their names today, 354 fit on
+  Windows and 155 on Linux (compiled one by one, 2026-12-29). Nearly all the others differ for one reason: Windows' compiler looks before every use of a
+  variable of the thread whether the thread's variables are set up (`__tls_guard`, for `g_trampoline_fn` behind each call into the game's code), which Linux
+  does not. With `/Zc:tlsGuards-` Windows has the same control flow as Linux (tried on five files). A training made with it would fit both.
 - With another text only our own files are compiled again. With another address list all translated files are: renew it only for a release
   that translates again anyway.
 - `PORT_HEAT=2` also compiles for size what never ran in the training. Off: a place nobody trained could become slower.
@@ -36,6 +41,9 @@ Measured 2026-12-28 on four slow cores, four rounds, before the line for the res
 for size, counts of everything) and plays the same scenes with them in turns; `-Engine` does it with the engine, `-Isa v2` for processors without AVX2.
 
 ## Before a release
+They go out with every release (`tools/publish_export.ps1`; `-NoCounts` leaves them out, and `tools/make_release_zip.py` stops when they are missing). v0.1.0 to v0.1.3 went
+out without: it had to be asked for, and nobody did.
+
 `tools/train.ps1 -Engine -Keep` under the shared lock: counts on both processor levels (the fastest functions have another control flow without
 AVX2), makes the libraries and the engine again, writes the three files. Look at them, then commit.
 

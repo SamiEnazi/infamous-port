@@ -230,6 +230,7 @@
 00112148   # object_hide
 00112058   # thing_pieces
 0016C838   # lamp_shines
+001127E0   # thing_tinted
 000BA628   # picture_begin
 000B8310   # picture_drawn (the set-up of the picture's group 3)
 000B1470   # classes_empty_out
@@ -277,3 +278,10 @@
 # the Cheats page (port/cheats.cpp); set only while the cheat is on
 0010D5B0   # karma_adds (r3 the state, f1 how much, r5 why): what he does in the streets and in the story
 00219C78   # effect_part_may_begin (r3 the effect, r4 whose): the lightning is there in blue and in red
+
+# who hangs in the air, for the log (port/cheats.cpp)
+001ED030   # makes one light for a while: a good hero's improved shock wave (r3 who, f1 seconds)
+001ED288   # the same for the scripts' APPLY_TK_FLOAT (r3 who, f1 a share of the weight, f2 seconds)
+
+# who has no layer left for an animation, for the log (port/people_watch.cpp)
+00025C88   # layer_take (r3 somebody's animations, r4 what is to play)

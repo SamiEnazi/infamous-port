@@ -11,7 +11,9 @@
  *   - the first piece of water drawn in a picture gets its texture made, between the last two. That is a pass over 22 KB, 1 to 3 us, in place of
  *     waking a job thread;
  *   - water that no piece asked for in the last quarter of a second (and two pictures) costs nothing. When it comes into sight, the job runs at that moment
- *     and is waited for: the first picture shows the right waves, too.
+ *     and is waited for: the first picture shows the right waves, too. Once a second it gets a fresh texture all the same;
+ *   - a texture of nothing but zeros is no water (its sun shines from everywhere: a white sea). Whoever is about to be drawn with one gets the job at once,
+ *     and a still sea if that does not help. The log says so, and what the waves looked like.
  *
  * What the game reads of a set besides the texture: nothing (heights, currents and what floats do not come from here). How water is drawn stays as it is.
  *
@@ -43,6 +45,7 @@ struct Set {
     Addr set;                                                    /* 0: free */
     water_clock clock;
     double unseen;                                               /* seconds since a piece of it was drawn */
+    double idle;                                                 /* and, while nobody sees it, since its last job */
     uint32_t steps;                                              /* and pictures */
     uint32_t stepped;                                            /* its last step, by the count of all steps */
     int newest;                                                  /* which of the two textures is the newest one */
@@ -54,8 +57,9 @@ struct Set {
 Addr s_room;
 int s_mode;
 uint32_t s_steps;
+uint32_t s_emptied;                                              /* a test, PS3_WATER_TEST_EMPTY=<n>: every n steps all textures are zeros */
 bool s_elsewhere;                                                /* water was drawn by another thread: then every picture has its job, as in the game */
-struct { uint64_t steps, jobs, mixed, unseen, atOnce, old, compared; uint64_t told; uint32_t worst; double sum; } s_count;
+struct { uint64_t steps, jobs, mixed, unseen, atOnce, old, compared, empty; uint64_t told; uint32_t worst; double sum; } s_count;
 
 PC_INLINE Addr data(const ppu_context* c) { return load32((Addr)c->gpr[2] + kData); }
 void runBody(ppu_context* c, ppu_hook_body body) { body(c); finishJumps(c); }
@@ -137,6 +141,34 @@ void move(ppu_context* c, Addr d, Set& s, Addr place, bool here)
     s_count.jobs++;
 }
 
+/* zeros at eleven places all over the texture? The normal of a wave is never that */
+PC_INLINE bool isEmpty(Addr place)
+{
+    __m128i any = _mm_setzero_si128();
+    for (uint32_t at = 0; at + 16 <= kTexels; at += 0x7F0) any = _mm_or_si128(any, _mm_loadu_si128((const __m128i*)(vm_base + place + at)));
+    return _mm_movemask_epi8(_mm_cmpeq_epi8(any, _mm_setzero_si128())) == 0xFFFF;
+}
+__attribute__((noinline)) void fill(ppu_context* c, Addr d, Set& s, Addr place)
+{
+    const bool own = !s.inPlace;                                 /* where the zeros came from: our textures, or the job's work in the game's */
+    move(c, d, s, place, true);
+    wait(c, d, s.set + kHandle);
+    const bool still = isEmpty(place);
+    if (still) {
+        for (uint32_t at = 0; at < kTexels; at += 4) store32(place + at, 0x80008000);      /* a normal that points up */
+        storedPages(place, kTexels);
+    }
+    if (s_count.empty++ >= 8) return;
+    uint32_t none = 0, zeros = 0;
+    for (uint32_t at = 0; at < 0x4000; at += 4) {
+        const uint32_t bits = load32(s.set + kState + at) & 0x7FFFFFFF;
+        none += bits >= 0x7F800000; zeros += !bits;
+    }
+    fprintf(stderr, "[water] an empty texture was about to be drawn (set %08X, texture %08X, %s, step %u): %s. Of its 4096 numbers %u are none and %u are 0; %.4f s\n",
+            s.set, place, own ? "from between" : "from the job", s_steps, still ? "the job left it empty, a still sea instead" : "the job filled it", none, zeros,
+            (double)loadFloat(s.set + kSeconds));
+}
+
 void compare(ppu_context* c, Addr d, Set& s, Addr place)
 {
     const Addr room = roomOf(s), texture = room + kCheckTexture;
@@ -187,7 +219,14 @@ void step(ppu_context* c, ppu_hook_body body)
     water_goes_on(&s->clock, seconds);
     if (UNLIKELY(!s->ready)) s->clock.ahead = seconds > 0.0 ? -seconds : -1.0 / 1440.0;
     if (!water_is_due(&s->clock)) return;
-    if (s->ready && !s_elsewhere && s->steps > 2 && s->unseen > 0.25) { s_count.unseen++; return; }
+    if (s->ready && !s_elsewhere && s->steps > 2 && s->unseen > 0.25) {
+        s->idle += seconds;
+        if (s->idle < 1.0) { s_count.unseen++; return; }
+        s->idle = 0.0;
+        move(c, d, *s, place, true);
+        returnAddr(c, set);
+        return;
+    }
     move(c, d, *s, place, !s->ready || s_elsewhere);
     returnAddr(c, set);
 }
@@ -204,7 +243,7 @@ void drawn(ppu_context* c, ppu_hook_body body)
             else {
                 const Addr d = data(c), place = pixels(d, s->set), handle = s->set + kHandle;
                 s->given = true;
-                s->unseen = 0.0;
+                s->unseen = s->idle = 0.0;
                 s->steps = 0;
                 if (UNLIKELY(water_is_due(&s->clock))) {
                     move(c, d, *s, place, true);
@@ -217,6 +256,8 @@ void drawn(ppu_context* c, ppu_hook_body body)
                     s_count.mixed++;
                     if (UNLIKELY(s_mode == 2)) compare(c, d, *s, place);
                 }
+                if (UNLIKELY(s_emptied && s_steps % s_emptied == 0)) { memset(vm_base + place, 0, kTexels); memset(vm_base + roomOf(*s), 0, 2 * kSecond); storedPages(place, kTexels); }
+                if (UNLIKELY(isEmpty(place))) fill(c, d, *s, place);
             }
             c->gpr[3] = r3;
             c->gpr[4] = r4;
@@ -231,6 +272,7 @@ __attribute__((constructor)) void install()
     const char *e = getenv("PS3_PC_WATER"), *check = getenv("PS3_PC_MAIN1_CHECK");
     s_mode = !e || !*e ? 1 : *e == '0' ? 0 : *e == '2' ? 2 : 1;
     if (!s_mode || (check && *check && *check != '0')) { s_mode = 0; return; }
+    if (const char* empty = getenv("PS3_WATER_TEST_EMPTY")) s_emptied = (uint32_t)atoi(empty);
     ppu_hook_set(0x000A98C8, step);
     ppu_hook_set(0x000AA108, drawn);
     fprintf(stderr, "[water] waves 30 times a second, textures in between, none for water that nobody sees%s\n", s_mode == 2 ? "; each one is compared" : "");

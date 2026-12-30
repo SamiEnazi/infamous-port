@@ -11,4 +11,11 @@ static inline int host_budget_scarce(int fast, int slow, int below) { return 2 *
  * (a quad core with two threads each); with small cores up to six big ones' worth, whose power a loop would also burn in a laptop */
 static inline int host_budget_few(int logical, int fast, int slow) { return logical <= 8 || (slow > 0 && 2 * fast + slow <= 12); }
 
+/* Linux: a few watts for the processor and the graphics card together, so that one more busy thread takes from all others. `watts`: what
+ * the firmware lets the processor use for long (Intel says it), 0 = not known: then a battery decides */
+static inline int host_budget_low_power(int handheld, int battery, int watts) { return handheld || (watts > 0 ? watts < 35 : battery); }
+
+/* Linux: may the Vulkan recording have a thread of its own (vk_threaded_rec.h, vk_tq_default_on) */
+static inline int host_budget_recorder(int cores, int logical, int low_power) { return cores >= 6 || (logical >= 8 && !low_power); }
+
 #endif

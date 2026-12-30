@@ -1,9 +1,14 @@
 /* Tests libs/game/inf1_archive.c without the game: its tables are put into a memory of our own, and random parts of the
  * archives' files are asked for from three threads at once, with and without helpers. Each is compared with a plain unpacking.
  *   test_inf1_archive <requests per thread> <archive> [<archive> ..]
- * Built from: this file, ../inf1_archive.c, ../../codec/pc_inflate.c */
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+ * Built from: this file, ../inf1_archive.c, ../../codec/pc_inflate.c, on Linux ../../../runtime/platform/win32_compat.c, too.
+ * test_inf1_archive.py does it, on Windows and Linux, and makes an archive of its own when it is given none. */
+#include "../../../runtime/platform/win32_compat.h"
+#ifndef _WIN32
+#include "../../../runtime/platform/msvc_compat.h"
+#include <fcntl.h>
+#include <sys/mman.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -30,7 +35,7 @@ static uint64_t ld64(uint32_t ea) { uint64_t v; memcpy(&v, vm_base + ea, 8); ret
 int ppu_hook_set(uint32_t a, ppu_hook_fn f) { if (a == 0x42BE38) s_fn = f; return 1; }
 void ppu_hook_call(ppu_context* c, ppu_hook_body b) { (void)c; (void)b; InterlockedIncrement(&s_original); }
 uint64_t* pc_stat_slot(const char* g, const char* n, const char* w, int k) { (void)g; (void)n; (void)w; (void)k; return &s_slots[s_n++]; }
-int ps3_fs_archive_path(int i, char* out, int size) { if (i >= s_paths) return 0; strcpy_s(out, size, s_path[i]); return 1; }
+int ps3_fs_archive_path(int i, char* out, int size) { if (i >= s_paths) return 0; snprintf(out, (size_t)size, "%s", s_path[i]); return 1; }
 void ps3_fs_host_write(uint32_t ea, uint32_t n, int end) { (void)ea; (void)n; InterlockedIncrement(end ? &s_ended : &s_begun); }
 void ps3_fs_host_done(uint64_t n) { (void)n; }
 void ps3_problem(const char* kind, const char* fmt, ...) { (void)kind; (void)fmt; }
@@ -40,6 +45,18 @@ typedef struct { uint8_t *all, *entries; uint32_t files, blocks, toc; uint32_t g
 static arch s_a[8];
 static uint32_t be32(const uint8_t* p) { return (uint32_t)p[0] << 24 | p[1] << 16 | p[2] << 8 | p[3]; }
 static uint64_t be40(const uint8_t* p) { return (uint64_t)p[0] << 32 | be32(p + 1); }
+static uint8_t* file_whole(const char* path)
+{
+#ifdef _WIN32
+    HANDLE h = CreateFileA(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL), m = h == INVALID_HANDLE_VALUE ? NULL : CreateFileMappingA(h, NULL, PAGE_READONLY, 0, 0, NULL);
+    return m ? MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0) : NULL;
+#else
+    const int h = open(path, O_RDONLY);
+    struct stat st;
+    void* p = h < 0 || fstat(h, &st) ? MAP_FAILED : mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, h, 0);
+    return p == MAP_FAILED ? NULL : p;
+#endif
+}
 static int by_name(const void* a, const void* b) { return memcmp(a, b, 16); }
 static int s_requests;
 static volatile LONG s_wrong, s_done, s_checked;
@@ -75,7 +92,7 @@ static DWORD WINAPI asks(LPVOID arg)
         InterlockedIncrement(&s_done);
         const int over = to == from + want;
         if (ld32(req + 4) != (over ? 0u : (uint32_t)-133) || ld64(req + 0x40) != to - from) {
-            if (InterlockedIncrement(&s_wrong) < 9) printf("file %u %llu..%llu of %llu: error %d, %llu done\n", f, from, to, len, (int)ld32(req + 4), ld64(req + 0x40));
+            if (InterlockedIncrement(&s_wrong) < 9) printf("file %u %llu..%llu of %llu: error %d, %llu done\n", f, (unsigned long long)from, (unsigned long long)to, (unsigned long long)len, (int)ld32(req + 4), (unsigned long long)ld64(req + 0x40));
             continue;
         }
         for (int k = 0; k < 32; k++) if (vm_base[ea - 32 + k] != 0xA5 || vm_base[ea + (to - from) + k] != 0xA5) { InterlockedIncrement(&s_wrong); printf("wrote outside\n"); break; }
@@ -92,7 +109,7 @@ static DWORD WINAPI asks(LPVOID arg)
                 const uint8_t* is = a->all + at;
                 if (p != plain) { if (!pc_inflate_zlib(is, p, block, plain, 1)) { printf("the reference failed\n"); exit(1); } is = block; }
                 const uint64_t x = lies > from ? lies : from, y = lies + plain < to ? lies + plain : to;
-                if (memcmp(is + (x - lies), vm_base + ea + (x - from), (size_t)(y - x))) { if (InterlockedIncrement(&s_wrong) < 9) printf("file %u: bytes %llu..%llu differ\n", f, x, y); break; }
+                if (memcmp(is + (x - lies), vm_base + ea + (x - from), (size_t)(y - x))) { if (InterlockedIncrement(&s_wrong) < 9) printf("file %u: bytes %llu..%llu differ\n", f, (unsigned long long)x, (unsigned long long)y); break; }
                 InterlockedExchangeAdd64(&s_bytes, (LONG64)(y - x));
             }
             at += p;
@@ -111,8 +128,7 @@ int main(int argc, char** argv)
     uint32_t next = 0x01000000;
     for (int i = 2; i < argc && s_paths < 8; i++) {
         arch* a = &s_a[s_paths];
-        HANDLE h = CreateFileA(argv[i], GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL), m = h == INVALID_HANDLE_VALUE ? NULL : CreateFileMappingA(h, NULL, PAGE_READONLY, 0, 0, NULL);
-        a->all = m ? MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0) : NULL;
+        a->all = file_whole(argv[i]);
         if (!a->all) { printf("%s: cannot be read\n", argv[i]); return 2; }
         a->toc = be32(a->all + 12); a->files = be32(a->all + 20);
         a->game = 0x00100000 + s_paths * 0x1000; a->table = next;
@@ -131,7 +147,7 @@ int main(int argc, char** argv)
     for (int t = 0; t < 3; t++) th[t] = CreateThread(NULL, 0, asks, (LPVOID)(uintptr_t)t, 0, NULL);
     WaitForMultipleObjects(3, th, TRUE, INFINITE);
     printf("%ld requests, %.0f MB compared in %.1f s, %ld wrong, %ld left to the game's code; writes begun %ld, ended %ld; helped %llu, failed %llu\n",
-           s_done, (double)s_bytes / 1e6, (GetTickCount() - t0) / 1e3, s_wrong, s_original, s_begun, s_ended, s_slots[4], s_slots[6]);
+           (long)s_done, (double)s_bytes / 1e6, (GetTickCount() - t0) / 1e3, (long)s_wrong, (long)s_original, (long)s_begun, (long)s_ended, (unsigned long long)s_slots[4], (unsigned long long)s_slots[6]);
     /* a table that was changed: the game's code */
     const LONG before = s_original;
     const uint32_t op = 0x20000, req = op + 0x100;
@@ -148,6 +164,6 @@ int main(int argc, char** argv)
         vm_base[a->table + 30 * 5 + 24] ^= 1;
     }
     bad = s_original - before != s_paths;
-    printf("changed tables: %ld of %d left to the game's code\n", s_original - before, s_paths);
-    return s_wrong || bad || s_begun != s_ended;
+    printf("changed tables: %ld of %d left to the game's code\n", (long)(s_original - before), s_paths);
+    return s_wrong || bad || s_begun != s_ended || !s_slots[4] || s_slots[6];      /* (helpers were there, no request failed) */
 }

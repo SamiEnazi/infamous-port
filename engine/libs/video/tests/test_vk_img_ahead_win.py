@@ -22,7 +22,7 @@ def px_header(path):
             sys.exit("%s: %d one-line definitions of %s" % (f, len(m), name))
         out.append(m[0])
     with open(path, "w", encoding="utf-8") as fh:
-        fh.write("\n".join(out) + "\n")
+        fh.write("#define VK_RES_ONE 720u\n" + "\n".join(out) + "\n")
 
 
 def main():
