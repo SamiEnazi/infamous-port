@@ -246,4 +246,10 @@ loop on the RSX core made them more frequent.
   between two frames once the title has said its new width (`ps3_aspect_game_set`). Without `ps3_aspect_live()`, or with
   `PS3RECOMP_RES_LIVE=0`, the shape is the start's. Log: `[aspect] the window is ...`, then `[live] ... rebuilding`, `[engine] aspect: ...`.
 
+- Wayland (2026-12-30): a surface has no size of its own there, so no driver calls a swapchain out of date when the window changes (a
+  tiling compositor's tile, then full screen). The compositor stretched the old one over the window. The window's thread hands
+  `SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED` to the presenting thread, which makes the swapchain again, and the first swapchain waits for
+  `SDL_SyncWindow`. The upscaler's output is also remade for a window of the same shape and another size, on every system.
+  Log: `window: now ... pixels`, `window: swapchain ..., the picture ... at ...`.
+
 Compiled and tried in small programs; not played.

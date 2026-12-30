@@ -841,13 +841,15 @@ int pc_city_cull_vk_init(const struct pc_city_cull_vk_dev* d)
     C.steps3 = a_switch("PS3_PC_CITY_CULL3", 1) != 0; C.pyr_less = a_switch("PS3_PC_CITY_PYR", 1) != 0; C.one = a_switch("PS3_PC_CITY_ONECULL", 1);
     if (C.one < 0 || C.one > 3) C.one = 1;
     C.ready = 1;
-    C.gpu = pc_city_cull_mode() == 2 && gpu_init(&pr.limits) == 0;
+    const char* const asked = getenv("PS3_PC_CITY_CULL");
+    const int by_cpu = d->by_cpu && !(asked && *asked);
+    C.gpu = pc_city_cull_mode() == 2 && !by_cpu && gpu_init(&pr.limits) == 0;
     if (C.gpu) CLOG("a cull takes %d steps (PS3_PC_CITY_CULL3), the pyramid %s (PS3_PC_CITY_PYR), a picture's further marks: %s (PS3_PC_CITY_ONECULL)\n", C.steps3 ? 3 : 5, C.pyr_less ? "gathers" : "as before",
                     C.one == 1 ? "the first one's cull, what is in the view" : C.one == 2 ? "the first one's cull, without what its pyramid hides" : C.one == 3 ? "a cull each, compared" : "a cull each");
     city_cull_gen_start(!C.gpu);
-    CLOG("on: %s culls, %s (PS3_PC_CITY_CULL)\n", C.gpu ? "the GPU" : "the CPU",
-         C.gpu ? (qdiic ? "indirect draws with a count from the GPU" : "indirect draws, unused ones empty (no VK_KHR_draw_indirect_count)")
-               : (d->multi_draw ? "indirect draws" : "one draw call per object"));
+    CLOG("on: %s culls, %s (PS3_PC_CITY_CULL%s)\n", C.gpu ? "the GPU" : "the CPU",
+         C.gpu ? (qdiic ? "indirect draws with a count from the GPU" : "indirect draws, unused ones empty (no VK_KHR_draw_indirect_count, or PS3_VK_INDIRECT_COUNT)")
+               : (d->multi_draw ? "indirect draws" : "one draw call per object"), by_cpu ? " unset: so with Intel's own driver" : "");
     return 0;
 }
 
@@ -1241,7 +1243,7 @@ int pc_city_cull_vk_cull(const struct pc_city_cull_rec* r, const struct city_cul
         if (k < 4) bar(r->cmd, ST_CS, VK_ACCESS_SHADER_WRITE_BIT, ST_CS, AC_RW);
     }
     const int count = C.sm.on == 1 && C.rb.buf && city_view_place(v) == v->pass, check = C.one == 3 && round == 2u && !picture;
-    if (!C.steps3 || !r->full_behind || count || check)
+    if (!C.steps3 || !r->full_behind || count || check || !qdiic)       /* (without a count: the careful way, for a driver that is not trusted) */
         bar(r->cmd, ST_CS, VK_ACCESS_SHADER_WRITE_BIT, ST_DRAW | ST_TR, VK_ACCESS_INDIRECT_COMMAND_READ_BIT | VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_TRANSFER_READ_BIT);
     C.last.t = t; C.last.buf = C.out.buf; C.last.cmd = 0; C.last.vis = out_vis(); C.last.cnt = out_cnt(); C.last.vis_bytes = (VkDeviceSize)C.cap_slot * 4u;
     if (one && round != 1u) { C.first.on = 1; C.first.serial = r->serial; C.first.stamp = t->stamp; C.first.depth = r->depth; C.first.P = plain; }

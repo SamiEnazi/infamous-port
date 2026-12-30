@@ -127,7 +127,7 @@ int  pc_city_on(void);                  /* PS3_PC_CITY (default 1; the first gam
 int  pc_city_level(void);               /* the first game's steps of it (ps3emu/pc_city_inf1.h); the second game: 0 or PC_CITY_LEVEL_ALL */
 #define PC_CITY_LEVEL_ALL 3
 /* (first game) single parts of it can be turned off by letters behind the value, PS3_PC_CITY=3-ag: a = textures the game moves or
- * swaps, g = the place behind the picture's group 3, l = lights of a class's own. 1 = on */
+ * swaps, g = the place behind the picture's group 3, l = lights of a class's own, f = the far districts. 1 = on */
 int  pc_city_part(char letter);
 int  pc_city_keep(void);                /* PS3_PC_CITY_KEEP (default 0 for now): what was made for a piece of the city stays, by what is in its file, when the
                                          * game unloads it (KEEPING below). 0 = as before: made again each time */

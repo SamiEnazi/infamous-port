@@ -351,9 +351,13 @@ static void draw_row(int i, const SdRow& r, float k, bool live, double now, unsi
 }
 
 /* ---- beside the list: the selected save ----------------------------------------------------------------------------------- */
+/* Where the panel's lines end: before the place of a scroll bar, whether one is there or not. Were the bar's room used when there
+ * is no bar, the picture (its height comes from its width) and the wrapped texts would change their height with the bar, and a panel
+ * that only just fits would get and lose the bar frame after frame. */
+static float s_side_right;
 static void line_text(const char* label, const char* value)
 {
-    const float x = ImGui::GetContentRegionMax().x - ImGui::CalcTextSize(value).x;
+    const float x = s_side_right - ImGui::CalcTextSize(value).x;
     ImGui::PushStyleColor(ImGuiCol_Text, vk_ov_theme().text_dim);
     ImGui::TextUnformatted(label);
     ImGui::PopStyleColor();
@@ -371,7 +375,7 @@ static void line_of(const char* label, int have, int all, bool left, float k)   
     line_text(label, v);
     if (all <= 0) return;
     const ImVec2 p = ImGui::GetCursorScreenPos();
-    const float w = ImGui::GetContentRegionAvail().x, h = 4.0f * k, q = have >= all ? 1.0f : (float)have / (float)all;
+    const float w = s_side_right - ImGui::GetCursorPosX(), h = 4.0f * k, q = have >= all ? 1.0f : (float)have / (float)all;
     ImDrawList* dl = ImGui::GetWindowDrawList();
     dl->AddRectFilled(p, ImVec2(p.x + w, p.y + h), IM_COL32(255, 255, 255, 26), h * 0.5f);
     if (q > 0.0f) dl->AddRectFilled(p, ImVec2(p.x + w * q, p.y + h), have >= all ? IM_COL32(120, 214, 130, 255) : col_accent(), h * 0.5f);
@@ -379,14 +383,16 @@ static void line_of(const char* label, int have, int all, bool left, float k)   
 }
 static void draw_details(const SdRow& r, float k)
 {
-    const float w = ImGui::GetContentRegionAvail().x, h = w * 9.0f / 16.0f;
+    const float left = ImGui::GetCursorPosX();                   /* the panel's padding, the same at both sides */
+    const float w = ImGui::GetWindowWidth() - 2.0f * left - ImGui::GetStyle().ScrollbarSize, h = w * 9.0f / 16.0f;
+    s_side_right = left + w;
     ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing, ImVec2(ImGui::GetStyle().ItemSpacing.x, 4.0f * k));
     const ImVec2 p = ImGui::GetCursorScreenPos();
     SdMore* const m = more_of(r);
     draw_pic(ImGui::GetWindowDrawList(), r, m, p, ImVec2(p.x + w, p.y + h), k);
     ImGui::Dummy(ImVec2(w, h + 2.0f * k));
     char t[96];
-    ImGui::PushTextWrapPos(0.0f);
+    ImGui::PushTextWrapPos(s_side_right);
     if (r.is_new) ImGui::TextUnformatted("A new save. You can make as many as you like.");
     else {
         VkOvNames own(true);
@@ -403,7 +409,7 @@ static void draw_details(const SdRow& r, float k)
     if (!in) {                                       /* what the game itself wrote about it */
         VkOvNames own(true);
         ImGui::PushStyleColor(ImGuiCol_Text, vk_ov_theme().text_dim);
-        ImGui::PushTextWrapPos(0.0f); ImGui::TextUnformatted(r.detail.c_str()); ImGui::PopTextWrapPos();
+        ImGui::PushTextWrapPos(s_side_right); ImGui::TextUnformatted(r.detail.c_str()); ImGui::PopTextWrapPos();
         ImGui::PopStyleColor();
         ImGui::PopStyleVar();
         return;

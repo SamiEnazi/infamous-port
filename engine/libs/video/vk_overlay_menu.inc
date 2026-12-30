@@ -528,6 +528,10 @@ static void page_display(Rows& R)
                             sfmt("%d%%", s_ui.hudscale),
                             [](float v) { s_ui.hudscale = (int)v; char b[16]; snprintf(b, sizeof b, "%d", s_ui.hudscale); apply_setting(V_HUD_SCALE, b); });
       r.d("The game's meters, minimap and prompts. 100% is the game's own size.").c(0).live(V_HUD_SCALE).off(!have); }
+    if (ps3_setting_applier(kVar[V_HUD_ALPHA]) || s_census)
+        mrow_slider(R, "hudalpha", "HUD opacity", (float)s_ui.hudalpha, 0.0f, 100.0f, 5.0f, sfmt("%d%%", s_ui.hudalpha),
+                    [](float v) { s_ui.hudalpha = (int)(v + 0.5f); char b[16]; snprintf(b, sizeof b, "%d", s_ui.hudalpha); apply_setting(V_HUD_ALPHA, b); })
+            .d("Health, energy and the minimap. 100% is as the game has them, 0% hides them.").c(0).live(V_HUD_ALPHA);
     /* [saves] vk_overlay_quick.inc; the menu closes first: the game runs again */
     { const bool on = quick_on();
       mrow_action(R, "qsnow", "Quick save now", "Save", [] { set_open(0); quick_go(1); }).d("Saves where you are, without a question. The F5 key does the same while you play.").off(!on);
@@ -636,7 +640,7 @@ static float qp_want(int i, int picked)
     const pc_auto_pick& a = auto_pick();
     if (!strcmp(p.id, "res")) return a.q >= 36 ? 3.0f : a.q >= 24 ? 2.0f : a.q >= 18 ? 1.0f : 0.0f;
     if (!strcmp(p.id, "drs")) return a.drs ? 1.0f : 0.0f;
-    if (!strcmp(p.id, "aa") && a.card == QP_ULTRA && !a.msaa) return qp_value(p.id, p.v[QP_HIGH]);
+    if (!strcmp(p.id, "aa") && a.card == QP_ULTRA) return qp_value(p.id, p.v[QP_HIGH]);
     return qp_value(p.id, p.v[p.cpu ? a.cpu : a.card]);
 }
 /* more people and cars than the game has are the player's wish: only Low, which has fewer, ends it */
@@ -1086,6 +1090,13 @@ static void page_controls(Rows& R)
       mrow_choice(R, "trigger", "Trigger effects (DualSense)", vs({ "Off", "Light", "Full" }), s_trig, [](int i) { s_trig = i; apply_setting(V_TRIGGERS, sfmt("%d", i).c_str()); })
           .d("PS5 controller only, by cable or Bluetooth, not through Steam Input. L2 pulses while Cole drains, R2 pushes back. New: tell us how it feels.").c(0).live(V_TRIGGERS); }
     row_game(R, "camspeed");
+    { int ix = 0, iy = 0;                                              /* the camera's stick turned round (PS3_PAD_INVERT, input.toml's invert_right_x / _y) */
+      cellPad_host_stick_invert(&ix, &iy);
+      auto put = [](int x, int y) { char list[16]; cellPad_host_set_stick_invert(x, y, list); extra_set("PS3_PAD_INVERT", list); };
+      mrow_toggle(R, "padinvx", "Invert camera left / right (controller)", ix != 0, [put, iy](bool b) { put(b, iy); })
+          .d("Pushing the right stick right looks left. The game's own options have this, too: both on cancel each other.").c(0).ex("PS3_PAD_INVERT").wh(WH_INSTANT);
+      mrow_toggle(R, "padinvy", "Invert camera up / down (controller)", iy != 0, [put, ix](bool b) { put(ix, b); })
+          .d("Pushing the right stick up looks down. The game's own options have this, too: both on cancel each other.").c(0).ex("PS3_PAD_INVERT").wh(WH_INSTANT); }
     /* [mouse] the mouse camera (cellPad's setters; PS3_MOUSE_* in the file's other lines) */
     { int on = 0, ix = 0, iy = 0;
       float sens = 1.0f;
@@ -1101,6 +1112,9 @@ static void page_controls(Rows& R)
       mrow_slider(R, "sens", "Mouse sensitivity", sens * 100.0f, 10.0f, 500.0f, 10.0f, sfmt("%.0f%%", sens * 100.0f), [ix, iy](float v) {
           cellPad_host_set_mouse_settings(v / 100.0f, ix, iy); char b[16]; snprintf(b, sizeof b, "%.2f", v / 100.0f); extra_set("PS3_MOUSE_SENS", b); })
           .d("Camera speed.").c(0).ex("PS3_MOUSE_SENS").wh(WH_INSTANT);
+      mrow_toggle(R, "invx", "Invert mouse left / right", ix != 0, [sens, iy](bool b) {
+          cellPad_host_set_mouse_settings(sens, b ? 1 : 0, iy); extra_set("PS3_MOUSE_INVERT_X", b ? "1" : "0"); })
+          .d("Moving the mouse right looks left.").c(0).ex("PS3_MOUSE_INVERT_X").wh(WH_INSTANT);
       /* (GitHub #91) input.toml's [mouse] invert_y, live; saved as PS3_MOUSE_INVERT_Y, which wins over input.toml */
       mrow_toggle(R, "invy", "Invert mouse up / down", iy != 0, [sens, ix](bool b) {
           cellPad_host_set_mouse_settings(sens, ix, b ? 1 : 0); extra_set("PS3_MOUSE_INVERT_Y", b ? "1" : "0"); })
@@ -1461,7 +1475,7 @@ static void page_update(Rows& R)
         mrow_action(R, "notes", sfmt("What's new in %s", v.latest[0] ? v.latest : "it"), "Read", [] { s_sub_want = SUB_NOTES; })
             .d(v.title[0] ? std::string(v.title) : std::string("The release notes."));
     mrow_toggle(R, "auto", "Check automatically", s_upd_auto != 0, [](bool on) { s_upd_auto = on ? 1 : 0; extra_set("PS3_UPDATE_CHECK", on ? "1" : "0"); })
-        .d("Looks for a new version at start (at most every 6 hours).").ex("PS3_UPDATE_CHECK").wh(WH_INSTANT);
+        .d("Looks for a new version at start (at most every hour).").ex("PS3_UPDATE_CHECK").wh(WH_INSTANT);
 }
 
 static std::string cheat_brief(const char* help, std::string* status)
@@ -1684,7 +1698,7 @@ static const char* const kMenuExtras[] = {
     "PS3RECOMP_SOFT_SHADOWS", "PS3RECOMP_SSAO", "PS3RECOMP_SSAO_STRENGTH", "PS3RECOMP_LIGHT_DITHER",
     "PS3RECOMP_TONE_SHADOWS", "PS3RECOMP_TONE_MIDTONES", "PS3RECOMP_TONE_HIGHLIGHTS", "PS3RECOMP_CLARITY",
     "PS3RECOMP_FX_RES", "PS3RECOMP_FX_GLOW", "PS3RECOMP_DOF_RES", "PS3_MOUSE_MODE", "PS3_MOUSE_SENS", "PS3_MOUSE_AIM_SENS",
-    "PS3_MOUSE_INVERT_Y", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
+    "PS3_MOUSE_INVERT_X", "PS3_MOUSE_INVERT_Y", "PS3_PAD_INVERT", "PS3_MODS", "PS3_MODS_DUMP", "PS3_UPDATE_CHECK", "PS3RECOMP_SHADOW_RES" };
 
 /* [menu-g] A group's rows (kGroups' `rows`, vk_overlay.cpp): page rows by id, the rest of a page ("*"),
  * headings ("#Advanced"), in the order the group lists them. */

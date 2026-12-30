@@ -2727,3 +2727,7 @@ en: Trophy popup
 zh: 奖杯弹窗
 en: The sign when you earn a trophy. The Trophies page has them all either way.
 zh: 获得奖杯时出现的提示。无论开关，奖杯页面都会列出全部奖杯。
+en: HUD opacity
+zh: HUD 不透明度
+en: Health, energy and the minimap. 100% is as the game has them, 0% hides them.
+zh: 生命、能量和小地图。100% 为游戏原样，0% 则隐藏。

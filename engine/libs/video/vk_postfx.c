@@ -1079,7 +1079,7 @@ static struct {
     } at[PFX_VSETS];
 } V;
 /* the picture's row */
-static int pfx_vset(VkImageView view, uint32_t serial)
+static int pfx_vset_row(VkImageView view, uint32_t serial)
 {
     int old = 0;
     V.n++;
@@ -1091,6 +1091,14 @@ static int pfx_vset(VkImageView view, uint32_t serial)
     pfx_write_set(V.at[old].one, view, P.linear, NULL, P.linear, NULL, P.linear);
     V.at[old].view = view; V.at[old].serial = serial; V.at[old].used = V.n; V.at[old].weights = VK_NULL_HANDLE;
     return old;
+}
+static int pfx_vset(VkImageView view, uint32_t serial)      /* the composite and the present ask, from two threads */
+{
+    static volatile int busy;
+    while (__atomic_exchange_n(&busy, 1, __ATOMIC_ACQUIRE)) {}
+    const int k = pfx_vset_row(view, serial);
+    __atomic_store_n(&busy, 0, __ATOMIC_RELEASE);
+    return k;
 }
 static VkDescriptorSet pfx_vset_blend(int k)
 {
@@ -1171,10 +1179,14 @@ static struct {
     VkPipeline    pipe[PS_COUNT];
     unsigned char failed[PS_COUNT];
     struct { VkImage img; VkImageView view; VkFramebuffer fb; uint32_t w, h; } at[PFX_WIN_MAX];
-    VkImage       img;                     /* this call's picture (vk_postfx_apply_window); NULL = none */
+} W;
+/* This call's picture (vk_postfx_apply_window). Each thread has its own: while the recording thread makes one frame's present, the
+ * other one may record the next frame's chain at the composite, and that must not land in the window's picture. */
+static __thread struct {
+    VkImage       img;                     /* NULL = none */
     uint32_t      idx, w, h;
     int           done;                    /* this call's last pass went into it */
-} W;
+} WP;
 static void pfx_win_views_free(void)
 {
     for (int k = 0; k < PFX_WIN_MAX; k++) {
@@ -1198,7 +1210,7 @@ void vk_postfx_swapchain(VkFormat fmt, int color_ok)
 /* the framebuffer of this call's picture; NULL = the copy */
 static VkFramebuffer pfx_win_fb(void)
 {
-    if (W.idx >= PFX_WIN_MAX || W.fmt == VK_FORMAT_UNDEFINED) return VK_NULL_HANDLE;
+    if (WP.idx >= PFX_WIN_MAX || W.fmt == VK_FORMAT_UNDEFINED) return VK_NULL_HANDLE;
     if (W.rp && W.rp_fmt != W.fmt) { qvkDeviceWaitIdle(P.dev); pfx_win_views_free(); pfx_win_pipes_free(); }
     if (!W.rp) {
         VkAttachmentDescription att = {
@@ -1217,32 +1229,32 @@ static VkFramebuffer pfx_win_fb(void)
         }
         W.rp_fmt = W.fmt;
     }
-    if (W.at[W.idx].fb && W.at[W.idx].img == W.img && W.at[W.idx].w == W.w && W.at[W.idx].h == W.h) return W.at[W.idx].fb;
-    if (W.at[W.idx].view) { qvkDeviceWaitIdle(P.dev); pfx_win_views_free(); }
+    if (W.at[WP.idx].fb && W.at[WP.idx].img == WP.img && W.at[WP.idx].w == WP.w && W.at[WP.idx].h == WP.h) return W.at[WP.idx].fb;
+    if (W.at[WP.idx].view) { qvkDeviceWaitIdle(P.dev); pfx_win_views_free(); }
     VkImageViewCreateInfo vci = {
-        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = W.img,
+        .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, .image = WP.img,
         .viewType = VK_IMAGE_VIEW_TYPE_2D, .format = W.fmt,
         .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
-    if (qvkCreateImageView(P.dev, &vci, NULL, &W.at[W.idx].view) != VK_SUCCESS) {
-        W.at[W.idx].view = VK_NULL_HANDLE; W.fmt = VK_FORMAT_UNDEFINED;
+    if (qvkCreateImageView(P.dev, &vci, NULL, &W.at[WP.idx].view) != VK_SUCCESS) {
+        W.at[WP.idx].view = VK_NULL_HANDLE; W.fmt = VK_FORMAT_UNDEFINED;
         return VK_NULL_HANDLE;
     }
     VkFramebufferCreateInfo fci = { .sType = VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO,
-                                    .renderPass = W.rp, .attachmentCount = 1, .pAttachments = &W.at[W.idx].view,
-                                    .width = W.w, .height = W.h, .layers = 1 };
-    if (qvkCreateFramebuffer(P.dev, &fci, NULL, &W.at[W.idx].fb) != VK_SUCCESS) {
-        W.at[W.idx].fb = VK_NULL_HANDLE; W.fmt = VK_FORMAT_UNDEFINED;
+                                    .renderPass = W.rp, .attachmentCount = 1, .pAttachments = &W.at[WP.idx].view,
+                                    .width = WP.w, .height = WP.h, .layers = 1 };
+    if (qvkCreateFramebuffer(P.dev, &fci, NULL, &W.at[WP.idx].fb) != VK_SUCCESS) {
+        W.at[WP.idx].fb = VK_NULL_HANDLE; W.fmt = VK_FORMAT_UNDEFINED;
         return VK_NULL_HANDLE;
     }
-    W.at[W.idx].img = W.img; W.at[W.idx].w = W.w; W.at[W.idx].h = W.h;
-    return W.at[W.idx].fb;
+    W.at[WP.idx].img = WP.img; W.at[WP.idx].w = WP.w; W.at[WP.idx].h = WP.h;
+    return W.at[WP.idx].fb;
 }
 /* The chain's last pass: into the window's picture when this call has one of its size, else into `dst` as any other. */
 static void pfx_last(VkCommandBuffer cmd, int which, const pfx_image* dst, VkDescriptorSet set, const pfx_pc* pc)
 {
     VkFramebuffer fb = VK_NULL_HANDLE;
     VkPipeline pipe = VK_NULL_HANDLE;
-    if (W.img && W.w == dst->w && W.h == dst->h && (fb = pfx_win_fb()) != VK_NULL_HANDLE)
+    if (WP.img && WP.w == dst->w && WP.h == dst->h && (fb = pfx_win_fb()) != VK_NULL_HANDLE)
         pipe = pfx_pipe_make(which, W.rp, &W.pipe[which], &W.failed[which]);
     if (!pipe) { pfx_pass(cmd, which, P.rp_rgba8, dst, set, pc); return; }
     /* pfx_barrier and the picture's change of layout in one call; what it held is not needed (UNDEFINED) */
@@ -1254,11 +1266,11 @@ static void pfx_last(VkCommandBuffer cmd, int which, const pfx_image* dst, VkDes
         .srcAccessMask = 0, .dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
         .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED, .newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-        .image = W.img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+        .image = WP.img, .subresourceRange = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
     qvkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                           0, 1, &mb, 0, NULL, 1, &ib);
-    pfx_draw(cmd, pipe, W.rp, fb, W.w, W.h, set, pc);
-    W.done = 1;
+    pfx_draw(cmd, pipe, W.rp, fb, WP.w, WP.h, set, pc);
+    WP.done = 1;
 }
 
 /* ---- the backend's hooks ----------------------------------------------- */
@@ -1584,9 +1596,7 @@ static int pfx_down_target(VkCommandBuffer cmd, uint32_t w, uint32_t h)
     return 0;
 }
 
-/* The window-sized output, and with 
-eed_up the FSR intermediate (EASU out,
- * RCAS in) and its set. */
+/* The window-sized output, and with need_up the FSR intermediate (EASU out, RCAS in) and its set. */
 static int pfx_out_target(VkCommandBuffer cmd, uint32_t w, uint32_t h, int need_up)
 {
     if (P.out.img && (P.out.w != w || P.out.h != h)) {
@@ -1898,12 +1908,14 @@ static int vk_postfx_scale(VkCommandBuffer cmd, VkImageView src_view, uint32_t w
         const pfx_pc dc = { { r0, r1, (float)dst_w, (float)dst_h }, { (float)w, (float)h, (float)nx, (float)ny } };
         pfx_last(cmd, PS_DOWN, &P.out, ds, &dc);
     }
-    if (!W.done) pfx_barrier(cmd);
+    if (!WP.done) pfx_barrier(cmd);
     *out = P.out.img; *out_w = dst_w; *out_h = dst_h;
     return 1;
 }
 
-static int s_in_split;   /* [up] inside vk_postfx_apply_split (one thread at a time: the backend's recorder) */
+/* [up] inside vk_postfx_apply_split, on this thread. (It was one flag for all: a present that the recording thread made just then took
+ * itself for the composite and ran the whole chain once more, over the other thread's pictures.) */
+static __thread int s_in_split;
 int vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint32_t w, uint32_t h,
                     uint32_t dst_w, uint32_t dst_h, VkImage* out, uint32_t* out_w, uint32_t* out_h)
 {
@@ -2023,7 +2035,7 @@ int vk_postfx_apply(VkCommandBuffer cmd, VkImage src, VkImageView src_view, uint
         pfx_last(cmd, PS_CAS, &P.out, P.ds[from_aa ? DS_CAS_AA : DS_CAS_SRC], &cp);
         cur = P.out.img;
     }
-    if (!W.done) pfx_barrier(cmd);       /* for the copy; the window's picture has its own barrier behind it */
+    if (!WP.done) pfx_barrier(cmd);       /* for the copy; the window's picture has its own barrier behind it */
     if (P.prof) {
         qvkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, P.qp, 2u * P.qframe + 1u);
         P.qused[P.qframe] = 1;
@@ -2044,10 +2056,10 @@ int vk_postfx_apply_window(VkCommandBuffer cmd, VkImage src, VkImageView src_vie
         on = !(e && e[0] == '0');
         PFX_LOG("the last pass straight into the window's picture: %s (PS3_VK_DIRECT_OUT)\n", on ? "on" : "off");
     }
-    if (on) { W.img = win; W.idx = idx; W.w = dst_w; W.h = dst_h; }
+    if (on) { WP.img = win; WP.idx = idx; WP.w = dst_w; WP.h = dst_h; }
     int r = vk_postfx_apply(cmd, src, src_view, w, h, dst_w, dst_h, out, out_w, out_h);
-    if (r && W.done) r = 2;
-    W.done = 0; W.img = VK_NULL_HANDLE;
+    if (r && WP.done) r = 2;
+    WP.done = 0; WP.img = VK_NULL_HANDLE;
     return r;
 }
 /* [up] (GitHub #152 / #154) RCAS on the output of DLSS / FSR 3 / FSR 2, at the window's size, by the

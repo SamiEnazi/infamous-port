@@ -97,8 +97,9 @@ bool body_update_bounds(ppu_context* c)
     c->gpr[3] = owner;
     call(c, method(owner, 0xC8), 0x002046E4);                    /* the owner may change the bounds */
     g_rehearsal = rehearsal;
-    if (UNLIKELY(rehearsal != 0)) return true;
-    c->gpr[3] = load32(load32(toc - (kToc - 0x007842FC)) - (0x0076F808 - 0x00767834));
+    const Addr world = load32(load32(toc - (kToc - 0x007842FC)) - (0x0076F808 - 0x00767834));
+    if (UNLIKELY(rehearsal != 0)) { rehearsal->note(world, self); return true; }     /* (the check compares which touch world is told) */
+    c->gpr[3] = world;
     c->gpr[4] = self;
     callFunction(c, func_002075F0, 0x002046F4);
     c->gpr[3] = self;

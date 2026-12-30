@@ -52,6 +52,7 @@ static void vk_city_forget(void)
 static void vk_city_pass(void)
 {
     vk_barrier_all();
+    if (s_ct.ms) vk_ms_ready(s_ct.n, s_ct.rp, 0);                  /* [aa] the twins in the pass's layouts */
     for (u32 i = 0; i <= s_ct.n; i++) { const u32 a = i < s_ct.n ? s_eng_bound.rt[i] : s_ct.depth; if (a && a < VK_HZ_N) s_hz_ws[a] = s_hz_ep; }
     VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO, .renderPass = s_ct.rp, .framebuffer = s_ct.fb,
                                   .renderArea = { { 0, 0 }, { s_ct.r.w, s_ct.r.h } } };
@@ -123,7 +124,7 @@ static const char* vk_city_try(const struct city_cull_view* v)
         static const rsx_be_render_state all = { .color_mask = ~0u, .depth_test = 1, .depth_write = 1, .stencil_enable = 1, .s_write_mask = 0xFFu };
         vk_ms_note_1x(&all, n, zo, w, h);
     }
-    s_ct.rp = s_ct.ms ? vk_ms_render_pass(n) : vk_eng_render_pass(n);
+    s_ct.rp = s_ct.ms ? vk_ms_draw_pass(n, 0) : vk_eng_render_pass(n);
     s_ct.fb = s_ct.ms ? vk_ms_framebuffer(s_ct.rp, s_eng_bound.rt, n, zo, s_eng_bound.depth, w, h)
                       : vk_eng_framebuffer(s_ct.rp, s_eng_bound.rt, n, zo->im.view, s_eng_bound.depth, w, h);
     if (!s_ct.rp || !s_ct.fb) return "no render pass";

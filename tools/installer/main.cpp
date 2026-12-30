@@ -74,6 +74,9 @@ static Settings settings;
 static Page page = Page::Install;
 static Work work = Work::Install;        // what the pages Working and Failed are about
 static Script job, check, report, extra; // the long one; the look at the chosen copy; the report; Steam or the shortcuts
+static Script news;                      // tools\update_check.ps1: is there a newer version?
+static std::string newer;                // its name ("v0.2.0"), "": none, or nobody knows
+static bool oldGame;                     // the game in this folder was built with an older version of these files
 static enum { ToSteam, ToClosedSteam, Shortcuts } extraIs;
 static std::string python;               // the one that comes with the download ("": there is none)
 static bool canShortcut;                 // tools\shortcut.ps1 is there
@@ -106,6 +109,24 @@ static bool Built()
 {
     const std::string b = root + "\\work\\port\\build\\";
     return IsFile(b + "InfamousRecomp.exe", true) && (IsFile(b + "InfamousGame.dll", true) || IsFile(b + "InfamousGame_v2.dll", true)) && IsFile(root + "\\eboot\\EBOOT.elf", true);
+}
+
+// Somebody unpacked a new zip over the folder: its files are new, the game is still the one from before, and would start without a word. Its engine
+// says so (Setup copies ready\engine as it is). One that was compiled here (engine-from.txt) is never the same.
+static bool IsOldGame()
+{
+    const std::string b = root + "\\work\\port\\build\\", exe = "InfamousRecomp.exe";
+    if (!Built() || !IsFile(root + "\\ready\\engine\\" + exe, true) || IsFile(b + "engine-from.txt")) return false;
+    std::error_code e;
+    if (fs::file_size(fs::u8path(b + exe), e) != fs::file_size(fs::u8path(root + "\\ready\\engine\\" + exe), e)) return !e;
+    std::ifstream one(fs::u8path(b + exe), std::ios::binary), two(fs::u8path(root + "\\ready\\engine\\" + exe), std::ios::binary);
+    std::vector<char> x(1 << 20), y(1 << 20);
+    while (one && two)
+    {
+        one.read(x.data(), (std::streamsize)x.size()); two.read(y.data(), (std::streamsize)y.size());
+        if (one.gcount() != two.gcount() || !std::equal(x.begin(), x.begin() + one.gcount(), y.begin())) return true;
+    }
+    return false;
 }
 
 static bool HasCopy() { return IsFile(root + "\\game\\disc\\PS3_GAME\\PARAM.SFO"); }
@@ -149,6 +170,7 @@ static void ReadPort()
     if (!IsFile(python)) python = root + "\\ready\\python\\python.exe";
     if (!IsFile(python) || !IsFile(root + "\\tools\\steam_shortcut.py")) python.clear();
     canShortcut = IsFile(root + "\\tools\\shortcut.ps1");
+    oldGame = IsOldGame();
 }
 
 // ---------------------------------------------------------------- the player's copy
@@ -215,7 +237,9 @@ static ImVec2 pointer(-1, -1);           // the mouse, in design pixels
 
 enum { IdBurst = 1, IdFolder, IdFile, IdKey, IdOwn, IdStop, IdLog, IdBack, IdReport, IdIssues, IdUpdate, IdAgain, IdReset, IdSaves, IdLogs, IdSteam, IdShortcut, IdRow = 200 };
 
-static void GoHome(const std::string& say) { page = Page::Home; caption = say; settings.Reread(); }
+static std::string NewsLine() { return newer + " is out, and you have " + Version() + ". Press Update, at the top right. It takes some minutes, your saves stay."; }
+
+static void GoHome(const std::string& say) { page = Page::Home; caption = say == Welcome && !newer.empty() ? NewsLine() : say; settings.Reread(); }
 
 static void GoInstall(const std::string& say)
 {
@@ -251,12 +275,43 @@ static void StartInstall()
     Begin(Work::Install, "recomplauncher.ps1", args);
 }
 
+static const char* const OldGame = "The files in this folder are newer than your game. Press Install: it takes some minutes, your saves stay.";
+static void GoBack() { if (Built() && !oldGame) GoHome(Welcome); else GoInstall(oldGame ? OldGame : Intro); }
+
 static void StartUpdate() { if (!job.running) Begin(Work::Update, "update_port.ps1", {}); }
+
+// Beside everything else, and never in the way: offline there is just no news. RecompLauncher and git see to new versions by themselves
+static void LookForNews()
+{
+    if (Version().empty() || Exists(root + "\\recompdata") || Exists(root + "\\.git") || !IsFile(root + "\\tools\\update_check.ps1")) return;
+    std::vector<std::string> args = { "-Root", root };
+    if (("\n" + ReadText(dataFolder + "\\settings.ini")).find("\nPS3_UPDATE_CHECK=0") != std::string::npos) args.push_back("-NoAsk");   // (F2 > Updates: "Check automatically" is off)
+    news.Start(root, "update_check.ps1", args);
+}
+
+static void NewsIsHere()
+{
+    const std::string s = "\n" + ReadText(root + "\\work\\update\\status.txt");   // (engine/libs/video/vk_overlay_update_status.h)
+    const size_t at = s.find("\nlatest=");
+    newer = s.find("\nstate=available\n") == std::string::npos || at == std::string::npos ? "" : s.substr(at + 8, s.find('\n', at + 8) - at - 8);
+    if (!newer.empty() && page == Page::Home && caption == Welcome) caption = NewsLine();
+}
+
+static bool Ask(const char* what, const char* yes, const char* no);
 
 static void StartPlay()
 {
     if (job.running) return;
     if (GameWindowIsUp()) { caption = "The game is already open."; return; }
+    // once for every new version, not at every start: whoever wants to stay with theirs is left in peace
+    const std::string asked = dataFolder + "\\asked-for-update.txt";
+    if (!newer.empty() && page == Page::Home && ReadText(asked) != newer)
+    {
+        std::error_code e;
+        fs::create_directories(fs::u8path(dataFolder), e);
+        { std::ofstream f(fs::u8path(asked), std::ios::binary); f << newer; }
+        if (Ask((newer + " is out, and you have " + Version() + ".\n\nUpdate first? It takes some minutes. Your saves and settings stay.").c_str(), "Update", "Play")) { StartUpdate(); return; }
+    }
     page = Page::Home;
     caption = "Here we go! Starting the game...";
     gameUp = false;
@@ -394,6 +449,7 @@ static bool FollowWork()
         }
     }
     if (extra.running && extra.Poll()) { changed = true; if (!extra.running) ExtraDone(); }
+    if (news.running && news.Poll() && !news.running) { changed = true; NewsIsHere(); }
     if (!job.running) return changed;
     if (work == Work::Play && !gameUp && GameWindowIsUp()) { gameUp = true; SDL_HideWindow(window); }   // it comes back when the game stops with an error
     changed = job.Poll() || changed;
@@ -609,7 +665,7 @@ static void InstallPage()
         Text(FontBody, 13.5f, x, t + timeH + 5, full ? RedInk : Ink, space, wide);
         y += 13 + timeH + spaceH + 38 + 16;
     }
-    if (Built() && y < BaseH - 20 && Link(IdBack, PageX, BaseH - 24, "Back")) GoHome(Welcome);
+    if (Built() && !oldGame && y < BaseH - 20 && Link(IdBack, PageX, BaseH - 24, "Back")) GoHome(Welcome);
 }
 
 static void WorkingPage()
@@ -682,7 +738,7 @@ static void FailedPage()
     if (!reportSays.empty()) y += 8 + Text(FontBody, 13.5f, PageX, y, GreenInk, reportSays, PageW);
     else if (!game && !key) y += 8 + Text(FontBody, 13.5f, PageX, y, Muted, "The report is a zip with the logs, without your name and folders. Nothing is sent by itself.", PageW);
     if (!reportSays.empty()) { if (Link(IdIssues, PageX, y, "Open the port's page for reports")) OpenPage("https://github.com/" + launcher["repo"].s + "/issues"); y += 26; }
-    if (Link(IdBack, PageX, BaseH - 24, "Back")) { if (Built()) GoHome(Welcome); else GoInstall(Intro); }
+    if (Link(IdBack, PageX, BaseH - 24, "Back")) GoBack();
 }
 
 static void UpdatePage()
@@ -692,7 +748,7 @@ static void UpdatePage()
                              "That takes some minutes. Your saves and settings are not touched.";
     const float h = TextSize(FontBody, 15, text, PageW - 36).y;
     Text(FontBody, 15, PageX + 18, Panel(92, h + 44, "WHAT IT DOES"), Ink, text, PageW - 36);
-    if (Link(IdBack, PageX, BaseH - 24, "Back")) { if (Built()) GoHome(Welcome); else GoInstall(Intro); }
+    if (Link(IdBack, PageX, BaseH - 24, "Back")) GoBack();
 }
 
 static void BrokenPage()
@@ -710,8 +766,15 @@ static void HomePage()
 {
     Heading("Settings");
     const float again = PageX + PageW - TextSize(FontBody, 13.5f, "Install again").x, up = again - 24 - TextSize(FontBody, 13.5f, "Update").x;
-    if (Link(IdUpdate, up, 50, "Update")) { page = Page::Update; caption = "Your saves, settings and controls stay."; }
-    if (Link(IdAgain, again, 50, "Install again")) { GoInstall("Builds the game again. Your saves and settings stay."); return; }
+    const std::string to = "UPDATE TO " + Upper(newer);
+    const float wide = TextSize(FontHead, 16, to).x + 28;
+    if (newer.empty() ? Link(IdUpdate, up, 50, "Update") : Button(IdUpdate, { again - 24 - wide, 40, wide, 34 }, to.c_str())) { page = Page::Update; caption = "Your saves, settings and controls stay."; }
+    if (Link(IdAgain, again, 50, "Install again"))
+    {
+        if (newer.empty()) GoInstall("Builds " + (Version().empty() ? "the game" : Version()) + " again, not a newer one. Your saves and settings stay.");
+        else { page = Page::Update; caption = "Install again would only build " + Version() + " once more. Press Update to get " + newer + "."; }
+        return;
+    }
     float y = 84;
     std::string group;
     for (size_t i = 0; i < settings.rows.size(); i++)
@@ -983,6 +1046,8 @@ static void TestPage(const std::string& name)
     if (name == "done") GoHome("Done! Your game is ready. Press Play!");
     if (name == "home") GoHome(Welcome);
     if (name == "again") GoInstall("Builds the game again. Your saves and settings stay.");
+    if (name == "news") { newer = "v0.2.0"; GoHome(Welcome); }
+    if (name == "old") GoInstall(OldGame);
     if (name == "update") { page = Page::Update; caption = "Your saves, settings and controls stay."; }
     if (name == "readonly") { page = Page::Broken; broken.clear(); }
 }
@@ -1013,7 +1078,7 @@ static void TestInput(const std::string& all)
         if (one.rfind("wait", 0) == 0)
         {
             const Uint64 from = SDL_GetTicks(), most = value.empty() ? 45000 : (Uint64)SDL_atoi(value.c_str());
-            for (; running && SDL_GetTicks() - from < most && (!value.empty() || check.running || report.running || extra.running || job.running); SDL_Delay(30)) FollowWork();
+            for (; running && SDL_GetTicks() - from < most && (!value.empty() || check.running || report.running || extra.running || job.running || news.running); SDL_Delay(30)) FollowWork();
         }
         if (SDL_sscanf(one.c_str(), "%*[a-z]:%f:%f", &x, &y) == 2)
         {
@@ -1037,7 +1102,7 @@ static void TestSay(const std::string& file)
     static const char* const names[] = { "broken", "install", "working", "failed", "home", "update" };
     std::ofstream f(fs::u8path(file), std::ios::binary);
     f << "page: " << names[(int)page] << "\nclosed: " << (running ? "no" : "yes") << "\ncode: " << code << "\nwhy: " << why << "\ncaption: " << caption << "\npick: " << pick << "\nwhat: " << pickWhat
-      << "\nneeds: " << pickNeeds << "\ngood: " << (pickGood ? "yes" : "no") << "\nreport: " << reportSays << "\ndata: " << dataFolder << "\nbroken: " << broken << "\n";
+      << "\nneeds: " << pickNeeds << "\ngood: " << (pickGood ? "yes" : "no") << "\nreport: " << reportSays << "\ndata: " << dataFolder << "\nbroken: " << broken << "\nnewer: " << newer << "\n";
     for (const Control& c : controls) f << "button: " << c.id << "\n";
     for (const std::string& s : job.titles) f << "step: " << s << "\n";
     for (const Setting& s : settings.rows) f << "setting: " << s.label << " = " << settings.Value(s) << "\n";
@@ -1113,8 +1178,10 @@ static int Main(int argc, char** argv)
         FindPick();
         if (!game.empty()) SetPick(game);
         if (update) StartUpdate();
-        else if (Built() && game.empty()) GoHome(updated ? "Up to date. Press Play!" : Welcome);
+        else if (Built() && !oldGame && game.empty()) GoHome(updated ? "Up to date. Press Play!" : Welcome);
         else if (updated) caption = "The new version is here. Press Install.";
+        else if (oldGame && game.empty()) caption = OldGame;
+        LookForNews();
     }
 
     int result = 0;
@@ -1139,7 +1206,7 @@ static int Main(int argc, char** argv)
     {
         // a still page waits for something to happen; only the bar of a long work moves by itself
         SDL_Event event;
-        if (SDL_WaitEventTimeout(&event, page == Page::Working ? 33 : check.running ? 60 : job.running || report.running || extra.running ? 250 : 1000))
+        if (SDL_WaitEventTimeout(&event, page == Page::Working ? 33 : check.running ? 60 : job.running || report.running || extra.running || news.running ? 250 : 1000))
             do OnEvent(event); while (SDL_PollEvent(&event));
         const Uint64 now = SDL_GetTicks();
         const float dt = std::min(0.1f, (float)(now - last) / 1000.0f);
@@ -1147,7 +1214,7 @@ static int Main(int argc, char** argv)
         FollowWork();
         if (running && !(gameUp && job.running)) Show(dt);
     }
-    job.Stop(); check.Stop(); report.Stop(); extra.Stop();
+    job.Stop(); check.Stop(); report.Stop(); extra.Stop(); news.Stop();
     RenderSdl_Shutdown();
     ImGui::DestroyContext();
     if (picture) SDL_DestroyTexture(picture);

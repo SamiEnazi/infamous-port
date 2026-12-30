@@ -214,7 +214,7 @@ class Check(Case):
         s = self.status()
         self.assertEqual((s["state"], s["installed"], s["latest"], s["title"], s["published"], s["notes"]),
                          ("available", "v0.1.0", "v0.2.0", "Version 0.2.0", "2027-01-02", ["New", "- Faster here", "", "x"]))
-        self.assertEqual((self.status()["state"], GitHub.asked), ("available", 1))                      # not again within 6 hours
+        self.assertEqual((self.status()["state"], GitHub.asked), ("available", 1))                      # not again within the hour
         self.assertEqual((self.status("--force")["state"], GitHub.asked, GitHub.same), ("available", 2, 1))
         GitHub.code, GitHub.headers_too = 403, {"X-RateLimit-Reset": str(int(time.time()) + 1000)}
         s = self.status("--force")

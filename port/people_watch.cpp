@@ -24,6 +24,16 @@
  *   waits    a body that the touch pass (20AB18) has marked at +0xB2 and not put into its list is never told of a touch again. The list is on that function's
  *            stack: how long it was cannot be read afterwards, so the marks that are left are counted, once a minute
  *   weighs   everybody is made with a weight of -1500. Another one without being lifted or made light comes from the game's data or scripts
+ *   goes down   the hero, in every frame in which he falls faster than 3 m/s without ground under him. Lines: after 3 and 10 s of it, when he is ten metres
+ *            under the lowest ground he ever stood on, when he went down through a thing of a car's size, and how such a fall ended. The second line of
+ *            each says which of these it was:
+ *              the part of the city he stood over, or is over, has another state than 2          its ground was not loaded, or taken away under him
+ *              the thing he stood on is not in the touch world, or its box is elsewhere          the same, for one thing
+ *              boxes that overlap his, and no pair of the two                                    the pass that sorts the boxes (0020A930) lost it
+ *              a pair, and nothing touched                                                       the test of the surfaces (002AF2F8, 0011F230) found nothing
+ *              touched, and he falls on                                                          what comes after it
+ *              his own box is not where he is                                                    his body does not follow him
+ *            (Things that move get new boxes after the sorting: a few ends out of order, or one look without a pair, mean nothing.)
  * Only reads. PS3_PEOPLE_WATCH=0: not at all, 2: a line about everybody near him every second as well,
  * and the hero's held animations from 3 on.
  */
@@ -65,7 +75,8 @@ float number(uint32_t a) { const uint32_t v = word(a); float f; memcpy(&f, &v, 4
 struct Seen { uint32_t walk; float x, y, z, held, since; bool hangs, told, flew, wasDead; float lx, ly, lz, ground; uint32_t weighed; };        /* held: seconds over nothing; the place where that began */
 std::unordered_map<uint32_t, Seen> s_seen;
 struct { uint32_t people, hung, dead, through, up, thrown; float longest; int held; uint32_t fell, frozen, weigh, weighName; float fall, weight; int weighClass; } s_count;
-struct { bool stood; float x, y, z, ground, since, was; uint32_t entry[4]; } s_hero;       /* where he last stood on something, how long ago; was: his height a look ago */
+struct Part { int number, state; };                              /* of the city */
+struct { bool stood; float x, y, z, ground, since, was; uint32_t entry[4], name, cls; Part part; } s_hero;       /* where he last stood on something, how long ago; was: his height a look ago */
 ppu_hook_fn s_before;
 int s_mode = 1, s_lines;
 uint32_t s_walk, s_minute = 1;                                   /* s_minute: which summary comes next */
@@ -408,7 +419,6 @@ void takes(ppu_context* c, ppu_hook_body body)
 }
 
 /* the part of the city somebody is over, as the game looks it up (12CA88; 64 bytes each at +0x100 of the parts, +0x18 the state) */
-struct Part { int number, state; };
 Part partUnder(ppu_context* c, uint32_t who)
 {
     const ppu_context keep = *c;
@@ -425,6 +435,179 @@ Part partUnder(ppu_context* c, uint32_t who)
     return p;
 }
 
+/* ---- the hero goes down ---------------------------------------------------------------------------------------- */
+
+/* The touch world and a body in it (natives/main/touch_pairs.cpp): the box is {least, greatest} at +0 and +16 */
+enum : uint32_t { AXES = 0xDC, BODIES = 0x11C, NEXT_BODY = 0x88, OWNER = 0xA8, PAIRS = 0xAC, ENDS = 0x70, SURFACES = 0x80, NEXT_SURFACE = 0x94, SHAPE = 0xA0 };
+constexpr float kFalls = 300.0f, kLookEvery = 0.05f;              /* cm/s; s */
+constexpr int kMostDowns = 30, kPassed = 6;
+
+struct Passed { uint32_t body, name, cls; int looks, paired, touched; float bottom, top; bool through; };
+struct {
+    bool goes;
+    float seconds, look, worst, x, y, z;                         /* where it began */
+    float wasX, wasY, wasZ;                                      /* a frame ago */
+    int lines, times, n;
+    bool below;
+    Passed by[kPassed];
+} s_down;
+struct { uint32_t falls, through; float longest; } s_downs;      /* of this minute */
+float s_lowest = 1e9f;                                           /* the lowest ground he ever stood on */
+int s_downLines;
+
+/* the pair of two bodies, or 0; all: how many the first one has */
+uint32_t pairOf(uint32_t own, uint32_t other, int* all)
+{
+    uint32_t found = 0;
+    int n = 0;
+    for (uint32_t p = word(own + PAIRS); address(p) && n < 512; p = word(p), n++) if (word(p + 8) == other) found = word(p + 4);
+    if (all) *all = n;
+    return found;
+}
+bool standable(uint32_t body)
+{
+    uint32_t s = word(body + SURFACES);
+    for (int n = 0; address(s) && n < 64; n++, s = word(s + NEXT_SURFACE)) if (word(word(s + SHAPE) + 0x60) & 1) return true;
+    return false;
+}
+/* twenty times a second while he falls: the things of up to a bus' size that he is at, over or in. Is there a pair, does it touch, and is he through? */
+bool passes(uint32_t who, float x, float y, float z)
+{
+    const uint32_t own = word(who + TOUCHES);
+    bool through = false;
+    int n = 0;
+    for (uint32_t b = word(kTouchWorld + BODIES); address(b) && n < 30000; b = word(b + NEXT_BODY), n++) {
+        const float top = number(b + 24), bottom = number(b + 8), high = top - bottom;
+        if (!(z < top + 200.0f && z > bottom - 250.0f && high > 40.0f && high < 400.0f)) continue;
+        const float x0 = number(b), x1 = number(b + 16), y0 = number(b + 4), y1 = number(b + 20), wide = x1 - x0, deep = y1 - y0;
+        /* its middle: beside something that stands at an angle he is in its box, too */
+        if (!(wide > 100.0f && wide < 1500.0f && deep > 100.0f && deep < 1500.0f && fabsf(x - (x0 + x1) * 0.5f) < wide * 0.3f && fabsf(y - (y0 + y1) * 0.5f) < deep * 0.3f)) continue;
+        Passed* p = nullptr;
+        for (int k = 0; k < s_down.n && !p; k++) if (s_down.by[k].body == b) p = &s_down.by[k];
+        if (!p) {
+            const uint32_t thing = word(b + OWNER), cls = word(word(thing + FORM));
+            if (b == own || s_down.n >= kPassed || !address(thing) || (cls >= FIRST_BODY && cls <= LAST_BODY) || vm_read8(thing + HIDDEN) || word(thing + PARENT) == who || !standable(b)) continue;
+            p = &s_down.by[s_down.n++];
+            *p = Passed{ b, nameOf(thing), cls, 0, 0, 0, bottom, top, false };
+        }
+        p->bottom = bottom; p->top = top;
+        if (z < top) {                                           /* his feet are in it: from here on there has to be a pair */
+            const uint32_t pair = pairOf(own, b, nullptr);
+            p->looks++; p->paired += pair != 0; p->touched += word(pair) != 0;
+        }
+        /* the fall began over it, and now he is deep in its middle */
+        if (s_down.z > top - 50.0f && !p->through && z < top - (high * 0.6f > 70.0f ? high * 0.6f : 70.0f)) p->through = through = true;
+    }
+    return through;
+}
+/* how many ends are less than the one before them, and how many there are */
+int outOfOrder(int* all)
+{
+    int bad = 0;
+    *all = 0;
+    for (uint32_t axis = 0; axis < 3; axis++) {
+        const uint32_t ends = word(kTouchWorld + AXES + 16 * axis), n = word(kTouchWorld + AXES + 16 * axis + 4);
+        if (!address(ends) || n > 60000) continue;
+        for (uint32_t k = 1; k < n; k++) bad += number(ends + 12 * k + 4) < number(ends + 12 * k - 8);
+        *all += (int)n;
+    }
+    return bad;
+}
+/* how many of a body's six ends are not where it says, or not as its box is */
+int wrongEnds(uint32_t body)
+{
+    int wrong = 0;
+    for (uint32_t axis = 0; axis < 3; axis++)
+        for (uint32_t e = 0; e < 2; e++) {
+            const uint32_t place = vm_read16(body + ENDS + 2 * (2 * axis + e)), ends = word(kTouchWorld + AXES + 16 * axis), at = ends + 12 * place;
+            wrong += !address(ends) || place >= word(kTouchWorld + AXES + 16 * axis + 4) || word(at + 8) != body || vm_read8(at) != e || word(at + 4) != word(body + 16 * e + 4 * axis);
+        }
+    return wrong;
+}
+/* the second line: what the game knows about him, about what he stood on last, and about what he passed */
+void howDown(ppu_context* c, uint32_t who)
+{
+    const float x = number(who + PLACE), y = number(who + PLACE + 4), z = number(who + PLACE + 8);
+    const uint32_t own = word(who + TOUCHES), thing = s_hero.entry[0];
+    char his[200] = "he has no body in the touch world", stood[420] = "never stood on anything", by[640] = "nothing";
+    int pairs = 0, all = 0, n = 0;
+    if (address(own)) {
+        pairOf(own, 0, &pairs);
+        snprintf(his, sizeof his, "his box %.0f %.0f %.0f to %.0f %.0f %.0f, %d of its 6 ends wrong, %d pairs, waits for the pass %d", (double)number(own), (double)number(own + 4), (double)number(own + 8),
+                 (double)number(own + 16), (double)number(own + 20), (double)number(own + 24), wrongEnds(own), pairs, vm_read8(own + 0xB2));
+    }
+    if (address(thing)) {
+        const uint32_t body = word(thing + TOUCHES);
+        const bool there = nameOf(thing) == s_hero.name && word(word(thing + FORM)) == s_hero.cls, known = there && address(body) && word(body + OWNER) == thing;
+        int m = snprintf(stood, sizeof stood, "stood %.1f s ago at %.0f %.0f %.0f on %08X (name %u, class %u, surface %08X), over part %d in state %d then", (double)s_hero.since, (double)s_hero.x, (double)s_hero.y,
+                         (double)s_hero.ground, thing, s_hero.name, s_hero.cls, s_hero.entry[2], s_hero.part.number, s_hero.part.state);
+        const Part& p = s_hero.part;
+        if (p.number >= 0 && p.number < (int)word(kParts + 0x104)) m += snprintf(stood + m, sizeof stood - (size_t)m, ", %d now", (int)word(word(kParts + 0x100) + 64 * (uint32_t)p.number + 0x18));
+        if (!there) snprintf(stood + m, sizeof stood - (size_t)m, "; that thing is GONE");
+        else if (!known) snprintf(stood + m, sizeof stood - (size_t)m, "; that thing has NO body in the touch world");
+        else {
+            const uint32_t pair = address(own) ? pairOf(own, body, nullptr) : 0;
+            snprintf(stood + m, sizeof stood - (size_t)m, "; its box %.0f %.0f %.0f to %.0f %.0f %.0f, %d of its ends wrong, hidden %d, a pair with him %d, touching %d", (double)number(body), (double)number(body + 4),
+                     (double)number(body + 8), (double)number(body + 16), (double)number(body + 20), (double)number(body + 24), wrongEnds(body), vm_read8(thing + HIDDEN), pair != 0, word(pair) != 0);
+        }
+    }
+    for (int k = 0; s_down.goes && k < s_down.n && n < (int)sizeof by - 130; k++) {
+        const Passed& p = s_down.by[k];
+        n += snprintf(by + n, sizeof by - (size_t)n, "%sname %u, class %u, %.0f to %.0f high%s: in it %d looks, a pair in %d, touching in %d", k ? "; " : "", p.name, p.cls, (double)p.bottom, (double)p.top,
+                      p.through ? " (THROUGH)" : "", p.looks, p.paired, p.touched);
+    }
+    const Part under = partUnder(c, who);
+    const int bad = outOfOrder(&all);
+    int bodies;
+    const int waiting = leftWaiting(&bodies);
+    fprintf(stderr, "[port]   his fall: over part %d in state %d (2: loaded) at %.0f %.0f %.0f, %d grounds in his list, frozen %d, let go %d, phase of a fall %d; %s; %s; things he passed: %s; "
+                    "the touch world: %d bodies, %d left waiting, %d of %d ends out of order; frames of %.1f ms, the longest %.1f; tick %u\n",
+            under.number, under.state, (double)x, (double)y, (double)z, (int)word(who + CONTACTS + 4), vm_read8(who + FROZEN), vm_read8(who + LET_GO), phaseOf(fallOf(who)), stood, his, by,
+            bodies, waiting, bad, all, (double)(s_frameLength * 1000.0f), (double)(s_down.worst * 1000.0f), word(kClock + 4));
+}
+
+/* in every frame */
+void heroDown(ppu_context* c, uint32_t who, float dt)
+{
+    const float x = number(who + PLACE), y = number(who + PLACE + 4), z = number(who + PLACE + 8);
+    const float down = (s_down.wasZ - z) / dt, side = hypotf(x - s_down.wasX, y - s_down.wasY) / dt;
+    s_down.wasX = x; s_down.wasY = y; s_down.wasZ = z;
+    if (!std::isfinite(x + y + z)) { s_down.goes = false; return; }
+    const Ground g = groundOf(who, z);
+    const bool stands = g.many && g.under < kHigh, put = fabsf(down) > 12000.0f || side > 12000.0f;
+    if (stands || put || down < kFalls || word(who + PARENT)) {
+        if (s_down.goes && s_down.lines && s_downLines++ < kMostDowns)
+            fprintf(stderr, "[port] the hero's fall is over after %.1f s and %.0f m: %s (name %u, class %u), now at %.0f %.0f %.0f, %.0f cm/s down, health %.0f, frozen %d\n", (double)s_down.seconds, (double)(s_down.z - z) / 100.0,
+                    put ? "he was put elsewhere" : stands ? "he stands on something" : word(who + PARENT) ? "he holds on to something" : "he is slower", stands ? nameOf(word(word(who + CONTACTS))) : 0u,
+                    stands ? word(word(word(word(who + CONTACTS)) + FORM)) : 0u, (double)x, (double)y, (double)z, (double)down, (double)number(who + HEALTH), vm_read8(who + FROZEN));
+        s_down.goes = false;
+        return;
+    }
+    if (!s_down.goes) {
+        s_down.goes = true;
+        s_down.seconds = s_down.look = s_down.worst = 0;
+        s_down.x = x; s_down.y = y; s_down.z = z;
+        s_down.lines = s_down.times = s_down.n = 0;
+        s_down.below = false;
+    }
+    s_down.seconds += dt;
+    s_down.look += dt;
+    if (dt > s_down.worst) s_down.worst = dt;
+    if (s_down.seconds > s_downs.longest) s_downs.longest = s_down.seconds;
+    bool through = false;
+    if (s_down.look >= kLookEvery) { s_down.look = 0; through = passes(who, x, y, z); }
+    const bool below = !s_down.below && z < s_lowest - 1000.0f && s_lowest < 1e8f, still = s_down.times < 2 && s_down.seconds >= (s_down.times ? 10.0f : 3.0f);
+    if (still && !s_down.times++) s_downs.falls++;
+    if (below) s_down.below = true;
+    if (through) s_downs.through++;
+    if (!(through || below || still) || s_downLines >= kMostDowns) return;
+    s_downLines++;
+    s_down.lines++;
+    fprintf(stderr, "[port] the hero %s: for %.1f s now, %.0f m down, %.0f cm/s, from %.0f %.0f %.0f\n", through ? "went down THROUGH a thing" : below ? "is ten metres under the lowest ground he ever stood on" : "falls and falls",
+            (double)s_down.seconds, (double)(s_down.z - z) / 100.0, (double)down, (double)s_down.x, (double)s_down.y, (double)s_down.z);
+    howDown(c, who);
+}
+
 void hero(ppu_context* c, uint32_t who, float dt)
 {
     const float x = number(who + PLACE), y = number(who + PLACE + 4), z = number(who + PLACE + 8);
@@ -437,11 +620,13 @@ void hero(ppu_context* c, uint32_t who, float dt)
     if (s_hero.stood && !word(who + PARENT) && side < 250.0f && s_hero.since < 1.6f && (under || up)) {
         if (under) s_count.through++; else s_count.up++;
         const Part part = partUnder(c, who);
-        if (s_lines++ < kMostLines)
+        if (s_lines++ < kMostLines) {
             fprintf(stderr, "[port] the hero %s: from %.0f %.0f %.0f to %.0f %.0f %.0f in %.2f s. He stood on thing %08X (name %u, class %u), surface %08X; now %d things under him, the nearest %.0f cm; frozen %d, over part %d of the city, state %d\n",
                     under ? "is under what he stood on" : "is suddenly high up", (double)s_hero.x, (double)s_hero.y, (double)s_hero.z, (double)x, (double)y, (double)z, (double)s_hero.since,
                     s_hero.entry[0], address(s_hero.entry[0]) ? nameOf(s_hero.entry[0]) : 0u, word(word(s_hero.entry[0] + FORM)), s_hero.entry[2], g.many, g.many ? (double)g.under : -1.0,
                     vm_read8(who + FROZEN), part.number, part.state);
+            howDown(c, who);
+        }
         s_hero.stood = false;
     }
     s_hero.was = z;
@@ -452,6 +637,10 @@ void hero(ppu_context* c, uint32_t who, float dt)
     s_hero.since = 0;
     s_hero.ground = number(entry + 0x18);
     for (uint32_t i = 0; i < 4; i++) s_hero.entry[i] = word(entry + 4 * i);
+    s_hero.name = nameOf(s_hero.entry[0]);
+    s_hero.cls = word(word(s_hero.entry[0] + FORM));
+    s_hero.part = partUnder(c, who);
+    if (s_hero.ground < s_lowest) s_lowest = s_hero.ground;
 }
 
 void look(ppu_context* c, ppu_hook_body body)
@@ -462,6 +651,7 @@ void look(ppu_context* c, ppu_hook_body body)
     const float frame = (float)(int32_t)(ticks - s_frame) / kTicks;
     s_frame = ticks;
     s_frames += frame > 0;
+    if (frame > 0 && frame < 0.75f && address(him) && !vm_read32(kChanges)) heroDown(c, him, frame); else if (frame) s_down.goes = false;
     if (!s_falls.empty() && frame > 0 && frame < 0.75f && address(him) && !vm_read32(kChanges)) followFalls(frame);
     const float dt = (float)(int32_t)(ticks - s_last) / kTicks;
     if (dt >= 0 && dt < 0.25f) return;
@@ -485,14 +675,15 @@ void look(ppu_context* c, ppu_hook_body body)
     static bool s_said;
     int bodies;
     const int waiting = leftWaiting(&bodies);
-    if (s_count.hung | s_count.through | s_count.up | s_count.thrown | s_count.fell | s_count.frozen | s_count.weigh | (uint32_t)waiting || s_count.fall > 0 || !s_said) {
+    if (s_count.hung | s_count.through | s_count.up | s_count.thrown | s_count.fell | s_count.frozen | s_count.weigh | s_downs.falls | s_downs.through | (uint32_t)waiting || s_count.fall > 0 || !s_said) {
         s_said = s_count.people != 0;
-        fprintf(stderr, "[port] people near him in the last minute: %u, %u of them hung in the air (%u dead ones), the longest %.1f s, %u were thrown up too hard; the hero fell through something %u times, was thrown up %u times; at most %d animations held by one; "
+        fprintf(stderr, "[port] people near him in the last minute: %u, %u of them hung in the air (%u dead ones), the longest %.1f s, %u were thrown up too hard; the hero fell through something %u times, went down through a thing's box %u times, fell for more than 3 s %u times (the longest %.1f s), was thrown up %u times; at most %d animations held by one; "
                         "%u were falling for more than 3 s, the longest %.1f s; %u frozen for more than 3 s; %u weigh something else than -1500 (the first: name %u, class %d, weight %.0f); %d of %d bodies left waiting by the touch pass\n",
-                s_count.people, s_count.hung, s_count.dead, (double)s_count.longest, s_count.thrown, s_count.through, s_count.up, s_count.held,
+                s_count.people, s_count.hung, s_count.dead, (double)s_count.longest, s_count.thrown, s_count.through, s_downs.through, s_downs.falls, (double)s_downs.longest, s_count.up, s_count.held,
                 s_count.fell, (double)s_count.fall, s_count.frozen, s_count.weigh, s_count.weighName, s_count.weighClass, (double)s_count.weight, waiting, bodies);
     }
     s_count = {};
+    s_downs = {};
     s_minute++;
 }
 

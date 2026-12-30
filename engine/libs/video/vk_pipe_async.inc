@@ -297,6 +297,7 @@ static u64 vk_pw_ctx(void)
     h = vk_pw_mix(h, v, sizeof v);
     /* [aa] an MSAA run's recipes are its own (the 1x context stays as it was) */
     if (s_ms.n > 1u) h = vk_pw_mix(h, &s_ms.n, sizeof s_ms.n);
+    if (s_ms.n > 1u && s_ms.own) h = vk_pw_mix(h, &s_ms.own, sizeof s_ms.own);     /* (the programs that read their own target: vk_ms_own_hlsl) */
     return h;
 }
 
@@ -392,14 +393,15 @@ static void vk_pw_count_max(vk_pw_rec* o, const vk_pw_rec* r)   /* o learns what
 
 static int vk_pw_from(const vk_eng_pipe* P, u32 t, u32 k, int neg, vk_pw_rec* r)
 {
-    const u8 need = (u8)(1u | (neg ? 4u : 2u));
+    const int second = vk_fs_second(P->fbf_in, k, neg);
+    const u8 need = (u8)(1u | (second ? 4u : 2u));
     if ((P->key_ok & need) != need) return 0;
     memset(r, 0, sizeof *r);
     r->flags = P->skin ? VK_PW_F_SKIN : 0u;               /* (preload) a skinning twin: its layout (was: no recipe) */
     if (P->skin && s_skb.inst) r->flags |= VK_PW_F_SKINI;  /* (gfx2) */
     if (P->skin && s_skb.pose) r->flags |= VK_PW_F_SKINP;  /* (pc/skin) */
     r->vs = P->key[0];
-    r->fs = P->key[neg ? 2 : 1];
+    r->fs = P->key[second ? 2 : 1];
     r->rs = P->rs;
     r->nslots = P->nslots; r->stride = P->stride; r->rt_count = P->rt_count;
     r->sblend = P->sblend; r->fbf_in = P->fbf_in;
@@ -471,6 +473,7 @@ static void vk_pw_note(const vk_eng_pipe* P, u32 t, u32 k, int neg)
     if (!s_pa.recipes || !s_sc.on) return;
     vk_pw_rec r;
     if (!vk_pw_from(P, t, k, neg, &r)) return;
+    if (P->fbf_in && (k & 4u)) vk_pw_note(P, t, k & 3u, neg);      /* the program of that one is made from this one's: other settings and the shipped list need it */
     const u64 h = vk_pw_hash(&r);
     vk_pw_lock();
     vk_pw_add_locked(&r, h, 1);
@@ -1268,9 +1271,9 @@ static void vk_pw_drop_modules(void)
 #define VK_HV_TEXT (256u * 1024u)                         /* the engine's own text buffers' size */
 extern int ps3_fs_game_shaders(uint8_t** out, uint32_t* size);   /* runtime/ppu/ppu_fs.cpp */
 /* (shader-once) One text to make, and what came of it: st 0 not made, 1 made, 2 its programs are not there; kv/kf/kn the keys
- * of its shaders here (kn: the negative half of a signed blend), form: a skinning twin's in its three texts; tst: its draw twin's texts:
+ * of its shaders here (kn: the negative half of a signed blend; in 1: the program reads its targets as input attachments, and kn is its multisampled form), form: a skinning twin's in its three texts; tst: its draw twin's texts:
  * 0 not asked, 1 being made, 2 made (tv, tf), 3 the rewrite does not know the program. Several recorded recipes may be one job: vk_hv_rec. */
-typedef struct { u8* blob; vk_sc_key vs, fs; vk_sc_key kv, kf, kn, form[3], tv, tf; u64 rank; u32 sbl, fbf, ta, skin; volatile int st, tst; } vk_hv_job;
+typedef struct { u8* blob; vk_sc_key vs, fs; vk_sc_key kv, kf, kn, form[3], tv, tf; u64 rank; u32 sbl, fbf, in, ta, skin; volatile int st, tst; } vk_hv_job;
 typedef struct { vk_sc_key vs, fs; u32 job, xr, other; } vk_hv_rec;   /* a record of shaders.xrc: job + 1; its number; 1 = its values are other ones today */
 static struct {
     int on;
@@ -1418,8 +1421,9 @@ static void vk_hv_one(u32 i, char* buf, u32* spv, char* log, u32 log_size)
     vk_hv_job* const j = &s_hv.job[i];
     char* vs = buf; char* ps = buf + VK_HV_TEXT; char* tmp = buf + 2u * (size_t)VK_HV_TEXT;
     rsx_be_render_state rs;
-    char* fbf = NULL;
+    char *fbf = NULL, *fms = NULL;
     const char* fsrc = ps;
+    int fbf_in = 0;
     u64 tk[2] = { 0, 0 }, tk2[2];                     /* (hitch20) vk_text_ahead.inc */
     u32 info[2] = { 0, 0 };
     const int keep = vk_ta_on() && rsx_eng_text_key(j->blob, s_hv.bsz, tk);
@@ -1428,17 +1432,16 @@ static void vk_hv_one(u32 i, char* buf, u32* spv, char* log, u32 log_size)
         if (r <= 0) { __atomic_add_fetch(r ? &s_hv.bad : &s_hv.noprog, 1ull, __ATOMIC_RELAXED); __atomic_store_n(&j->st, 2, __ATOMIC_RELEASE); return; }
         /* vk_eng_pipeline_create's forms of a framebuffer-fetch program; one it refuses: the engine's fallback
          * (the same text without that pass) */
-        int fbf_in = 0;
+        fbf_in = 0;
         fsrc = ps;
         if (strstr(ps, "SubpassInput<")) {
             u32 mask = 0; u8 att[16];
-            fbf_in = s_ropt.fbf_in != 0;
-            fbf = fbf_in ? vk_res_fbf_bind(ps) : vk_res_fbf_rewrite(ps, &mask, att);
+            fbf = vk_res_fbf_form(ps, &rs, strstr(vs, "sk_pal") != NULL, &fbf_in, &fms, &mask, att);
             if (fbf) fsrc = fbf;
             else if (!no_fbf) continue;
             else { __atomic_add_fetch(&s_hv.bad, 1ull, __ATOMIC_RELAXED); return; }
         }
-        if (fbf_in && strstr(vs, "sk_pal") && !no_fbf) { free(fbf); fbf = NULL; continue; }   /* a skinning twin */
+        if (fbf_in && strstr(vs, "sk_pal") && !no_fbf) { free(fbf); free(fms); fbf = fms = NULL; continue; }   /* a skinning twin */
         break;
     }
     u32 sbl = vk_eng_sblend_lanes(&rs, 1);
@@ -1448,16 +1451,16 @@ static void vk_hv_one(u32 i, char* buf, u32* spv, char* log, u32 log_size)
     vk_sc_key kv, kf, kn = { 0, 0 }, form[3];
     char* twin = NULL;
     if (s_skb.state > 0 && strstr(vs, "sk_pal")) {        /* (pc/skin) vk_eng_pipeline_create's form of a skinning twin */
-        if (!(twin = vk_hv_twin(vs, form))) { free(ps_pos); free(ps_neg); free(fbf); __atomic_add_fetch(&s_hv.bad, 1ull, __ATOMIC_RELAXED); return; }
+        if (!(twin = vk_hv_twin(vs, form))) { free(ps_pos); free(ps_neg); free(fbf); free(fms); __atomic_add_fetch(&s_hv.bad, 1ull, __ATOMIC_RELAXED); return; }
     }
     vk_hv_shader(twin ? twin : vs, RSX_SHADER_STAGE_VERTEX, &kv, spv, log, log_size);
     vk_hv_shader(ps_pos ? ps_pos : fsrc, RSX_SHADER_STAGE_FRAGMENT, &kf, spv, log, log_size);
-    if (ps_neg) vk_hv_shader(ps_neg, RSX_SHADER_STAGE_FRAGMENT, &kn, spv, log, log_size);
-    free(ps_pos); free(ps_neg); free(fbf);
+    if (ps_neg || fms) vk_hv_shader(ps_neg ? ps_neg : fms, RSX_SHADER_STAGE_FRAGMENT, &kn, spv, log, log_size);
+    free(ps_pos); free(ps_neg); free(fbf); free(fms);
     /* (a setting that changed meanwhile: whose text it is cannot be said) */
     if (keep && rsx_eng_text_key(j->blob, s_hv.bsz, tk2) && tk2[0] == tk[0] && tk2[1] == tk[1]) j->ta = vk_ta_add(tk, vs, ps, info, sbl, twin ? vk_hv_form() : -1, kv, kf, kn);
     j->kv = kv; j->kf = kf; j->kn = kn; j->sbl = sbl;     /* (shader-once) vk_tw_merge, vk_tw_twin */
-    j->fbf = strstr(ps, "SubpassInput<") != NULL; j->skin = strstr(vs, "sk_pal") != NULL;
+    j->fbf = strstr(ps, "SubpassInput<") != NULL; j->in = (u32)fbf_in; j->skin = strstr(vs, "sk_pal") != NULL;
     if (twin) memcpy(j->form, form, sizeof j->form);
     __atomic_store_n(&j->st, 1, __ATOMIC_RELEASE);
     __atomic_add_fetch(&s_hv.made, 1ull, __ATOMIC_RELAXED);

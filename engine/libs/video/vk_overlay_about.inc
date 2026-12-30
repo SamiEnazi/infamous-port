@@ -2,7 +2,7 @@
  * Included by vk_overlay.cpp after vk_overlay_update.inc. The supporters list is
  * supporters.json (vk_overlay_about_file.h: every limit on that untrusted text).
  * tools/update_check.ps1 fetches it from GitHub together with the update check
- * (same switch, same 6 hours) into PS3_UPDATE_DIR/supporters.json; the copy that
+ * (same switch, same hour) into PS3_UPDATE_DIR/supporters.json; the copy that
  * came with the install is PS3_SUPPORTERS_FILE (tools/play.ps1, tools/play.sh).
  * A thread here reads the fetched copy, else the shipped one, and again when
  * either changes (one stat every 3 s, never on the render thread). A file that

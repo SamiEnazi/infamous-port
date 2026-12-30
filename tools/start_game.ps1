@@ -60,6 +60,12 @@ function Test-GameFiles($Title) {
                    "Antivirus programs sometimes remove a program that was built on this PC. Look at what yours has put away,",
                    "let it leave this folder alone, and then: $again." -Code 83
     }
+    # A new zip was unpacked over this folder: the game in it is still the one from before (engine-from.txt: that one was compiled here)
+    $new = Join-Path $root "ready\engine\InfamousRecomp.exe"; $old = Join-Path $build "InfamousRecomp.exe"
+    if ([IO.File]::Exists($new) -and -not [IO.File]::Exists((Join-Path $build "engine-from.txt")) -and
+        ((New-Object IO.FileInfo $new).Length -ne (New-Object IO.FileInfo $old).Length -or (Get-FileSha $new) -ne (Get-FileSha $old))) {
+        Stop-Start "The files in this folder are newer than your game: it has to be built again, or you would play the old version.", "$again. It takes some minutes, your saves stay." -Code 80
+    }
     $elf = Join-Path $root "eboot\EBOOT.elf"
     if (-not [IO.File]::Exists($elf)) { Stop-Start "The game's own program is missing: $elf", "$again." -Code 80 }
     if ((Get-FileSha $elf) -ne $Title.eboot_elf_sha256) {
@@ -258,7 +264,7 @@ try {
     }
     [void](Test-GameFiles $title)
     $exe = Get-Item -LiteralPath (Join-Path $root "work\port\build\InfamousRecomp.exe")
-    Write-Log "$($exe.Name) $($exe.Length) bytes, $($exe.LastWriteTime.ToString('s'))"
+    Write-Log "$($exe.Name) $($exe.Length) bytes, $($exe.LastWriteTime.ToString('s')); $(try { [IO.File]::ReadAllLines((Join-Path $root 'port-version.txt'))[0] } catch { 'no port-version.txt' })"
 
     # On a PS3 the system makes this folder before the game installs its files into it. ne.bv is what the game writes last.
     $usr = Join-Path $root "game\dev_hdd0\game\$($title.title_id)\USRDIR"

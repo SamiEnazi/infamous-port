@@ -42,7 +42,12 @@
 0071FF80  address  # the same
 0071FFE0  address  # the same
 0071FFF0  address  # the same
+0076A154  middle   # the waves of the sea
+0076A5A0  middle
 0076DBC4  middle   # the films
+0076F808  middle
+00770D74  middle
+00771A40  middle
 00773D24  middle
 00775DE4  middle
 007781C8  middle

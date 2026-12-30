@@ -209,7 +209,7 @@ rules are `libs/input/pad_remap.h`:
 | `PS3_PAD_SQUIRCLE`, `_L`, `_R` | 0.5 | diagonal shape |
 | `PS3_PAD_TRIGGER_THRESHOLD` / `_DEADZONE` | 0.12 / 0.02 | triggers |
 | `PS3_PAD_SWAP_STICKS` | 0 | 1 = southpaw |
-| `PS3_PAD_INVERT` | | any of `lx,ly,rx,ry` |
+| `PS3_PAD_INVERT` | | any of `lx,ly,rx,ry`; `none` = none of them, whatever `input.toml` says. The menu's two switches write it |
 | `PS3_PAD_TILT`, `PS3_PAD_TILT_INVERT` | sensor, 0 | SIXAXIS tilt source (`sensor`, `left_stick`, `none`) |
 | `PS3_PAD_DB` | | extra SDL mapping files (`;`-separated); `gamecontrollerdb.txt` next to the exe is read too |
 | `PS3_PAD_POLL_US` | 1000 | minimum gap between two host polls (0 = every read) |

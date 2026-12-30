@@ -215,6 +215,7 @@ enum {
     V_HUD_EDGES,              /* [wide] the title's port moves its HUD, live, or the row is not there */
     V_NOTICES,                /* [notes] which messages come up (note_level), live */
     V_TROPHY_POPUP,           /* [notes] read at every trophy (libs/network/sceNpTrophy.c) */
+    V_HUD_ALPHA,              /* the title's port makes its HUD see-through, live, or the row is not there */
     V_N
 };
 static_assert(V_N <= 64, "MRow::vars has a bit for each");
@@ -253,6 +254,7 @@ static const char* const kVar[V_N] = {
     "PS3_HUD_EDGES",                                  /* [wide] 1 = health and minimap at a wide screen's edges, 0 = in the middle 16:9 */
     "PS3RECOMP_NOTICES",                              /* [notes] on | important | off */
     "PS3_TROPHY_NOTICE",                              /* [notes] 1 | 0 */
+    "PS3_HUD_OPACITY",                                /* percent of the game's own, 0 to 100 */
 };
 /* Plain arrays: filled during this file's dynamic initialisation, before
  * main (zero-initialised storage exists before any of it runs). */
@@ -260,7 +262,7 @@ static bool s_env_set[V_N];          /* in the environment when the game started
 static char s_saved[V_N][48];        /* the file's value ("" = not in it) */
 static char s_value[V_N][48];        /* what the menu set this session ("" = untouched) */
 static char s_start[V_N][48];        /* the value in effect at start (env, file or default) */
-enum { EXTRA_N = 32 };
+enum { EXTRA_N = 64 };
 static char s_extra[EXTRA_N][2][160];   /* other VAR=value lines of the file, kept */
 static int  s_n_extra;
 static char s_ini_path[1024];
@@ -912,10 +914,10 @@ static const MGroup kGroups[] = {
     { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,1:streets,#Advanced,1:trim" },
     { "Lighting and effects", "lighting",  5,            "5:shadowres,5:shdist,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
                                                          "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
-    { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:trigger,3:camspeed,3:mouse,3:sens,3:invy,3:aim,3:remap,"
+    { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:trigger,3:camspeed,3:padinvx,3:padinvy,3:mouse,3:sens,3:invx,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
     { "Audio and language",   "audio",     2,            "2:vol,2:musicvol,2:voicevol,2:fxvol,2:speakers,2:subs,2:lang,2:voice,2:text,2:menulang" },
-    { "Interface",            "interface", 0,            "0:theme,0:notices,0:tropop,0:hudscale,11:discord,#Saves,0:qsnow,0:qlnow,0:qsave,0:mishist,0:ptimer,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu,#Advanced,4:debug" },
+    { "Interface",            "interface", 0,            "0:theme,0:notices,0:tropop,0:hudscale,0:hudalpha,11:discord,#Saves,0:qsnow,0:qlnow,0:qsave,0:mishist,0:ptimer,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu,#Advanced,4:debug" },
     { "Mods",                 "mods",      TAB_MODS,     "7:*" },
     { "Cheats",               "cheats",    TAB_CHEATS,   "10:*" },
     { "Trophies",             "trophies",  TAB_TROPHIES, "9:*" },
@@ -1682,6 +1684,7 @@ struct Ui {
                                * 1 = off (whole meshes; the default: tools/spu_patches.txt), 2 = the PS3's 720p culling */
     int aspect;               /* [wide] index in kAspect; -1 = another value (env / file) */
     int hudedges;             /* [wide] PS3_HUD_EDGES: 0 = at the edges, 1 = in the middle */
+    int hudalpha;             /* PS3_HUD_OPACITY: percent */
     int volume;
     int input_mode, button_icons;
     bool rumble; int rumble_strength;
@@ -1754,6 +1757,7 @@ static void ui_load(void)
     { const char* e = getenv(kVar[V_ASPECT]);   /* [wide] what the next start reads */
       s_ui.aspect = (!e || !*e) ? 0 : pick(e, kAspect, 6, -1); }
     { const char* e = getenv(kVar[V_HUD_EDGES]); s_ui.hudedges = e && !strcmp(e, "0"); }
+    { const char* e = getenv(kVar[V_HUD_ALPHA]); const double d = e && *e ? atof(e) : 100.0; s_ui.hudalpha = !(d >= 0.0) || d > 100.0 ? 100 : (int)(d + 0.5); }
     s_ui.volume = cellAudio_host_volume();
     s_ui.input_mode = cellPad_host_input_mode();
     s_ui.button_icons = ps3_button_icons_mode_setting();

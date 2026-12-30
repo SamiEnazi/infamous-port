@@ -137,12 +137,15 @@ static void vk_tw_other_settings(void)
         const int here = r.ctx == s_pw.ctx, shipped = r.last_day <= 1u;
         if ((r.flags & VK_PW_F_DM) || (here && !(ms && shipped))) continue;
         if (r.last_day > 1u && !here && vk_pw_today() - r.last_day >= VK_PW_KEEP_DAYS) continue;
+        /* a program that read its own multisampled target: another text than its plain form, which vk_pw_note recorded beside it and
+         * from which vk_tw_merge makes today's */
+        if (r.fbf_in && (r.vk_idx & 4u)) continue;
         if (!ms) r.vk_idx &= 3u;
         r.ctx = s_pw.ctx; r.last_run = 0; r.last_day = 1; r.flags &= ~VK_PW_F_KEEP;
         for (int m = 0; m < 2; m++) {
             /* (city-ahead) without a depth test too: glows, screen fades and stencil marks go into the multisampled picture as well
              * (24 of the 185 pipelines with one target that a run on Ultra drew with; they were made in play) */
-            if (m) { if (!ms || r.vk_idx >= 4u) break; r.vk_idx |= 4u; }
+            if (m) { if (!ms || r.vk_idx >= 4u || (r.fbf_in && s_ms.own)) break; r.vk_idx |= 4u; }
             else if (here) continue;
             const u32 before = s_pw.nrec;
             vk_pw_add_locked(&r, vk_pw_hash(&r), 0);
@@ -307,7 +310,7 @@ static u32 vk_tw_merge(void)
     u32 *ids = NULL, *item = NULL, n = 0, ni = 0, nn = 0;
     if (!vk_tw_tab_new(&pair, (s_hv.n + s_hv.nrec) * 5u) || !vk_tw_tab_new(&tv, (s_hv.n + s_hv.nrec) * 5u) || !vk_tw_tab_new(&tf, (s_hv.n + s_hv.nrec) * 2u)) goto out;
     #define VK_TW_ALL(v, f, j) do { vk_tw_put(&pair, VK_TW_PAIR_A(v, f), VK_TW_PAIR_B(v, f), j); vk_tw_put(&tv, (v).a, (v).b, j); vk_tw_put(&tf, (f).a, (f).b, j); } while (0)
-    for (u32 i = 0; i < s_hv.n; i++) { const vk_hv_job* j = &s_hv.job[i]; if (j->st == 1) VK_TW_ALL(j->kv, j->kf, i + 1u); }
+    for (u32 i = 0; i < s_hv.n; i++) { const vk_hv_job* j = &s_hv.job[i]; if (j->st == 1) { VK_TW_ALL(j->kv, j->kf, i + 1u); if (j->in && (j->kn.a | j->kn.b)) VK_TW_ALL(j->kv, j->kn, i + 1u); } }
     for (u32 i = 0; i < s_hv.nrec; i++) {
         const vk_hv_rec* r = &s_hv.rec[i];
         const vk_hv_job* j = r->job ? &s_hv.job[r->job - 1u] : NULL;
@@ -360,9 +363,10 @@ static u32 vk_tw_merge(void)
             continue;
         }
         vk_pw_rec t = r;
-        t.vs = s_hv.job[vj - 1u].kv; t.fs = s_hv.job[fj - 1u].kf;
+        const vk_hv_job* const fjob = &s_hv.job[fj - 1u];
+        t.fbf_in = fjob->in;                               /* (#187) goes with today's text, as vk_eng_pipeline_create says it (vk_res_fbf_form) */
+        t.vs = s_hv.job[vj - 1u].kv; t.fs = vk_fs_second(t.fbf_in, t.vk_idx, 0) ? fjob->kn : fjob->kf;
         if (r.flags & VK_PW_F_SKIN) t.flags = (r.flags & ~form) | now;
-        t.fbf_in = s_hv.job[fj - 1u].fbf && s_ropt.fbf_in;  /* (#187) goes with today's text, as vk_eng_pipeline_create says it (MSAA: copies) */
         const u32 job = vj == fj ? vj : 0u;
         const int same = vk_tw_same(t.vs, r.vs) && vk_tw_same(t.fs, r.fs) && t.flags == r.flags && t.fbf_in == r.fbf_in;
         const u32 dyn = e->dyn, rec = e->rec, rec2 = e->rec2;
@@ -388,8 +392,12 @@ static u32 vk_tw_merge(void)
             if (rec2) vk_tw_old(rec2 - 1u);
         }
         if (to != ~0u) vk_tw_push(item, &ni, to);
-        const vk_hv_job* const fjob = &s_hv.job[fj - 1u];
-        if (r.sblend && (fjob->kn.a | fjob->kn.b)) {       /* a signed blend is drawn twice: the other half */
+        if (s_ms.n > 1u && s_ms.own && fjob->fbf && t.vk_idx < 4u) {      /* a program that reads its own target: also as the multisampled pass draws it */
+            vk_pw_rec m = t;
+            m.vk_idx |= 4u; m.fs = vk_fs_second(m.fbf_in, m.vk_idx, 0) ? fjob->kn : fjob->kf;
+            if ((to = vk_tw_want(&m, dyn, job)) != ~0u) vk_tw_push(item, &ni, to);
+        }
+        if (r.sblend && !fjob->in && (fjob->kn.a | fjob->kn.b)) {       /* a signed blend is drawn twice: the other half */
             vk_pw_rec m = t;
             m.fs = fjob->kn; m.neg = 1u; m.flags &= ~VK_PW_F_RAW;
             if ((to = vk_tw_want(&m, 0, job)) != ~0u) vk_tw_push(item, &ni, to);
@@ -691,6 +699,7 @@ static void vk_tw_lists_out(const char* dir)
             if (!e->h || e->st != VK_PW_READY || !e->job || (s_pw.rec[e->rec].flags & VK_PW_F_DM)) continue;
             if (s_pw.rec[e->rec].vk_idx >= 4u) {           /* (city-ahead) recorded on Ultra, into the multisampled picture: its plain form is shipped (vk_tw_other_settings) */
                 vk_pw_rec r = s_pw.rec[e->rec];
+                if (r.fbf_in) continue;                    /* (its program is not the plain form's: that one is recorded beside it, vk_pw_note) */
                 r.vk_idx &= 3u;
                 if (vk_pw_find(vk_pw_id(&r))) continue;    /* (that one is here too) */
             }

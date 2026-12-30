@@ -1,6 +1,6 @@
 ﻿# Is there a newer version? tools\start_game.ps1 runs this beside the game, which shows the answer: a notice, and F2 > Updates.
 #   tools\update_check.ps1 [-Root <port folder>] [-Force] [-NoAsk] [-Watch]
-#   -Force   ask GitHub now. Otherwise at most every 6 hours, and the last answer counts until then
+#   -Force   ask GitHub now. Otherwise at most every hour, and the last answer counts until then
 #   -NoAsk   only the last answer ("Check automatically" is off)
 #   -Watch   then stay and answer the menu's "Check now" (it writes work\update\check-now), for as long as the caller lives
 # The answer is work\update\status.txt (engine\libs\video\vk_overlay_update_status.h); check.json beside it is what GitHub said last. Offline, without
@@ -38,7 +38,7 @@ function Invoke-Check([bool]$Now, [bool]$MayAsk) {
     $c = @{ asked = 0; wait = 0; etag = ""; tag = ""; title = ""; published = ""; zip = $false; notes = @(); error = "" }
     try { $j = [IO.File]::ReadAllText($cacheFile) | ConvertFrom-Json; foreach ($k in @($c.Keys)) { if ($null -ne $j.$k) { $c[$k] = $j.$k } } } catch {}
     $t = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    $due = $t -ge $c.wait -and ($t -ge $c.asked + 6 * 3600 -or $t -lt $c.asked)         # (asked in the future: the clock was wrong)
+    $due = $t -ge $c.wait -and ($t -ge $c.asked + 3600 -or $t -lt $c.asked)         # (asked in the future: the clock was wrong)
     if ($Now -or ($MayAsk -and $due)) {
         try {
             $r = Get-NewestRelease $(if ($c.tag) { $c.etag })

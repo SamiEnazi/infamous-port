@@ -18,7 +18,7 @@ import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.dirname(HERE))
+sys.path[:0] = [os.path.dirname(HERE), HERE]
 import edition as ed  # noqa: E402
 import extract_spu_images  # noqa: E402
 import rebuild  # noqa: E402
@@ -148,6 +148,86 @@ class Moved:
 class Sources(unittest.TestCase):
     def test_addresses_are_written_as_they_should_be(self):
         self.assertEqual(ed.check(), [])
+
+
+# Five middles of files' tables that v0.1.4 took for what lies there (another file's): on one edition its PC functions read a few bytes beside their
+# tables, and nothing said so. What each one is for: the PC functions, the hooks, the part that must not run where that is not certain
+MIDDLES = {0x0076A154: ["water_steps's drawn", "water_steps's step"], 0x0076A5A0: ["city"], 0x0076F808: ["body_update_bounds"], 0x00770D74: ["city"],
+           0x00771A40: ["world_update_objects"]}
+
+
+def without_middles(test, folder):
+    """titles/numbers.txt as it was without those lines, for this test"""
+    path = os.path.join(folder, "numbers.txt")
+    with open(ed.NUMBERS, encoding="utf-8") as f, open(path, "w", encoding="utf-8") as to:
+        to.writelines(x for x in f if x[:8] not in {"%08X" % a for a in MIDDLES})
+    test.addCleanup(setattr, ed, "NUMBERS", ed.NUMBERS)
+    ed.NUMBERS = path
+
+
+class Proof(unittest.TestCase):
+    """Does a program itself say the same as what was taken for it (Edition._proof)? With what titles/ knows of the American one, changed here: that is
+    enough for this, no program is needed."""
+
+    def of(self, change):
+        import test_edition_reports as reports
+        with open(ed.SHAPE, "rb") as f:
+            s = json.loads(ed.zlib.decompress(f.read()))
+        tables, hold = ed._sums(s["tables"]), ed._sums(s["hold"])
+        holds = dict(zip(tables, hold))
+        change(holds, ed.shape())
+        s.update(program="0" * 64, hold=ed._steps([holds[a] for a in tables]))
+        return reports.fit(ed.zlib.compress(json.dumps(s).encode()), "BCES00220")
+
+    def moved(self, holds, us):
+        """The entries that lead to those five tables lead sixteen bytes further to the front; what lies at the old places stays."""
+        for a in MIDDLES:
+            holds[us.middles[a]] -= 16
+
+    def test_nothing_speaks_against_the_same_program(self):
+        e = self.of(lambda holds, us: None)
+        self.assertEqual((e.against, e.for_that, e.off, e.natives_off, e.hooks_off, e.lost), ({}, {}, [], {}, set(), set()))
+        self.assertRegex(e.proof(), r"^\d+ addresses proven, \d placed between neighbours, 0 contradicted; off for that: none$")
+        self.assertLess(len(e.between), 10)
+
+    def test_a_table_that_moved_alone(self):
+        e = self.of(self.moved)
+        self.assertEqual((e.against, e.off, e.natives_off, e.hooks_off), ({}, [], {}, set()))      # its middle is in the list: taken from its entry
+        self.assertEqual([e.where(a) - a for a in MIDDLES], [-16] * 5)
+
+    def test_a_table_that_moved_out_of_reach(self):
+        """An instruction reaches 32 KB: a difference that is bigger here is none that the game's code could have"""
+        e = self.of(lambda holds, us: holds.update({us.middles[0x0076A154]: 0x0076A154 + 16}))
+        self.assertEqual(e.for_that, {0x00762158: ["water_steps's drawn", "water_steps's step"], 0x0076215C: ["water_steps's step"]})
+        self.assertIn("too far", e.against[0x00762158][1])
+
+    def test_a_middle_that_nobody_wrote_down(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        without_middles(self, d)
+        e = self.of(self.moved)
+        self.assertEqual(e.for_that, MIDDLES)                                  # those five, and what each one turns off
+        self.assertEqual({a: taken for a, (taken, _) in e.against.items()}, {a: a for a in MIDDLES})
+        self.assertTrue(all(says.endswith("holds %08X" % (a - 16)) for a, (_, says) in e.against.items()), e.against)
+        self.assertEqual(([x[0] for x in e.off], sorted(x[0] for x in e.natives_off.values()), sorted(x[2] for x in e.hooks_off)),
+                         (["city"], ["body_update_bounds", "world_update_objects"], ["drawn", "step"]))
+        self.assertRegex(e.proof(), r" 5 contradicted; off for that: body_update_bounds, city, water_steps's drawn, water_steps's step, world_update_objects$")
+
+    def test_one_odd_entry_does_not_outvote_the_others(self):
+        clock = 0x007BC650                                                     # (more than a hundred files name it)
+
+        def one_reads_another(holds, us):
+            holds[next(a for a, w in us.holds.items() if w == clock)] += 16
+        e = self.of(one_reads_another)
+        self.assertEqual((e.where(clock), e.against), (clock, {}))
+
+    def test_differences_are_found_however_they_are_written(self):
+        said = ed.differences({"natives/main/a.h": "constexpr Addr kToc = 0x0078BFC0;", "natives/main/b.cpp": """
+            enum : uint32_t { kTable = 0x0076A154u, kIoMap = 0x00762158u - kTable, kList = 0x007845E0 - (int32_t)kToc };   // 0x00000001 - kTable
+            c->gpr[3] = load32(load32(toc - (kToc - 0x007842FC)) - (0x0076F808 - 0x00767834)) - 4 - other;""",
+                               "engine/libs/game/inf1_c.c": "load(t - (EA(0x00770D74) - EA(0x00768DB0))) - kToc"})
+        self.assertEqual({(hex(a), hex(b)) for a, b in said}, {("0x762158", "0x76a154"), ("0x7845e0", "0x78bfc0"), ("0x78bfc0", "0x7842fc"), ("0x76f808", "0x767834"),
+                                                               ("0x770d74", "0x768db0")})
 
 
 @unittest.skipUnless(os.path.isfile(ELF), "the game's program is not here")
@@ -408,6 +488,32 @@ class Editions(unittest.TestCase):
         self.assertFalse(e.fits(0x00078AA0))
         self.assertEqual((e.missing, e.where(0x00078AA0)), ([], m.to(0x00078AA0)))
         self.assertIn("\n%08X\n" % m.to(0x00078AA0), e.lines(".hooks.txt"))
+
+    def test_a_middle_that_nobody_wrote_down(self):
+        """The files' tables in another order, and five of their middles not in titles/numbers.txt: what was taken for each is where the things went that lie
+        there, the program's entries say where the tables went. Exactly those are found, and only what reads them is off."""
+        made = Moved(self.data, None, lambda x: [x[0], *random.Random(1).sample(x[1:], len(x) - 1)])
+        e = self.of(made.d)
+        self.assertEqual((e.against, e.lost, e.off, e.hooks_off), ({}, set(), [], set()))      # (with their lines: nothing)
+        self.assertEqual(e.pairs[0], e.pairs[1])
+        others = {x[0] for x in e.natives_off.values()}                        # (two that do the work of functions which look like others)
+        self.assertLess(len(others), 3)
+        self.assertRegex(e.engine_file(), r"(?m)^proof \d+ addresses proven, \d+ placed between neighbours, 0 contradicted; off for that: none$")
+        without_middles(self, self.d)
+        e = self.of(made.d)
+        self.assertEqual(e.for_that, MIDDLES)
+        for a, (taken, says) in e.against.items():
+            self.assertEqual(taken, made.to(a))
+            self.assertTrue(says.endswith("holds %08X" % (made.to(a - 0x8000) + 0x8000)), says)
+        self.assertEqual(([x[0] for x in e.off], {x[0] for x in e.natives_off.values()} - others, sorted(x[2] for x in e.hooks_off)),
+                         (["city"], {"body_update_bounds", "world_update_objects"}, ["drawn", "step"]))
+        rows = {x[2] for x in ed.ROW.finditer(e.rewritten(ed.MAIN_THREAD, ed.read(ed.ROOT, ed.MAIN_THREAD)))}
+        self.assertFalse(rows & {"body_update_bounds", "world_update_objects"})
+        report = e.report()
+        self.assertRegex(report, r"(?m)^contradicted: 0076F808, for natives/main/touch_bounds\.cpp: %08X was taken, but the entry [0-9A-F]{8}, here [0-9A-F]{8}, holds "
+                                 r"%08X; off for that: body_update_bounds$" % (made.to(0x0076F808), made.to(0x0076F808 - 0x8000) + 0x8000))
+        self.assertRegex(report, r"(?m)^off: the PC function body_update_bounds \(00204138\), because 0076F808 is contradicted$")
+        self.assertRegex(report, r"(?m)^off: natives/main/water_steps\.cpp's own step \(000A98C8\), because 0076A154 is contradicted$")
 
     def test_two_answers_are_none(self):
         """One function that takes another variable: the variable the port needs is not certain any more."""

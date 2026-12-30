@@ -276,6 +276,26 @@ exit [int][IO.File]::ReadAllText("$root\ends-$me.txt")'
         Set-Stub "update_port" "progress 0.1 Downloading the new version`nprogress 1 Ready to play: v9`n" 0
         $w = Window "wait" "--update"; Check ($w.page -eq "home" -and $w.caption -match 'Up to date' -and (Get-Given "update_port") -match 'data=\|launcher=\|window=1$') "--update: $($w.all)"
         [IO.File]::Delete("$port\tools\update_port.ps1"); $w = Window "" "--update"; Check ($w.page -eq "failed" -and $w.code -eq 70) "--update without its script: $($w.all)"
+        # a newer version: said on the page, asked about once, and "Install again" does not build the old one once more
+        New-Text "$port\tools\update_check.ps1" 'param($Root, [switch]$NoAsk) [void][IO.Directory]::CreateDirectory("$Root\work\update"); [IO.File]::WriteAllText("$Root\work\update\status.txt", "state=$(if ($NoAsk) { "current" } else { "available" })`ninstalled=v0.1.0`nmessage=`nlatest=v9.0.0`n")'
+        Set-Stub "update_port" "progress 1 Ready to play: v9`n" 0; Set-Stub "start_game" "Starting inFAMOUS.`n" 0
+        $w = Window "wait"; Check ($w.page -eq "home" -and $w.newer -eq "v9.0.0" -and $w.caption -match '^v9\.0\.0 is out, and you have v0\.1\.0') "a newer version is told: $($w.all)"
+        $w = Window "wait,press=12"; Check ($w.page -eq "update" -and $w.caption -match 'only build v0\.1\.0') "Install again, with a newer version there: $($w.all)"
+        $w = Window "wait,press=11,press=1,wait"; Check ((Get-Given "update_port") -and $w.page -eq "home") "Update, with a newer version there: $($w.all)"
+        Set-Stub "update_port" "progress 1 Ready to play: v9`n" 0
+        $w = Window "wait,press=1,wait"; Check ((Get-Given "update_port") -and -not (Get-Given "start_game")) "PLAY asks once, and here the answer is yes: $($w.all)"
+        Set-Stub "update_port" "" 0
+        $w = Window "wait,press=1,wait"; Check ((Get-Given "start_game") -and -not (Get-Given "update_port")) "the second time PLAY plays: $($w.all)"
+        [IO.File]::WriteAllText("$data\settings.ini", [IO.File]::ReadAllText("$data\settings.ini") + "PS3_UPDATE_CHECK=0`r`n")
+        $w = Window "wait"; Check ($w.newer -eq "" -and $w.caption -match '^Your game is ready') "Check automatically is off: $($w.all)"
+        [IO.File]::Delete("$port\tools\update_check.ps1"); $w = Window "wait"; Check ($w.page -eq "home" -and $w.newer -eq "") "without its script: $($w.all)"
+        # a new zip over the old folder: its game is the one from before, and PLAY is not offered until it is built again
+        New-File "$port\ready\engine\InfamousRecomp.exe" ([byte[]](1, 2)); $w = Window; Check ($w.page -eq "home") "the engine of this version: $($w.all)"
+        foreach ($b in @(, [byte[]](1, 3)), @(, [byte[]](1, 2, 3))) {
+            New-File "$port\ready\engine\InfamousRecomp.exe" $b[0]; $w = Window; Check ($w.page -eq "install" -and $w.caption -match 'newer than your game' -and $w.good -eq "yes") "a game older than its folder: $($w.all)"
+        }
+        New-Text "$port\work\port\build\engine-from.txt" "x"; $w = Window; Check ($w.page -eq "home") "an engine that was compiled here: $($w.all)"
+        [IO.File]::Delete("$port\work\port\build\engine-from.txt"); [IO.Directory]::Delete("$port\ready", $true)
         Set-Stub "report" "The report: C:\x.zip`n" 0
         $w = Window "press=9,wait,press=10"; Check ($w.report -match 'is ready' -and [IO.File]::ReadAllText("$port\opened.txt") -match 'https://github.com/SamiEnazi/infamous-port/issues') "a report: $($w.all)"
         # on the desktop and in Steam: only where the scripts are there. A made-up "Python" takes the place of the real one: no Steam is touched

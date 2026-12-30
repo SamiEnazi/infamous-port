@@ -46,7 +46,7 @@ namespace {
  * ASKS: it only calls 0011F230 (or what checked() listens to), for some of many: the calls are compared (their work has its
  * own check), and r3 with RET_INT. */
 /* AGAIN: a method it calls may change its results: the game's version goes first, then the PC version with that method, but
- * without what it tells others. QUIET: it never moves a node: that count is left alone (other threads move theirs).
+ * without what it tells others: it notes whom it would tell what, and that is compared with whom the game's version told. QUIET: it never moves a node: that count is left alone (other threads move theirs).
  * APPENDS: it appends to a list (appendedTo): the PC version only notes what, the game's version appends, and the two are
  * compared; they take turns in going first.
  * ALONE: it runs much of the game, which must not run twice: it cannot be compared. With the check on its PC version runs
@@ -253,6 +253,7 @@ Tally s_tally[kCount];
 uint64_t s_nextReport;
 __thread int s_inside;             /* 1 / 2 = inside the check of a call, its translated / its PC pass: calls made there follow */
 __thread Rehearsal* s_heard;       /* set while the game's version of an ASKS function runs: what it calls */
+__thread Rehearsal* s_told;        /* the same for an AGAIN function: which touch world hears of which thing (002075F0) */
 
 struct Region { Addr at; uint32_t bytes; };
 struct Results { uint32_t bytes; uint64_t r3; uint8_t v2[16]; double f1; uint32_t serial; uint8_t mem[33 * 1024]; };
@@ -709,13 +710,16 @@ void repeat(const PcFunction& f, ppu_context* c, ppu_hook_body body, Tally& t)
     Region where[4];
     const int n = regions(f, &entry, where);
     if (n < 0) { t.skipped++; if (!f.pc(c)) runGame(c, body); return; }
-    static Rehearsal withMethods;
+    static Rehearsal withMethods, told;
     withMethods.methods = true;
+    withMethods.asked = told.asked = 0;
     keep(where, n, c, &s_before);
     s_inside = 1;
+    s_told = &told;
     const uint64_t t0 = __rdtsc();
     runGame(c, body);
     const uint64_t t1 = __rdtsc();
+    s_told = 0;
     keep(where, n, c, &s_game);
     const ppu_context after = *c;
     *c = entry;
@@ -735,7 +739,17 @@ void repeat(const PcFunction& f, ppu_context* c, ppu_hook_body body, Tally& t)
     if (!taken) { t.declined++; return; }
     t.timed++; t.ticksGame += t1 - t0; t.ticksPc += t3 - t2;
     took(t, false, false, t1 - t0); took(t, true, true, t3 - t2);
-    same(f, entry, where, n, t);
+    if (!same(f, entry, where, n, t) || told.asked > Rehearsal::kRoom) return;
+    for (int k = 0; k < withMethods.asked && k < Rehearsal::kRoom; k++) {     /* (what the methods tell runs in both and is in the game's list alone) */
+        const auto& pc = withMethods.ask[k];
+        int at = told.asked - 1;
+        while (at >= 0 && told.ask[at].surface != pc.surface) at--;
+        if (at >= 0 && told.ask[at].list == pc.list) continue;
+        t.different++;
+        if (t.shown++ < 8) fprintf(stderr, "[main1-check] %s(%08X) from %08X: the game tells %08X of %08X, the PC version tells %08X\n", f.name, argInt(&entry, 3), (uint32_t)entry.lr,
+                                   at < 0 ? 0 : told.ask[at].list, pc.surface, pc.list);
+        return;
+    }
 }
 
 /* ASKS: which calls of 0011F230 would the PC version make, which ones does the game's make? */
@@ -824,6 +838,7 @@ void checked(int i, ppu_context* c, ppu_hook_body body)
         s_heard->note(load32(argInt(c, 4)), load32(argInt(c, 6)));
         s_heard->note(load32(argInt(c, 5)), load32(argInt(c, 4) + 4));
     }
+    if (s_told && f.address == 0x002075F0) s_told->note(argInt(c, 3), argInt(c, 4));
     if (f.address == 0x001E08B8) walk_area_changed(c, argInt(c, 3));
     if (f.address == 0x002075F0) touch_thing_moved(c, argInt(c, 3), argInt(c, 4));    /* (whichever version runs) */
     if (f.address == 0x0014D858) {                               /* its jobs compare, and each of them asks for a note: also when the caller is being checked */

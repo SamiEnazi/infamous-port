@@ -74,6 +74,9 @@ static int s_dbounds_on = -1;     /* PS3RECOMP_ENG_DEPTH_BOUNDS (live); -1 not r
  * fragment-program emulation below is not used (no depth copy, no discard, nothing volatile), and the native
  * executor's material key leaves the bound values out (they change per object every frame). */
 int g_rsx_dbounds_native;
+/* 1 = with MSAA the backend lets a program read its own target inside the multisampled pass (the Vulkan backend at its start:
+ * PS3RECOMP_MSAA_OWNREAD). */
+int g_rsx_ms_ownread;
 static void eng_dbounds_set(int id, int v) { (void)id; __atomic_store_n(&s_dbounds_on, v != 0, __ATOMIC_RELAXED); }
 /* PS3RECOMP_ENG_SHADOW_CMP (live): the depth compare's operand order
  * (rsx_fp_set_shadow_rsx_order); the shadow descriptors are part of the
@@ -9333,13 +9336,14 @@ static int eng_fbf_1x(void)
     static int v = -2;
     if (__builtin_expect(v == -2, 0)) {
         const int sw = rsx_tc(TC_FBF1X);
-        /* [next] MSAA (PS3RECOMP_MSAA=2|4|8) draws a pass that reads its targets as input
-         * attachments 1x (vk_msaa.inc MSW_FBF_IN): at 1.0 the merged FBF passes would take most of
-         * the scene out of MSAA. Unset with MSAA on: off (an explicit PS3_RSX_FBF1X=1 still wins). */
+        /* [next] MSAA (PS3RECOMP_MSAA=2|4|8) where the backend cannot read a multisampled target in its
+         * pass (g_rsx_ms_ownread 0): it would draw those passes 1x (vk_msaa.inc MSW_FBF_IN) or copy, and at 1.0 the
+         * merged FBF passes would take most of the scene out of MSAA. Unset: off then (an explicit
+         * PS3_RSX_FBF1X=1 still wins). */
         const char* ms = getenv("PS3RECOMP_MSAA");
         const int ms_on = ms && *ms && strcmp(ms, "off") && strcmp(ms, "0") && atol(ms) >= 2;
         if (sw >= 0) v = sw;
-        else if (ms_on) {
+        else if (ms_on && !g_rsx_ms_ownread) {
             v = 0;
             fprintf(stderr, "[rsx engine] framebuffer fetch at render scale 1.0 off: MSAA is on (PS3RECOMP_MSAA=%s; PS3_RSX_FBF1X=1 forces it)\n", ms);
         } else {
@@ -10304,7 +10308,6 @@ static int eng_wide_place(const eng_vp_memo* hvm, const float* bx, u32 n_verts, 
     else if (place) eng_wide_covers_by(vpb, bx, cb);
     else if (vpb) eng_wide_covers1(vpb, bx, cb);
     else if (n_verts <= 4u) memcpy(cb, bx, 4u * sizeof *cb);         /* no matrix: given in clip space */
-    if (!(cb[1] > cb[0])) return 0;
     wp_draw d = { { cb[0], cb[1], cb[2], cb[3] }, s_thud, tex_mask, *ui ? 2 : vpb ? 7 : 6, vpb || *ui, *ui, 0 };
     if (!(s_thud & THUD_TOLD) && vpb) d.shape = eng_wide_vp_shape(vpb, NULL);
     return wp_place(&d, move);

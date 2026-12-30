@@ -5,6 +5,7 @@
  *   at <address in the edition the port was made with> <the same here>      for every address the engine uses, or the file is not used
  *   off <part>                  a part of the port that this edition cannot have
  *   language <the name of its files> <name>
+ *   proof <text>                how many of the addresses this program itself bears out, and what is off where it contradicts one: for the log
  * No file: the edition that the port was made with. */
 #include <cstdint>
 #include <cstdio>
@@ -19,7 +20,7 @@
 extern "C" { uint32_t ps3_ea[] = { PS3_EA_LIST(NUMBER) }; }
 static const uint32_t kMade[] = { PS3_EA_LIST(NUMBER) };          /* in order */
 
-static char s_title[16] = TITLE_ID, s_name[64] = TITLE_EDITION, s_program[64] = TITLE_PROGRAM, s_off[1024] = "|", s_wrong[160];
+static char s_title[16] = TITLE_ID, s_name[64] = TITLE_EDITION, s_program[64] = TITLE_PROGRAM, s_off[1024] = "|", s_proof[256], s_wrong[160];
 static char s_words[24][2][24];
 static ps3_edition_language s_languages[25];
 
@@ -34,6 +35,7 @@ static void take(char* line)
     if (is("title")) snprintf(s_title, sizeof s_title, "%s", rest);
     else if (is("edition")) snprintf(s_name, sizeof s_name, "%s", rest);
     else if (is("program")) snprintf(s_program, sizeof s_program, "%s", rest);
+    else if (is("proof")) snprintf(s_proof, sizeof s_proof, "%s", rest);
     else if (is("off")) { const size_t n = strlen(s_off); snprintf(s_off + n, sizeof s_off - n, "%s|", rest); }
     else if (is("language") && languages < 24) {
         char* name = strchr(rest, ' ');
@@ -123,6 +125,7 @@ void ps3_edition_say(void)
     std::string off;
     for (const char* p = s_off + 1; *p; p++) off += *p == '|' ? (p[1] ? ", " : "") : std::string(1, *p);
     fprintf(stderr, "[edition] %s: %d of %d addresses are elsewhere%s%s\n", s_title, moved, (int)PS3_EA_COUNT, off.empty() ? "" : "; left out: ", off.c_str());
+    if (*s_proof) fprintf(stderr, "[edition] %s: %s\n", s_title, s_proof);
     if (*s_wrong) fprintf(stderr, "[edition] %s\n", s_wrong);
 }
 

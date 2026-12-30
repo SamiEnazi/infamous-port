@@ -7,8 +7,11 @@ environment variables: on Windows `set NAME=0` in a command window before `"Play
 
 | Switch | Normally | What it is |
 |---|---|---|
+| `PS3_PC_CITY` | 3 | the still city is kept on the graphics card. 0: the game's way draws all of it, slower. Letters behind a minus give single parts back to the game's way, `3-f`: a textures that move, g what glows, l lights in an object's own space, f the far districts across the water |
 | `PS3_PC_CITY_ONECULL` | 1 | the city is culled once for all marks of a picture. 3 counts what that hides wrongly |
 | `PS3_PC_CITY_CULL3`, `PS3_PC_CITY_PYR` | 1 | that cull in three steps, with a cheaper pyramid |
+| `PS3_VK_INDIRECT_COUNT` | 1, with Intel's own driver 0 | the card reads from a buffer how many draws there are (the city, merged draws). 0: unused draws are empty instead, the same picture. On one PC with Intel Arc graphics the driver stopped at such draws |
+| `PS3_PC_CITY_CULL` | 2, with Intel's own driver 1 | who finds what of the city is in sight: 2 the graphics card, 1 the processor, 0 the city is drawn the game's way |
 | `PS3_PC_CITY_FADES` | 1 | lamps that get brighter, and lamps with a new colour, are drawn as they are at once |
 | `PS3_PC_CITY_JOINTS` | 1 | parts of masts, sewer covers and gates that move leave the still city at once |
 | `PS3_PC_CITY_EARLYZ` | 0 | the near depth laid first. Slower on the one AMD card that was tried |
@@ -24,6 +27,7 @@ environment variables: on Windows `set NAME=0` in a command window before `"Play
 | `PS3_VK_FP_WAVE` | 0 | a pixel program's constants loaded once for a whole wave. 2 and 3 test it |
 | `RSX_FP_NAN_NCLAMP` | 0 | the card's own rules for numbers that are none |
 | `PS3RECOMP_MSAA_LAYOUT` | 1 | multisampled images stay targets |
+| `PS3RECOMP_MSAA_OWNREAD` | 1 | with MSAA a draw that reads its own target reads the multisampled image inside the pass; 2 = as an input attachment also where the feedback loop layout is offered; 0 = it reads a copy and ends the pass |
 
 ## Processor
 
@@ -42,9 +46,10 @@ environment variables: on Windows `set NAME=0` in a command window before `"Play
 
 ## In the menu, too
 
-`PS3RECOMP_DETAIL_DISTANCE` (0.50 to 4.00), `PS3RECOMP_NOTICES` (`on`, `important`, `off`), `PS3_TROPHY_NOTICE`, `PS3_PLAY_TIMER`.
+`PS3RECOMP_DETAIL_DISTANCE` (0.50 to 4.00), `PS3RECOMP_NOTICES` (`on`, `important`, `off`), `PS3_TROPHY_NOTICE`, `PS3_PLAY_TIMER`, `PS3_HUD_OPACITY` (0 to 100).
 
 ## For tests only
 
-`PS3_CENSUS` (who stands where), `PS3_CENSUS_DEAD` (how the dead lie), `PS3_TEST_OPENING` (`PS3_TEST_MISSION` from a new game's opening), `PS3_PC_DETAIL_LOG`. [TESTING.md](TESTING.md)
+`PS3_CENSUS` (who stands where), `PS3_CENSUS_DEAD` (how the dead lie), `PS3_TEST_OPENING` (`PS3_TEST_MISSION` from a new game's opening), `PS3_PC_DETAIL_LOG`, `PS3_VK_GUARD` (1:
+the log names every picture, buffer or descriptor set that is freed, used or written while the card still needs it, and the places in the program; slow). [TESTING.md](TESTING.md)
 says how the runs are made.

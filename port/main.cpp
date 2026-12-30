@@ -287,6 +287,32 @@ static DWORD WINAPI frame_clock(LPVOID)
 
     ULONGLONG next_tick = GetTickCount64();
 
+    /* Window events at most every 4 ms, as before PS3_FRAMECLOCK_US: a windowed pump is a dispatch_sync to the main thread, and
+     * this loop now runs every 1 ms.
+     * (input064) PS3_PUMP_MS=<1..16> (default 4): on Linux / the Deck the keys and the mouse arrive through this pump
+     * (rsx_vulkan_backend.c VK_LNX_INPUT), so its period is up to that much input delay there (avg half); Windows reads them on
+     * cellPad's threads.
+     * Also asked for by every tick of the loop below that shows a picture. A picture that takes longer than a tick leaves more ticks
+     * to catch up with than there were, up to 240 of them, each with a picture: at 20 pictures a second the window heard nothing for
+     * twelve seconds, the menu answered that late, and Windows took the game for a program that hangs. */
+    int pump_ms = 4;
+    { const char* e = getenv("PS3_PUMP_MS"); if (e && atoi(e) > 0) pump_ms = atoi(e) > 16 ? 16 : atoi(e); }
+    ULONGLONG last_pump = 0;
+    bool closing = false;
+    const auto pump = [&](ULONGLONG t) {
+        if (t - last_pump < (ULONGLONG)pump_ms && t >= last_pump) return;
+        last_pump = t;
+        const bool closed = rsx_backend_pump() != 0;
+        if (!closing && (closed || ps3_host_quitting())) {
+            /* The window goes at once. The game is asked to end and does so by itself, saves written, as long as its
+             * commands are still carried out: its main thread waits for the card every frame. (They were not until
+             * 2026-12-27: it hung there and was ended after 3 s.) */
+            closing = true;
+            rsx_backend_hide();
+            if (closed) ps3_host_quit("window closed");
+        }
+    };
+
     for (;;) {
         /* GCM_SEMA_FASTPOLL=1: while the drain is parked on a semaphore acquire
          * (the SPU lighting label), re-check every 1 ms instead of every 4. */
@@ -327,6 +353,7 @@ static DWORD WINAPI frame_clock(LPVOID)
              * mixed one. */
             if (rsx_ok && cellGcm_take_flip_pending()) {
                 present_guest_frame();
+                pump(GetTickCount64());
             }
             /* Drain the FIFO every tick. This is what writes the RSX sync-fence
              * labels the game's per-frame logic blocks on, so it has to keep
@@ -347,29 +374,7 @@ static DWORD WINAPI frame_clock(LPVOID)
             }
             cellGcm_rsx_process_fifo();
 
-            /* Window events at most every 4 ms, as before PS3_FRAMECLOCK_US:
-             * a windowed pump is a dispatch_sync to the main thread, and this
-             * loop now runs every 1 ms. */
-            /* (input064) PS3_PUMP_MS=<1..16> (default 4): on Linux / the Deck the keys and the mouse
-             * arrive through this pump (rsx_vulkan_backend.c VK_LNX_INPUT), so its period is up to
-             * that much input delay there (avg half); Windows reads them on cellPad's threads. */
-            static ULONGLONG last_pump = 0;
-            static int pump_ms = -1;
-            if (pump_ms < 0) { const char* e = getenv("PS3_PUMP_MS"); pump_ms = e && atoi(e) > 0 ? atoi(e) : 4;
-                               if (pump_ms > 16) pump_ms = 16; }
-            if (now - last_pump >= (ULONGLONG)pump_ms || now < last_pump) {
-                last_pump = now;
-                const bool closed = rsx_backend_pump() != 0;
-                static bool closing;
-                if (!closing && (closed || ps3_host_quitting())) {
-                    /* The window goes at once. The game is asked to end and does so by itself, saves written, as long as its
-                     * commands are still carried out: its main thread waits for the card every frame. (They were not until
-                     * 2026-12-27: it hung there and was ended after 3 s.) */
-                    closing = true;
-                    rsx_backend_hide();
-                    if (closed) ps3_host_quit("window closed");
-                }
-            }
+            pump(now);
             /* Present a flip the drain just reached, now: the drain stops at
              * the flip, so the batch is exactly the finished frame, and the
              * guest is waiting on this flip before it starts the next one.
@@ -672,6 +677,7 @@ int main(int argc, char** argv)
 
     { extern void wide_view_init(void); if (ps3_edition_has("shape")) wide_view_init(); }     /* the cameras for the picture's shape, before the game makes them */
     { extern void detail_distance_init(void); if (ps3_edition_has("detail")) detail_distance_init(); }     /* how far away things keep their detail (F2) */
+    { extern void hud_opacity_init(void); if (ps3_edition_has("hud-opacity")) hud_opacity_init(); }     /* how see-through the HUD is (F2) */
     if (const char* e = getenv("PS3_PC_SHADOW_RINGS"); e && *e == '1')
         if (ps3_edition_has("shadows-far")) inf2_shadowdist_install_at(EA(0x00568338));    /* F2 > Shadow distance works here, too (docs/SHADOWS.md). Off when not set, until it is tested */
     derive_vfs_root(argv[1]);

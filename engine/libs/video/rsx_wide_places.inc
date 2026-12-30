@@ -202,6 +202,10 @@ static int wp_place(const wp_draw* d, int* move)
     const int across = cb[0] <= -0.98f && cb[1] >= 0.98f, down = cb[2] <= -0.98f && cb[3] >= 0.98f;
     wp_piece* const p = asks ? &s_wp.piece[id] : NULL;
     *move = asks ? 0 : reach;
+    /* A box without a width says nothing of where a draw is: its corners are all given at one point and the vertex program spreads them
+     * (the "!" over somebody with a mission), or one of them is behind the camera. Through one of the world's cameras, and with nothing
+     * said of it by the title, it is the world's all the same. Pinned, it was squeezed and drawn nearer the middle than the person. */
+    if (!(cb[1] > cb[0])) return !told && d->shape == 1 ? WP_CAMERA : WP_PIN;
     if (s_wp_pages && p && d->tex_mask && !film && across) {
         p->sheet = 1;
         if (!s_wp.page && !down) {                                   /* not as high as the screen: a page's */

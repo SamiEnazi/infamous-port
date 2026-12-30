@@ -28,7 +28,7 @@ How much memory it needs, and how long Setup takes on a slow PC, nobody has meas
 - **More than 60 pictures a second** in fights, with things that break and fly, and in the missions with a timer.
 - **Any copy that is not a European disc:** American, Asian, Japanese, from the PlayStation Store. We have only a European disc. How well your game's program fits is
   in the zip that the report makes, as `edition.txt`. `edition.shape` beside it is how that program is built: lengths, addresses and hashes of its functions, no code and no
-  data. With it the port can be fitted to a copy that we do not have.
+  data. With it the port can be fitted to a copy that we do not have. `game.log` says in one line (`[edition]`) how many of our addresses your copy bears out.
 - **Setup with a disc image.**
 - **`inFAMOUS.exe`,** *Add to Steam*, and an update when there is one.
 - **Controllers** and speakers in 5.1 or 7.1.
@@ -60,7 +60,7 @@ F9 does nothing you can see (it sets a mark in a log of ours). There is no quick
 
 1. Close the game, and do not start it twice again: it keeps the logs of the last two starts.
 2. Press **REPORT A PROBLEM** in `inFAMOUS.exe`, or double-click **`Make a report.cmd`** in the port's folder. It puts one zip file on your desktop. It sends nothing.
-3. Open [Issues](../../../issues) on GitHub, choose **Problem with the port**, fill in the form and drag the zip into it.
+3. Open [Issues](../../../issues) on GitHub, choose **Something does not work**, fill in the form and drag the zip into it.
 
 This works after a failed Setup, too. If the trouble is at one place in the game, attach the save as well (its folder, as a zip).
 

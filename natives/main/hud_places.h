@@ -113,7 +113,9 @@ public:
             number = spread(gamePointer(parent) && isPiece(parent) ? parent : node) & THUD_ID_MASK;
         }
         if (stays) return w;
-        return w | (reach > 0 ? THUD_ASK | number << THUD_ID_SHIFT | (uint32_t)reach : 0u) | (code != kText && still(part, node) ? THUD_EDGE : 0u);
+        /* The number goes with the word also when nothing is to move (the HUD in the middle, reach 0): the engine knows by it that a
+         * page's background is one piece, and makes all of it as wide as the picture. Without it the map's paper ended at the 16:9. */
+        return w | THUD_ASK | number << THUD_ID_SHIFT | (uint32_t)(reach > 0 ? reach : 0) | (code != kText && still(part, node) ? THUD_EDGE : 0u);
     }
     void begin() { asked = 0; }             /* a group of parts: what was found may be another by now */
 };

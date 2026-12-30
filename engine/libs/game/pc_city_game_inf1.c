@@ -416,7 +416,7 @@ static int rows_room(mark_t* m, uint32_t more)
 static uint32_t s_open;                 /* the camera whose picture is open and has no city yet */
 #define SHADERS 1024u
 struct place { uint32_t camera, cls, times; struct city_cull_view v; };
-static struct place s_glow, s_late;     /* the picture's further marks are still to come: behind group 3 (its last class, drawn so many times yet), behind class 57 */
+static struct place s_glow, s_late;     /* the picture's further marks are still to come: behind group 3 and behind the far districts (behind the class `cls`, drawn so many times yet) */
 static int s_glow_on;
 static void place_mark(ppu_context* c, struct place* p);
 static struct {
@@ -432,6 +432,18 @@ static uint32_t k_find(uint32_t cls)
     for (uint32_t h = cls * 0x9E3779B1u >> 21; K.of[h]; h = (h + 1u) % (2u * SHADERS)) if (pc_city_shader(K.of[h] - 1u)->class_ea == cls) return K.of[h] - 1u;
     return ~0u;
 }
+/* The classes begun since the picture was opened. What a class has at +0x24 is this picture's only then: before that it is what an earlier
+ * picture left there, and that memory is another class's by now */
+#define BEGUN 512u                      /* (at most 122 a picture; an entry of an earlier picture is an empty one) */
+static struct { uint32_t cls, picture; } s_begun[BEGUN];
+static uint32_t begun_at(uint32_t cls)
+{
+    uint32_t h = cls * 0x9E3779B1u >> 23;
+    for (uint32_t k = 0; k < BEGUN && s_begun[h].picture == K.picture && s_begun[h].cls != cls; k++) h = (h + 1u) % BEGUN;
+    return h;
+}
+static void begun(uint32_t cls) { const uint32_t h = begun_at(cls); s_begun[h].cls = cls; s_begun[h].picture = K.picture; }
+static int was_begun(uint32_t cls) { const uint32_t h = begun_at(cls); return s_begun[h].picture == K.picture && s_begun[h].cls == cls; }
 static void k_picture(void)
 {
     K.picture++; K.shader = ~0u;
@@ -449,7 +461,7 @@ static void k_picture(void)
 static uint32_t commands_at(void) { const uint32_t b = g32(COMMANDS); return gok(b) ? g32(b + 8u) : 0u; }
 static void hook_begin(ppu_context* c, ppu_hook_body body)
 {
-    if (s_open || s_late.camera) { K.cls = (uint32_t)c->gpr[3]; K.shader = k_find(K.cls); K.at = commands_at(); }
+    if (s_open || s_late.camera) { K.cls = (uint32_t)c->gpr[3]; K.shader = k_find(K.cls); K.at = commands_at(); begun(K.cls); }
     if (Y.on) { const uint32_t now = commands_at(); y_read(Y.at, now); Y.at = now; }
     go_on(H_BEGIN, c, body);
 }
@@ -521,7 +533,7 @@ static void hook_draw(ppu_context* c, ppu_hook_body body)
     const uint32_t cls = (uint32_t)c->gpr[3];
     go_on(H_DRAW, c, body);
     if (s_glow.camera && cls == s_glow.cls && !--s_glow.times) place_mark(c, &s_glow);
-    if (s_late.camera && g32(cls + 0x324u) == CITY1_LATE_GROUP) place_mark(c, &s_late);         /* behind the game's own draws of class 57 */
+    if (s_late.camera && (s_late.cls ? cls == s_late.cls && !--s_late.times : g32(cls + 0x324u) == CITY1_LATE_GROUP)) place_mark(c, &s_late);
     if (Y.on) {
         const uint32_t now = commands_at();
         y_read(Y.at, now); Y.at = now;                  /* (as far as its first list) */
@@ -542,6 +554,18 @@ static void vertex_constants(mark_t* m, int opens, uint32_t place, uint32_t* old
         m->n += S->nclass + 1u; K.told[i] = 1;
     }
 }
+/* The far districts are their texture times one constant, and the game makes that one grey (0x0BA3A8). Any other colour is a wrong one: a line
+ * in the log, or nobody could tell it from a wrong texture */
+static void late_colour(uint32_t cls, const uint32_t row[4])
+{
+    static uint32_t said;
+    float f[3];
+    memcpy(f, row, sizeof f);
+    const float least = f[0] < f[1] ? f[0] < f[2] ? f[0] : f[2] : f[1] < f[2] ? f[1] : f[2], most = f[0] > f[1] ? f[0] > f[2] ? f[0] : f[2] : f[1] > f[2] ? f[1] : f[2];
+    if (most - least <= 0.02f * most || said >= 6u) return;
+    said++;
+    fprintf(stderr, "[city] the far districts' light is not grey: %g %g %g (class %08X, number %u)\n", f[0], f[1], f[2], cls, g32(cls + 0x80u));
+}
 static void frame_constants(mark_t* m, uint32_t place)
 {
     static rsx_fp_constant_block k;     /* (main thread) */
@@ -554,6 +578,7 @@ static void frame_constants(mark_t* m, uint32_t place)
         if (!(S->flags & CITY_SHADER_CLASS_ROWS) || !gok(S->class_ea) || city_place_of(S) != place) continue;
         const uint32_t program = g32(S->class_ea + 0x1Cu), copy = g32(S->class_ea + 0x24u);
         if (!gok(program)) continue;
+        if (!was_begun(S->class_ea)) { old++; continue; }
         const uint32_t bytes = g32(program), at = copy ? copy : program + g32(program + 0x10u);
         if (!gok(at) || !bytes || bytes > 0x4000u) continue;
         if (copy >= all && copy - all < 0x690000u && (copy < s_copies_from || copy >= used)) { old++; continue; }        /* it was not begun for this picture */
@@ -566,6 +591,7 @@ static void frame_constants(mark_t* m, uint32_t place)
         head[0] = i; head[1] = n; head[2] = head[3] = 0;
         if (!b) memcpy(m->rows[m->n + 1u], k.values, 16u * n);
         else for (uint32_t r = 0; r < n; r++) for (uint32_t w = 0; w < 4u; w++) m->rows[m->n + 1u + r][w] = rsx_fp_sanitize_constant_word(b->rows[r][w]);
+        if (place == CITY_PLACE_LATE && n == 1u) late_colour(S->class_ea, m->rows[m->n + 1u]);
         m->n += n + 1u; sent++;
     }
     vertex_constants(m, 0, place, &old);
@@ -709,7 +735,7 @@ static void place_missing(struct place* p, uint32_t place)
 {
     p->camera = 0;
     if (pc_city_level() < 3 || s_unplaced >= 3u || !place_any(place)) return;
-    fprintf(stderr, "[city] a picture went by without the city's place %s%s\n", place == CITY_PLACE_GLOW ? "behind group 3" : "behind class 57", ++s_unplaced == 3u ? ": from now on nothing is left out" : "");
+    fprintf(stderr, "[city] a picture went by without the city's place %s%s\n", place == CITY_PLACE_GLOW ? "behind group 3" : "behind the far districts", ++s_unplaced == 3u ? ": from now on nothing is left out" : "");
 }
 /* PS3_PC_CITY_EARLYZ=1 (0): the mark that opens the picture's pass brings the view and the generation of the first mark, and the city's near depth is
  * laid there: what the game draws in between is not shaded where a building covers it (pc_city_cull.c). The view has to be the one the first
@@ -789,6 +815,41 @@ static int glow_from(uint32_t camera)   /* 1 = there will be such a mark */
     for (uint32_t i = 0; i < n; i++) s_glow.times += class_at(list, i) == s_glow.cls;
     return 1;
 }
+/* The far districts' class is of group 11, but so is every class the game gives no group of its own (0x25BD68), and an area can bring one. The
+ * mark is behind the city's own class: in front of it that class is not begun yet, and its one constant would be whatever stands there */
+static int late_class(uint32_t cls)
+{
+    for (uint32_t i = 0; ; i++) {
+        const struct city_shader* S = pc_city_shader(i);
+        if (!S) return 0;
+        if (S->class_ea == cls && city_place_of(S) == CITY_PLACE_LATE) return 1;
+    }
+}
+static void late_other(uint32_t cls)
+{
+    static uint32_t said[6], n;
+    for (uint32_t i = 0; i < n; i++) if (said[i] == cls) return;
+    if (n == 6u) return;
+    said[n++] = cls;
+    fprintf(stderr, "[city] class %08X, number %u, is drawn in the far districts' group, too\n", cls, g32(cls + 0x80u));
+}
+static void late_from(uint32_t camera)
+{
+    const uint32_t list = g32(camera + 0x384u), count = g32(camera + 0x388u), n = !gok(list) ? 0u : count < 512u ? count : 512u;
+    uint32_t last = 0, mine = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t cls = class_at(list, i);
+        if (!cls || g32(cls + 0x324u) != CITY1_LATE_GROUP) continue;
+        if (late_class(cls)) mine = cls;                        /* (whatever its draw is: several go through 0x260C10) */
+        else if (g32(g32(g32(cls) + 0x10u)) == EA(0x00260C10)) last = cls;      /* (one with a draw of its own may never come by hook_draw) */
+    }
+    s_late.cls = mine ? mine : last; s_late.times = 0;      /* 0: none in the list, then behind the first that comes */
+    for (uint32_t i = 0; s_late.cls && i < n; i++) {
+        const uint32_t cls = class_at(list, i);
+        s_late.times += cls == s_late.cls;
+        if (mine && cls && cls != mine && g32(cls + 0x324u) == CITY1_LATE_GROUP) late_other(cls);
+    }
+}
 /* (the same function also begins group 7: then the picture has its city already) */
 static void hook_place(ppu_context* c, ppu_hook_body body)
 {
@@ -808,6 +869,7 @@ static void hook_place(ppu_context* c, ppu_hook_body body)
                 if (w) w->placed = 1;
                 s_late.v = s_glow.v = v; s_late.camera = camera; placed = 1;
                 s_late.v.flags |= CITY_VIEW_LATE;
+                late_from(camera);
                 s_glow.v.flags = (v.flags & ~(uint32_t)CITY_VIEW_OCCLUSION) | CITY_VIEW_GLOW;       /* (a pyramid more than these few are worth) */
             }
         }
@@ -981,8 +1043,8 @@ void pc_city_game_install(void)
     { const char* const e = getenv("PS3_PC_CITY_FADES"); if (!(e && *e == '0') && ppu_hook_exists(TINT)) { s_tint_was = ppu_hook_get(TINT); ppu_hook_set(TINT, hook_tint); } }
     static const char* const what[4] = { "", "registering only: the picture is the game's", "drawn on top of the game's own draws", "drawn instead of the game's own draws" };
     fprintf(stderr, "[city] PS3_PC_CITY=%d: %s\n", pc_city_level(), what[pc_city_level() & 3]);
-    fprintf(stderr, "[city] parts: moving and swapped textures %s, the place behind group 3 %s, lights in the object's own space %s\n", pc_city_part('a') ? "on" : "off",
-            s_glow_on ? "on" : "off", pc_city_part('l') ? "on" : "off");
+    fprintf(stderr, "[city] parts: moving and swapped textures %s, the place behind group 3 %s, lights in the object's own space %s, the far districts %s\n", pc_city_part('a') ? "on" : "off",
+            s_glow_on ? "on" : "off", pc_city_part('l') ? "on" : "off", pc_city_part('f') ? "on" : "off");
     __atomic_store_n(&s_host.level, (uint32_t)pc_city_level(), __ATOMIC_RELEASE);
 }
 #endif /* !PS3_TITLE_INF2 */

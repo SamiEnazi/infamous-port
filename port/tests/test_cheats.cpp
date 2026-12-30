@@ -302,7 +302,11 @@ int main()
     CHECK(ps3_cheat_set(ps3_cheat_find("xp"), 5000) && ps3_cheat_set(ps3_cheat_find("xp"), 700));
     CHECK(vm_read32(kState + XP) == 0); frame(); CHECK(vm_read32(kState + XP) == 5700); frame(); CHECK(vm_read32(kState + XP) == 5700 && asBefore());
     set("karmarank", 7); frame(); refresh();
-    CHECK(readFloat(kState + KARMA) == 650 && ps3_cheat_find("karmarank")->value == 0 && asBefore() && strstr(s_rankHelp, "Hero (650"));
+    CHECK(readFloat(kState + KARMA) == 650 && ps3_cheat_find("karmarank")->value == 7 && asBefore() && strstr(s_rankHelp, "Hero (650"));
+    /* the row keeps what was asked for until it is done, then shows the rank he has: a step from there reaches the next one */
+    set("karmarank", 6); refresh(); CHECK(ps3_cheat_find("karmarank")->value == 6); frame(); refresh();
+    CHECK(readFloat(kState + KARMA) == 350 && ps3_cheat_find("karmarank")->value == 6);
+    set("karmarank", 7); frame(); CHECK(readFloat(kState + KARMA) == 650);
     for (int i = 0; i < 7; i++) CHECK(!strcmp(kRankNames[i + 1], kRank[i].name) && !strcmp(rankName(kRank[i].karma), kRank[i].name));
     set("karmaside", 1); CHECK(karma(-50) == 650 && karma(20) == 670);
     set("karmaside", 2); CHECK(karma(-50) == 620 && karma(20) == 620);

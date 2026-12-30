@@ -408,6 +408,23 @@ static void vk_live_test(void)
     e = *end ? end + 1 : end;
 }
 
+/* The upscaler's output is the picture's rectangle in the window, and the game's size is a part of it. A window of the same shape
+ * and another size says nothing to the cameras, so it is looked at here: once the size has stood still (the cameras, asked after
+ * 400 ms, get the time to rebuild first), the targets are made again. */
+static void vk_live_window(void)
+{
+    static u32 was_w, was_h;
+    static unsigned long long since;
+    u32 ww = 0, wh = 0;
+    if (!s_up_win_w || !vk_up_window(&ww, &wh) || (ww == s_up_win_w && wh == s_up_win_h)) { was_w = 0; return; }
+    extern unsigned long long ps3_ms_now(void);
+    if (ww != was_w || wh != was_h) { was_w = ww; was_h = wh; since = ps3_ms_now(); return; }
+    if (ps3_ms_now() - since < 700ull) return;
+    VK_LOG("[live] the picture in the window is %ux%u now (was %ux%u)\n", ww, wh, s_up_win_w, s_up_win_h);
+    s_up_win_w = ww; s_up_win_h = wh;                /* asked once, also if the rebuild turns the upscaler off */
+    __atomic_store_n(&s_live_req, 1, __ATOMIC_RELEASE);
+}
+
 static void vk_live_tick(void)
 {
     { static int aa = -1;                            /* [smaat] PS3RECOMP_AA is live: the jitter, the camera, the mip bias with it */
@@ -424,6 +441,7 @@ static void vk_live_tick(void)
     if (s_live_on && s_vk.eng_active) {             /* [wide] a window of another shape: the title is asked, and followed */
         ps3_aspect_follow(s_vk.sc_extent.width, s_vk.sc_extent.height);
         if (__builtin_expect(vk_live_shape() != 0, 0)) __atomic_store_n(&s_live_req, 1, __ATOMIC_RELEASE);
+        vk_live_window();
     }
     if (__builtin_expect(!__atomic_load_n(&s_live_req, __ATOMIC_ACQUIRE), 1)) return;
     __atomic_store_n(&s_live_req, 0, __ATOMIC_RELEASE);

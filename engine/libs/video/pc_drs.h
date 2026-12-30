@@ -57,7 +57,7 @@ typedef struct pc_auto_pc {
 typedef struct pc_auto_pick {
     int card, cpu;                   /* the levels */
     int q;                           /* the size drawn at, twelfths of 720p: never more than the screen shows */
-    int msaa, drs;                   /* what of Ultra's 2x MSAA is left on this screen; the dynamic size (it cannot run with MSAA) */
+    int drs;                         /* the dynamic size */
 } pc_auto_pick;
 void pc_auto_choose(const pc_auto_pc* pc, pc_auto_pick* out);
 

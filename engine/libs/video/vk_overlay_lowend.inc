@@ -124,7 +124,7 @@ static const char* auto_value(int i)
     static char size[8];
     const pc_auto_pick& a = auto_pick();
     if (!strcmp(kAuto[i].var, "PS3RECOMP_RENDER_SCALE")) { snprintf(size, sizeof size, "%g", a.q / 12.0); return size; }
-    if (!strcmp(kAuto[i].var, "PS3RECOMP_MSAA")) return a.msaa ? "2" : "off";
+    if (!strcmp(kAuto[i].var, "PS3RECOMP_MSAA")) return "off";     /* Ultra's 2x is the player's choice (pc_drs.c) */
     if (!strcmp(kAuto[i].var, "PS3_PC_DRS")) return a.drs ? "1" : "0";
     return kAuto[i].v[kAuto[i].by == BY_CPU ? a.cpu : a.card];
 }

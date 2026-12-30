@@ -162,9 +162,8 @@ void pc_auto_choose(const pc_auto_pc* pc, pc_auto_pick* out)
     for (int i = 0; i < 4 && pc->h > 0; i++)
         if (size[i] * 60 >= pc->h * 9 / 10) { if (size[i] < most) out->q = size[i]; break; }
     out->card = card; out->cpu = cpu;
-    const double mpix = (out->q * 60.0) * (out->q * 60.0) * (wide ? shape : 16.0 / 9.0) / 1e6;
-    out->msaa = card == 3 && mpix < 4.2;
-    out->drs = !out->msaa;
+    out->drs = 1;                      /* and no MSAA for anybody by itself: it cannot run with it, and its price depends on the
+                                        * scene, not on the samples (2026-12-30, a street at 1440p: 157 pictures a second without, 30 with 2x) */
 }
 
 int pc_drs_screen(unsigned gw, unsigned gh, unsigned guest_w, unsigned guest_h)

@@ -241,6 +241,12 @@ try {
     $r = Start-Port $at (Join-Path $tmp "m\user"); Check ($r.Code -eq 1 -and $r.Text -match 'encrypted') "encrypted game files: $($r.Text)"
     $at = New-Port (Join-Path $tmp "m\port"); New-File (Join-Path $at "game\disc\PS3_GAME\USRDIR\cache\psarc\install2\infamous2.psarc_s") ([Text.Encoding]::ASCII.GetBytes("PSAR."))
     $r = Start-Port $at (Join-Path $tmp "m\user"); Check ($r.Code -eq 1 -and $r.Text -match 'not whole') "a game file that was cut off: $($r.Text)"
+    # a new zip over the old folder: the game in it is the one from before
+    $at = New-Port (Join-Path $tmp "m\port"); $engine = [IO.File]::ReadAllBytes((Join-Path $at "work\port\build\InfamousRecomp.exe")); New-File (Join-Path $at "ready\engine\InfamousRecomp.exe") $engine
+    $r = Start-Port $at (Join-Path $tmp "m\user"); Check ($r.Code -eq 0 -and $r.Given) "the engine of this version: $($r.Text)"
+    $engine[$engine.Length - 1] = $engine[$engine.Length - 1] -bxor 1; New-File (Join-Path $at "ready\engine\InfamousRecomp.exe") $engine
+    $r = Start-Port $at (Join-Path $tmp "m\user2"); Check ($r.Code -eq 1 -and $r.Text -match 'newer than your game' -and -not $r.Given -and $r.Text -notmatch 'CategoryInfo|line:\d') "a game older than its folder: $($r.Text)"
+    New-File (Join-Path $at "work\port\build\engine-from.txt") ([byte[]](5)); $r = Start-Port $at (Join-Path $tmp "m\user3"); Check ($r.Code -eq 0 -and $r.Given) "an engine that was compiled here: $($r.Text)"
     $at = New-Port (Join-Path $tmp "m\port"); [IO.File]::WriteAllText((Join-Path $at "config.local.json"), "{ not json")
     $r = Start-Port $at (Join-Path $tmp "m\user"); Check ($r.Code -eq 0 -and $r.Given -match 'elf there=True' -and $r.Text -match 'not valid JSON.*config.local.json' -and $r.Text -notmatch 'CategoryInfo|line:\d') "a broken config.local.json is named, and the game starts: $($r.Text)"
     foreach ($t in "", "5", "[]", "null") {

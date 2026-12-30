@@ -2,7 +2,7 @@
 
     python3 -I tools/update_check.py [--root <port folder>] [--force] [--no-ask]
 
-    --force    ask GitHub now. Otherwise at most every 6 hours, and the last answer counts until then
+    --force    ask GitHub now. Otherwise at most every hour, and the last answer counts until then
     --no-ask   only the last answer ("Check automatically" is off)
 
 The answer is work/update/status.txt (engine/libs/video/vk_overlay_update_status.h); check.json beside it is what GitHub said last. Offline,
@@ -106,7 +106,7 @@ def check(root, force=False, may_ask=True):
     except (OSError, ValueError, AttributeError):
         pass
     now = int(time.time())
-    due = now >= c["wait"] and (now >= c["asked"] + 6 * 3600 or now < c["asked"])       # (asked in the future: the clock was wrong)
+    due = now >= c["wait"] and (now >= c["asked"] + 3600 or now < c["asked"])       # (asked in the future: the clock was wrong)
     if force or (may_ask and due):
         try:
             code, headers, release = newest_release(c["etag"] if c["tag"] else "")

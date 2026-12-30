@@ -2732,3 +2732,7 @@ en: Trophy popup
 ar: نافذة الجوائز
 en: The sign when you earn a trophy. The Trophies page has them all either way.
 ar: الإشعار الذي يظهر عند الفوز بجائزة. وصفحة الجوائز تعرضها كلها في الحالتين.
+en: HUD opacity
+ar: عتامة واجهة اللعب
+en: Health, energy and the minimap. 100% is as the game has them, 0% hides them.
+ar: الصحة والطاقة والخريطة المصغّرة. ‏100% كما هي في اللعبة، و0% تخفيها.

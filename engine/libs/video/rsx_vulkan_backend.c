@@ -793,6 +793,15 @@ static int vk_wide_pin_rect(u32 gw, u32 gh, u32 w, u32 h, int up, u32* ox, u32* 
 /* Where a w x h frame goes in an sw x sh window: its own shape, centred. 0 =
  * the whole window (16:9 picture, or the same shape within a pixel). */
 static float s_pic_part[4] = { 0.0f, 0.0f, 1.0f, 1.0f };      /* [debug] the last one, as parts of the window (vk_debug_picture) */
+/* The log says where the picture goes, each time that changes: a report of bars or of a squeezed picture then shows which size was off. */
+static void vk_wide_fit_note(u32 w, u32 h, u32 sw, u32 sh, const VkOffset3D* o0, const VkOffset3D* o1)
+{
+    static int was[6];
+    const int now[6] = { (int)sw, (int)sh, o0->x, o0->y, o1->x, o1->y };
+    if (!memcmp(was, now, sizeof was)) return;
+    memcpy(was, now, sizeof was);
+    fprintf(stderr, "[RSX vulkan] window: swapchain %ux%u, the picture %dx%d at %d,%d (the frame is %ux%u)\n", sw, sh, o1->x - o0->x, o1->y - o0->y, o0->x, o0->y, w, h);
+}
 static int vk_wide_fit(u32 w, u32 h, u32 sw, u32 sh, VkOffset3D* o0, VkOffset3D* o1)
 {
     s_pic_part[0] = s_pic_part[1] = 0.0f; s_pic_part[2] = s_pic_part[3] = 1.0f;
@@ -807,9 +816,10 @@ static int vk_wide_fit(u32 w, u32 h, u32 sw, u32 sh, VkOffset3D* o0, VkOffset3D*
     else if (a < b) fw = (u32)(((u64)sh * w + h / 2u) / h);
     if (fw > sw) fw = sw;
     if (fh > sh) fh = sh;
-    if (fw + 1u >= sw && fh + 1u >= sh) return 0;
+    if (fw + 1u >= sw && fh + 1u >= sh) { vk_wide_fit_note(w, h, sw, sh, o0, o1); return 0; }
     o0->x = (int32_t)((sw - fw) / 2u); o0->y = (int32_t)((sh - fh) / 2u);
     o1->x = o0->x + (int32_t)fw; o1->y = o0->y + (int32_t)fh;
+    vk_wide_fit_note(w, h, sw, sh, o0, o1);
     s_pic_part[0] = (float)o0->x / (float)sw; s_pic_part[1] = (float)o0->y / (float)sh;
     s_pic_part[2] = (float)o1->x / (float)sw; s_pic_part[3] = (float)o1->y / (float)sh;
     return 1;
@@ -1147,8 +1157,10 @@ static PFN_vkVoidFunction vk_made_fn(VkDevice d, const char* name)     /* the co
 }
 static void vk_made_get(unsigned long long out[2]) { out[0] = __atomic_load_n(&s_vk_made, __ATOMIC_RELAXED); out[1] = rsx_spirv_translated(); }
 
+#include "vk_guard.inc"          /* PS3_VK_GUARD: is anything freed while recorded commands still name it? */
 static int vk_load_device_functions(void)
 {
+    vk_gd_install();
     s_vk_real_gp = NULL; s_vk_real_cp = NULL;    /* (another device's) */
 #define LOAD_D(name) \
     if (!(p##name = (PFN_##name)pvkGetDeviceProcAddr(s_vk.device, #name))) \
@@ -2222,6 +2234,28 @@ static int vk_amd_own_driver(void)
     memset(&p, 0, sizeof p);
     if (s_vk.phys) pvkGetPhysicalDeviceProperties(s_vk.phys, &p);
     return p.vendorID == 0x1002u && !(s_lost.have_props && s_lost.props.driverID == VK_DRIVER_ID_MESA_RADV_KHR);
+}
+/* 1 = Intel graphics on Intel's own driver (Windows). Mesa's driver for the same cards is another program. */
+static int vk_intel_own_driver(void)
+{
+    VkPhysicalDeviceProperties p;
+    memset(&p, 0, sizeof p);
+    if (s_vk.phys) pvkGetPhysicalDeviceProperties(s_vk.phys, &p);
+    return p.vendorID == 0x8086u && !(s_lost.have_props && s_lost.props.driverID == VK_DRIVER_ID_INTEL_OPEN_SOURCE_MESA_KHR);
+}
+/* PS3_VK_INDIRECT_COUNT: 1 = draws whose number the card reads from a buffer (vkCmdDrawIndexedIndirectCountKHR), 0 = none anywhere.
+ * Unset: on, but not with Intel's own driver. A PC with Arc graphics lost its device, and Windows with it, on two drivers (101.8735 and
+ * 101.9261), and both times the card had last begun such a draw: once a merged one of a shadow map, whose numbers the processor writes
+ * (vk_dmerge.inc), and with those off one of the static city, whose numbers a compute shader writes. No broken rule of Vulkan was found in
+ * either, so that the call is to blame is likely, not proven. Without it the city's unused commands are empty (pc_city_cull.c) and the
+ * merged draws are recorded one by one: the same picture. */
+static int vk_indirect_count_on(void)
+{
+    const char* const e = getenv("PS3_VK_INDIRECT_COUNT");
+    const int set = e && *e, on = set ? *e != '0' : !vk_intel_own_driver();
+    if (set || !on)
+        VK_LOG("draws with a count from a buffer: %s (PS3_VK_INDIRECT_COUNT%s)\n", on ? "on" : "off", set ? "" : " unset: off with Intel's own driver");
+    return on;
 }
 /* (track C) PS3_RSX_BARBATCH (default on, off on AMD's own drivers: an image barrier there may be what decompresses
  * DCC / HTILE, so they keep every one. On Mesa's RADV it is on: there an image barrier from GENERAL to GENERAL changes nothing in the
@@ -5236,6 +5270,11 @@ static void vk_window_open(const char* title)
       SDL_SetNumberProperty(props, SDL_PROP_WINDOW_CREATE_FLAGS_NUMBER, (Sint64)flags);
       s_vk.window = props ? SDL_CreateWindowWithProperties(props) : NULL;
       SDL_DestroyProperties(props); }
+    /* Wayland: a window gets its size from the compositor (a tiling one gives its own, a full screen the screen's), and nothing
+     * tells a swapchain later that it was made with another one. Waited for before the first is made. */
+    { const char* vd = SDL_GetCurrentVideoDriver();
+      if (s_vk.window && vd && !strcmp(vd, "wayland") && !SDL_SyncWindow(s_vk.window))
+          VK_LOG("window: the compositor has not given the final size yet\n"); }
     s_vk.windowed = 1;          /* so vk_window_drop also shuts SDL video down */
     if (!s_vk.window) {
         char why[256];
@@ -5278,6 +5317,11 @@ static void vk_window_open(const char* title)
  * swapchain is rebuilt as soon as the window has an area again. */
 static int s_sc_minimized;
 #define VK_SC_NO_AREA 1
+/* Wayland: the surface has no size of its own (s_sc_unsized), so the driver never says that a swapchain is out of date when the
+ * window gets another size. The old one stayed, and the compositor stretched it over the window: the picture squeezed and at the
+ * old size's resolution, the menu looking right all the same. SDL says the new size: s_win_px (w << 32 | h, 0 = seen to). */
+static int s_sc_unsized;
+static u64 s_win_px;
 
 /* ---- (rsx5, round 3) hitch causes around the present -----------------------
  * The swapchain acquire and present are timed on whichever thread makes them
@@ -6047,6 +6091,7 @@ static int vk_create_swapchain(void)
     }
 
     VkExtent2D ext = caps.currentExtent;
+    s_sc_unsized = ext.width == 0xFFFFFFFFu;
     if (ext.width == 0xFFFFFFFFu) {
         int w = 0, hh = 0;
         SDL_GetWindowSizeInPixels(s_vk.window, &w, &hh);
@@ -6207,6 +6252,20 @@ static void vk_fif_advance(void);
  * thread: the frame cap is re-read at the next present, a present mode or a
  * fullscreen change rebuilds the swapchain before the next acquire. */
 static volatile int s_fps_cap_dirty, s_present_dirty;
+/* the window's thread, for every event */
+static void vk_window_size_said(const SDL_Event* e)
+{
+    if (e->type != SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED || e->window.data1 <= 0 || e->window.data2 <= 0) return;
+    VK_LOG("window: now %dx%d pixels\n", e->window.data1, e->window.data2);
+    __atomic_store_n(&s_win_px, (u64)(u32)e->window.data1 << 32 | (u32)e->window.data2, __ATOMIC_RELEASE);
+}
+/* the presenting thread: the swapchain made again if it has another size than the window (once for each size SDL says) */
+static void vk_window_size_follow(void)
+{
+    if (__builtin_expect(!__atomic_load_n(&s_win_px, __ATOMIC_RELAXED), 1)) return;
+    const u64 px = __atomic_exchange_n(&s_win_px, 0, __ATOMIC_ACQUIRE);
+    if (s_sc_unsized && px && ((u32)(px >> 32) != s_vk.sc_extent.width || (u32)px != s_vk.sc_extent.height)) s_present_dirty = 1;
+}
 static int vk_set_fps_cap(const char* v) { (void)v; s_fps_cap_dirty = 1; return 1; }
 static int vk_set_present(const char* v) { (void)v; s_present_dirty = 1; return 1; }
 static int vk_set_fullscreen(const char* v)
@@ -6725,7 +6784,8 @@ static void vk_present_finish(VkCommandBuffer cmd, VkFence fence, VkSemaphore ac
 {
     int sc = s_vk.windowed && s_vk.swapchain && !s_sc_minimized;
     if (hold) sc = 0;                           /* (freeze) submitted, not shown: the last picture stays */
-    if (sc && s_present_dirty) {                /* [overlay] present mode / fullscreen changed live */
+    if (sc) vk_window_size_follow();
+    if (sc && s_present_dirty) {                /* [overlay] present mode / fullscreen changed live; the window's size (Wayland) */
         s_present_dirty = 0;
         vk_swapchain_lost();
         sc = s_vk.windowed && s_vk.swapchain && !s_sc_minimized;
@@ -7059,7 +7119,8 @@ static void vk_present_window(void)
 static void vk_present_window_body(void)
 {
     if (!s_vk.windowed || !s_vk.swapchain || s_sc_minimized) return;
-    if (s_present_dirty) {                  /* [overlay] present mode / fullscreen changed live */
+    vk_window_size_follow();
+    if (s_present_dirty) {                  /* [overlay] present mode / fullscreen changed live; the window's size (Wayland) */
         s_present_dirty = 0;
         vk_swapchain_lost();
         if (!s_vk.windowed || !s_vk.swapchain || s_sc_minimized) return;
@@ -7314,9 +7375,11 @@ typedef struct vk_eng_obj {
      * their end -- `im` stays what every reader reads. ms_ok: ms holds the
      * target's picture (a full clear, or a colour copy of `im`); a draw into
      * `im` without it (a 1x pass) clears it. ms_fb / ms_set: the colour
-     * copy's framebuffer and descriptor set (vk_ms_unresolve). */
+     * copy's framebuffer and descriptor set (vk_ms_unresolve). ms_own: ms (a colour's) is in the layout programs read it in
+     * (PS3RECOMP_MSAA_OWNREAD); ms_ser: its number, no two twins of a session have the same. */
     vk_image ms;
-    u8       ms_elig, ms_ok;
+    u8       ms_elig, ms_ok, ms_own;
+    u32      ms_ser;
     u16      ms_dw, ms_dh;           /* [aa] while !ms_ok: the corner (0,0)-(dw,dh) of `im` newer than ms */
     VkFramebuffer   ms_fb;
     VkDescriptorSet ms_set;
@@ -7452,6 +7515,8 @@ static void vk_fx_shutdown(void);
 /* ---- [aa] MSAA state (the code: vk_msaa.inc) ----------------------------- */
 #define VK_MS_FB_CACHE 32u
 #define VK_MS_SETS     128u
+#define VK_MS_OWN_SETS 128u
+enum { VK_MS_OWN_LOOP = 1, VK_MS_OWN_INPUT = 2 };
 static struct {
     int      read;                    /* PS3RECOMP_MSAA read                            */
     u32      want;                    /* asked: 1 off, 2, 4, 8                          */
@@ -7460,6 +7525,15 @@ static struct {
     int      exts;                    /* the render-pass-2 + depth-resolve extensions on */
     PFN_vkCreateRenderPass2KHR crp2;
     VkRenderPass rp[RSX_BE_MAX_COLOR_TARGETS + 1];   /* n colours + depth, resolves   */
+    /* PS3RECOMP_MSAA_OWNREAD (vk_ms_own_init): how a draw reads its own target in its multisampled pass, 0 = it reads a copy */
+    int      own;
+    int      srs, fbl;                /* the device: programs run once a sample; the feedback loop layout */
+    VkRenderPass          rp_own[RSX_BE_MAX_COLOR_TARGETS + 1];
+    VkDescriptorSetLayout olay;       /* set 1: the colour twins 0..3                   */
+    VkPipelineLayout      opl;        /* { the guest set layout, olay }                 */
+    VkDescriptorPool      opool;
+    struct { u32 n, ser[RSX_BE_MAX_COLOR_TARGETS]; VkDescriptorSet set; } oset[VK_MS_OWN_SETS];
+    u32      one;
     struct { u32 key[RSX_BE_MAX_COLOR_TARGETS + 1]; VkFramebuffer fb; } fb[VK_MS_FB_CACHE];
     u32      fb_count;
     vk_image scratch;                 /* depth for a pass that names none              */
@@ -7476,7 +7550,7 @@ static struct {
     u32      usets, ufailed;
     /* counters (the [aa] stats line every 10 s) */
     unsigned long long pass_ms, pass_1x, draw_ms, draw_1x, made, unres, unres_fail,
-                       stale_c, stale_z, why[8];
+                       stale_c, stale_z, why[8], own_draws, own_copies;
     double   made_mb;
     u64      t_print;
 } s_ms = { .want = 1u, .n = 1u, .bits = VK_SAMPLE_COUNT_1_BIT };
@@ -7485,6 +7559,7 @@ static void vk_ms_clear_color(vk_eng_obj* o, const VkClearColorValue* v);
 static void vk_ms_clear_depth(vk_eng_obj* o, VkImageAspectFlags a, const VkClearDepthStencilValue* d);
 static void vk_ms_drop_framebuffers(void);
 static VkRenderPass vk_ms_render_pass(u32 n);
+static int vk_ms_own_init(void);
 static void vk_ms_shutdown(void);
 /* [aa] PS3RECOMP_ZEQ_BIAS (read at the engine's init; 0 = off) */
 static struct { float units; unsigned long long draws; } s_zeq;
@@ -7675,13 +7750,17 @@ static int vk_lfx_apply_clarity(const char* v)  { ps3_lightfx_set(PS3_LFX_CLARIT
  *   before each such draw makes the draws before it visible -- the semantics of
  *   the copy taken before each draw, without the full-target copies and the
  *   pass break each one cost. copy = vk_res_fbf_rewrite's copies (as before).
- *   (#187) With MSAA (PS3RECOMP_MSAA) the default is copy: a draw with input
- *   attachments has one sample a pixel, so the depth it leaves goes back into
+ *   (#187) With MSAA (PS3RECOMP_MSAA) these are 1x attachments: a draw that
+ *   reads them has one sample a pixel, so the depth it leaves goes back into
  *   the multisampled depth as one value for the whole pixel
  *   (vk_ms_unresolve_depth), and the game's later layers of the same skin and
  *   clothes (LEQUAL, the very same triangles) then fail on every triangle
  *   that is not turned to the camera: darker people with single light
- *   triangles. Reading copies, those draws are multisampled like the rest. */
+ *   triangles. So with MSAA such a draw reads the multisampled image, each
+ *   sample its own (PS3RECOMP_MSAA_OWNREAD, vk_ms_own_init), and is
+ *   multisampled like the rest; the 1x form is for its draws into targets
+ *   that are not. Where that cannot be, and for signed blends and skinned
+ *   people (vk_res_fbf_form), the default is copy. */
 #define VK_FBFIN_SETS 256u
 static struct {
     int  init, zdirect, fbf_in;
@@ -7704,7 +7783,9 @@ static void vk_ropt_init(void)
         if (!(fp.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) s_ropt.zdirect = 0;
     }
     const char* f = getenv("PS3RECOMP_VK_FBF");
-    const int fbf_copy = f && *f ? !strcmp(f, "copy") : s_ms.n > 1u;   /* (#187) unset: copies with MSAA */
+    const int asked_copy = f && *f && !strcmp(f, "copy"), own = !asked_copy && vk_ms_own_init();
+    if (asked_copy) s_ms.own = 0;
+    const int fbf_copy = asked_copy || (!(f && *f) && s_ms.n > 1u && !own);   /* (#187) */
     s_ropt.fbf_in = !fbf_copy && s_g.on && s_g.set_layout;
     if (s_ropt.fbf_in) {
         /* glslang adds the texture register shift (RSX_SPIRV_TEXTURE_BINDING) to
@@ -7740,6 +7821,8 @@ static void vk_ropt_init(void)
             s_ropt.fbf_in = 0;
         }
     }
+    if (!s_ropt.fbf_in) s_ms.own = 0;
+    g_rsx_ms_ownread = s_ms.own != 0;               /* (eng_fbf_1x: worth it at render scale 1.0 as well) */
     VK_LOG("engine: depth read in place %s (PS3RECOMP_VK_ZDIRECT), framebuffer fetch through %s (PS3RECOMP_VK_FBF)\n",
            s_ropt.zdirect ? "on" : "off", s_ropt.fbf_in ? "input attachments" : "copies");
     vk_loop_init();
@@ -9622,8 +9705,9 @@ typedef struct vk_eng_pipe {
     u8                  fbf_att[16];
     u8                  res_wpos;
     /* [res] PS3RECOMP_VK_FBF=input: the program reads its targets as input
-     * attachments (set 1) instead of copies (fbf_mask is then 0) */
-    u8                  fbf_in;
+     * attachments (set 1) instead of copies (fbf_mask is then 0). fbf_ms: fs_neg / key[2] are its form for the
+     * multisampled pass (PS3RECOMP_MSAA_OWNREAD; a signed blend, which has the other use for them, reads copies) */
+    u8                  fbf_in, fbf_ms;
     /* (m4) PS3_PC_GPUSKIN: the vertex program is a skinning twin (rsx_vp_apply_skin): set 1 = s_skb's buffers */
     u8                  skin;
     /* (drawmerge) PS3_PC_DMERGE (vk_dmerge.inc): the vertex program's text (kept only with the switch on), its
@@ -10157,7 +10241,8 @@ static u32 vk_eng_sblend_lanes(const rsx_be_render_state* rs, int quiet)
 static void vk_xr_note(const vk_sc_key* keys, u8 key_ok, const void* blob, u32 size);   /* (preload) vk_pipe_async.inc */
 static u32 vk_eng_pipeline_create_body(void* user, const char* vs_hlsl, const char* ps_hlsl,
                                        const rsx_be_render_state* rs, const rsx_vertex_layout_plan* layout,
-                                       u32 vertex_stride, rsx_be_format rt_fmt, u32 rt_count, int defer_ok)
+                                       u32 vertex_stride, rsx_be_format rt_fmt, u32 rt_count, int defer_ok,
+                                       const char* ms_hlsl)      /* vk_eng_pipe fbf_ms: that form's text, or NULL */
 {
     (void)user;
     /* Same gate as Metal: no guest programs, no engine pipelines. */
@@ -10191,7 +10276,7 @@ static u32 vk_eng_pipeline_create_body(void* user, const char* vs_hlsl, const ch
      * 1 (default) = the ONE/ONE case only, 2 = every case the split can do,
      * 0 = none (FUNC_ADD everywhere, as before). */
     const vk_ta_ent* const known = s_ta.cur;           /* (hitch20) vk_eng_pipeline_create: this text's */
-    if (known && !vk_ta_modules(known, P)) {
+    if (known && (!ms_hlsl || (known->kn.a | known->kn.b)) && !vk_ta_modules(known, P)) {
         P->sblend = known->sbl;
         goto translated;
     }
@@ -10213,7 +10298,7 @@ static u32 vk_eng_pipeline_create_body(void* user, const char* vs_hlsl, const ch
                          defer ? &dt[0] : NULL)) { free(ps_pos); free(ps_neg); return 0; }
     if (vk_eng_translate(ps_pos ? ps_pos : ps_hlsl, RSX_SHADER_STAGE_FRAGMENT, &P->fs, &P->key[1], &P->key_ok, 2u,
                          defer ? &dt[1] : NULL) ||
-        (ps_neg && vk_eng_translate(ps_neg, RSX_SHADER_STAGE_FRAGMENT, &P->fs_neg, &P->key[2], &P->key_ok, 4u, NULL))) {
+        ((ps_neg || ms_hlsl) && vk_eng_translate(ps_neg ? ps_neg : ms_hlsl, RSX_SHADER_STAGE_FRAGMENT, &P->fs_neg, &P->key[2], &P->key_ok, 4u, NULL))) {
         if (P->fs) pvkDestroyShaderModule(s_vk.device, P->fs, NULL);
         if (P->vs) pvkDestroyShaderModule(s_vk.device, P->vs, NULL);
         free(dt[0]); free(dt[1]); memset(P, 0, sizeof *P);
@@ -10330,6 +10415,21 @@ static char* vk_res_fbf_bind(const char* hlsl)
         total += n;
     }
     if (s && !total) { free(s); return NULL; }
+    return s;
+}
+#include "vk_msaa_own_hlsl.h"   /* its form in a multisampled pass */
+/* The form of a program that reads its own target (ps, the engine's SubpassInput text), here and in the title's work (vk_hv_one):
+ * *in 1 = input attachments, and with PS3RECOMP_MSAA_OWNREAD *ms is its text for the multisampled pass; *in 0 = the units `mask` read
+ * copies. With that switch a signed blend (its second program is the negative half) and a skinned twin (its set 1 is the palette's)
+ * keep reading copies, multisampled as before. NULL: no form (the engine takes its copies). malloc'd, both. */
+static char* vk_res_fbf_form(const char* ps, const rsx_be_render_state* rs, int skin, int* in, char** ms, u32* mask, u8 att[16])
+{
+    *in = 0; *ms = NULL; *mask = 0; memset(att, 0, 16);
+    if (!s_ropt.fbf_in || (s_ms.own && (skin || vk_eng_sblend_lanes(rs, 1) || !(*ms = vk_ms_own_hlsl(ps, s_ms.own)))))
+        return vk_res_fbf_rewrite(ps, mask, att);
+    char* const s = vk_res_fbf_bind(ps);
+    if (s) *in = 1;
+    else { free(*ms); *ms = NULL; }
     return s;
 }
 /* ---- (m4) PS3_PC_GPUSKIN: the skinning twins' set 1 -------------------------------------------------------
@@ -10702,43 +10802,35 @@ static u32 vk_eng_pipeline_create(void* user, const char* vs_hlsl, const char* p
                                   const rsx_be_render_state* rs, const rsx_vertex_layout_plan* layout,
                                   u32 vertex_stride, rsx_be_format rt_fmt, u32 rt_count)
 {
-    char* fbf = NULL;
+    char *fbf = NULL, *fbf_ms = NULL;
     u32 fbf_mask = 0;
     u8 fbf_att[16];
     int fbf_in = 0;
+    const int skin = vs_hlsl && strstr(vs_hlsl, "sk_pal") != NULL;   /* (m4) a skinning twin */
     if (s_ta.cur && (vs_hlsl != s_ta.t[s_ta.cur->vs - 1u].s || ps_hlsl != s_ta.t[s_ta.cur->ps - 1u].s)) s_ta.cur = NULL;   /* (hitch20) */
     memset(fbf_att, 0, sizeof fbf_att);
-    if (ps_hlsl && strstr(ps_hlsl, "SubpassInput<") && s_ropt.fbf_in) {
-        /* [res] input attachments: no copies, the program as the engine wrote it */
-        if (!(fbf = vk_res_fbf_bind(ps_hlsl))) {
-            static int said;
-            if (said++ < 4) VK_LOG("engine: a framebuffer-fetch program this backend cannot bind: copies instead\n");
-            return 0;
-        }
-        ps_hlsl = fbf;
-        fbf_in = 1;
-    } else if (ps_hlsl && strstr(ps_hlsl, "SubpassInput<")) {
-        if (!(fbf = vk_res_fbf_rewrite(ps_hlsl, &fbf_mask, fbf_att))) {
+    if (ps_hlsl && strstr(ps_hlsl, "SubpassInput<")) {
+        /* [res] input attachments: no copies, the program as the engine wrote it; else each unit reads a copy */
+        if (!rs || !(fbf = vk_res_fbf_form(ps_hlsl, rs, skin, &fbf_in, &fbf_ms, &fbf_mask, fbf_att))) {
             static int said;   /* 0: the engine takes its copies instead */
-            if (said++ < 4) VK_LOG("engine: a framebuffer-fetch program this backend cannot rewrite: copies instead\n");
+            if (said++ < 4) VK_LOG("engine: a framebuffer-fetch program this backend cannot %s: copies instead\n", s_ropt.fbf_in ? "bind" : "rewrite");
             return 0;
         }
         ps_hlsl = fbf;
     }
-    const int skin = vs_hlsl && strstr(vs_hlsl, "sk_pal") != NULL;   /* (m4) a skinning twin */
-    if (skin && (fbf_in || !vk_skb_init())) { free(fbf); return 0; }
+    if (skin && (fbf_in || !vk_skb_init())) { free(fbf); free(fbf_ms); return 0; }
     char* skt = NULL;   /* (gfx2) PS3_VK_SKIN_INST: the twin's offsets by instance (the layout has no dynamic offsets) */
     if (skin && s_skb.inst) {
         if (!(skt = vk_si_vs_hlsl(vs_hlsl, s_skb.pose))) {
             static int said;
             if (said++ < 4) VK_LOG("[gpuskin] a skinning twin PS3_VK_SKIN_INST cannot rewrite: not built\n");
-            free(fbf); return 0;
+            free(fbf); free(fbf_ms); return 0;
         }
         vs_hlsl = skt;
     }
     if (skin && s_ta.cur && s_ta.cur->form != (!s_skb.inst ? 0 : s_skb.pose ? 2 : 1)) s_ta.cur = NULL;   /* (hitch20) its key is another form's */
     const u32 h = vk_eng_pipeline_create_body(user, vs_hlsl, ps_hlsl, rs, layout, vertex_stride, rt_fmt, rt_count,
-                                              fbf == NULL);
+                                              fbf == NULL, fbf_ms);
     s_ta.cur = NULL;
     if (h) {
         vk_eng_pipe* P = &s_epipe[h - 1u];
@@ -10746,6 +10838,7 @@ static u32 vk_eng_pipeline_create(void* user, const char* vs_hlsl, const char* p
         memcpy(P->fbf_att, fbf_att, sizeof P->fbf_att);
         P->res_wpos = (ps_hlsl && strstr(ps_hlsl, "_rsx_wpos(")) ? 1u : 0u;
         P->fbf_in = (u8)fbf_in;                     /* before any variant is built (they are built at draws) */
+        P->fbf_ms = fbf_ms && P->fs_neg;
         P->skin = (u8)skin;
         if (fbf_mask) { static int said;
             if (said++ < 4) VK_LOG("engine: framebuffer fetch: units 0x%X read a copy of their own target at their own pixel\n", fbf_mask); }
@@ -10753,6 +10846,7 @@ static u32 vk_eng_pipeline_create(void* user, const char* vs_hlsl, const char* p
             if (said++ < 4) VK_LOG("engine: framebuffer fetch: a program reads its targets as input attachments\n"); }
     }
     free(fbf);
+    free(fbf_ms);
     free(skt);
     return h;
 }
@@ -10797,7 +10891,7 @@ static VkPipeline vk_eng_variant(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx)
  * device's features, PS3RECOMP_VK_MRT_MASK), so a recipe makes exactly the
  * pipeline the draw would have made. */
 typedef struct {
-    VkShaderModule vs, fs;               /* fs: fs_neg for the negative half */
+    VkShaderModule vs, fs;               /* fs: fs_neg where vk_fs_second says so */
     const rsx_be_render_state* rs;
     u32 nslots, stride, rt_count, sblend, fbf_in, topo_idx, vk_idx, neg;
     u32 vi_dyn;                          /* (pcr) dynamic vertex input (draw_raw's twins) */
@@ -10807,6 +10901,9 @@ typedef struct {
     const VkPipelineVertexInputStateCreateInfo* vi;     /* (city) its own vertex format and layout; NULL / 0 = as above. */
     VkPipelineLayout pl;                 /* with pl the fragment stage may be missing (depth only) */
 } vk_ev_in;
+/* Which of a pipeline's two fragment programs a variant is made from: the second (fs_neg, key[2]) is the negative half of a signed
+ * blend, or what a program that reads its own target is in the multisampled pass (vk_eng_pipe fbf_ms) */
+static int vk_fs_second(u32 fbf_in, u32 vk_idx, int neg) { return neg || (fbf_in && (vk_idx & 4u)); }
 static int vk_mrt_mode(void)
 {
     static int mrt_mode = -1;
@@ -10828,8 +10925,9 @@ static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg
     /* [aa] vk_idx bit 2: the MSAA pass's variant (its render pass, s_ms.n samples) */
     const int msv = (vk_idx & 4u) != 0;
     if (msv && s_ms.n < 2u) return VK_ERROR_INITIALIZATION_FAILED;   /* a recipe of another MSAA setting */
-    /* (#187) a recipe of a session with input attachments: no layout or render pass here has them (MSAA passes never do) */
-    if (in->fbf_in && (msv || !s_ropt.fbf_in)) return VK_ERROR_INITIALIZATION_FAILED;
+    /* (#187) a recipe of a session with input attachments: no layout or render pass here has them */
+    if (in->fbf_in && (!s_ropt.fbf_in || (msv && !s_ms.own))) return VK_ERROR_INITIALIZATION_FAILED;
+    const int own = in->fbf_in && msv;       /* it reads the multisampled image it draws into (PS3RECOMP_MSAA_OWNREAD) */
     if (!bg) rp = msv ? (vk_eng_render_pass(in->rt_count) ? vk_ms_render_pass(in->rt_count) : VK_NULL_HANDLE)
                       : vk_eng_render_pass(in->rt_count);
     else if (in->rt_count >= 1 && in->rt_count <= RSX_BE_MAX_COLOR_TARGETS)
@@ -10961,10 +11059,11 @@ static VkResult vk_eng_variant_build(const vk_ev_in* in, VkPipeline* out, int bg
         .dynamicStateCount = ndyn, .pDynamicStates = dyn };
     VkGraphicsPipelineCreateInfo gci = {
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
+        .flags = own && s_ms.own == VK_MS_OWN_LOOP ? VK_PIPELINE_CREATE_COLOR_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : 0u,
         .stageCount = in->fs ? 2u : 1u, .pStages = st, .pVertexInputState = in->vi_dyn ? NULL : in->vi ? in->vi : &vi, .pInputAssemblyState = &ia,
         .pViewportState = &vps, .pRasterizationState = &ras, .pMultisampleState = &ms,
         .pDepthStencilState = &ds, .pColorBlendState = &cb, .pDynamicState = &dy,
-        .layout = in->pl ? in->pl : in->dm == 2u ? (in->skin ? vk_bls_layout() : vk_bl_layout()) : in->dm ? vk_dmg_layout() : in->skin ? s_skb.pl : (in->fbf_in && s_ropt.pl) ? s_ropt.pl : s_g.pipe_layout,   /* [res] set 1: input attachments; (m4) skin */
+        .layout = in->pl ? in->pl : in->dm == 2u ? (in->skin ? vk_bls_layout() : vk_bl_layout()) : in->dm ? vk_dmg_layout() : in->skin ? s_skb.pl : own ? s_ms.opl : (in->fbf_in && s_ropt.pl) ? s_ropt.pl : s_g.pipe_layout,   /* [res] set 1: input attachments; (m4) skin */
         .renderPass = rp, .subpass = 0 };
     const VkResult r = bg ? vk_pa_create_bg(&gci, out) : vk_sc_create_pipeline(&gci, out, 0);
     if (r != VK_SUCCESS) *out = VK_NULL_HANDLE;
@@ -11059,7 +11158,7 @@ static VkPipeline vk_eng_variant_raw(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx)
 static void vk_ev_from(const vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, int neg, vk_ev_in* in)
 {
     in->vs = __atomic_load_n(&P->vs, __ATOMIC_ACQUIRE);
-    in->fs = neg ? __atomic_load_n(&P->fs_neg, __ATOMIC_ACQUIRE) : __atomic_load_n(&P->fs, __ATOMIC_ACQUIRE);
+    in->fs = vk_fs_second(P->fbf_in, vk_idx, neg) ? __atomic_load_n(&P->fs_neg, __ATOMIC_ACQUIRE) : __atomic_load_n(&P->fs, __ATOMIC_ACQUIRE);
     in->rs = &P->rs;
     in->nslots = P->nslots; in->stride = P->stride; in->rt_count = P->rt_count;
     in->sblend = P->sblend; in->fbf_in = P->fbf_in; in->skin = P->skin;
@@ -11082,7 +11181,7 @@ static u32 vk_vi_wanted(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx)
  * PS3RECOMP_VK_PIPE_ASYNC (a failed one is tried again at the next draw). */
 static VkPipeline vk_eng_variant_now(vk_eng_pipe* P, u32 topo_idx, u32 vk_idx, int neg, VkPipeline* slotp)
 {
-    if (neg && !P->fs_neg) return VK_NULL_HANDLE;
+    if (vk_fs_second(P->fbf_in, vk_idx, neg) && !P->fs_neg) return VK_NULL_HANDLE;
     VkRenderPass rp = vk_eng_render_pass(P->rt_count);
     if (!rp || P->nslots > VK_GUEST_ATTRS) return VK_NULL_HANDLE;
     vk_ev_in in;
@@ -13219,7 +13318,10 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
     vk_eng_obj* const zfit = (zo && zo->w >= w && zo->h >= h) ? zo : NULL;
     /* [aa] PS3RECOMP_MSAA: this pass into the targets' multisampled twins
      * (msn samples, resolved at its end) or 1x into the targets, as before */
-    const u32 msn = s_ms.n > 1u ? vk_ms_pass(P->fbf_in, n, zfit, w, h) : 1u;
+    const int reads = VK_MS_READS(P);
+    u32 msn = s_ms.n > 1u ? vk_ms_pass(reads, n, zfit, w, h) : 1u;
+    const VkDescriptorSet own_set = msn > 1u && reads ? vk_ms_own_set(s_eng_bound.rt, n) : VK_NULL_HANDLE;   /* it reads the twins */
+    if (msn > 1u && reads && !own_set) msn = 1u;     /* no set to be had: its 1x form, into the targets */
     VkImageView dview = VK_NULL_HANDLE;
     u32 dkey = 0xFFFFFFFFu;
     if (msn == 1u) {
@@ -13248,7 +13350,7 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
                                                      : vk_eng_variant(P, (u32)topology - 1u, vk_idx);
     if (__builtin_expect(s_rawd.on, 0) && !pipe) { s_rawd.fail = 1; return; }   /* (pcr) draw_raw expands it */
     const u32 vik = __builtin_expect(s_rawd.on, 0) ? VK_VIK_RAW : vk_vi_key(P, (u32)topology - 1u, vk_idx);   /* (shader-once) */
-    VkRenderPass rp = msn > 1u ? vk_ms_render_pass(n) : vk_eng_render_pass(n);
+    VkRenderPass rp = msn > 1u ? vk_ms_draw_pass(n, reads) : vk_eng_render_pass(n);
     VkFramebuffer fb = msn > 1u ? vk_ms_framebuffer(rp, s_eng_bound.rt, n, zfit, s_eng_bound.depth, w, h)
                                 : vk_eng_framebuffer(rp, s_eng_bound.rt, n, dview, dkey, w, h);
     if (!pipe || !rp || !fb) return;
@@ -13391,9 +13493,7 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
         for (u32 i = 0; i < n; i++)
             vk_barrier_image(s_eobj[s_eng_bound.rt[i]].im.img, VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_LAYOUT_GENERAL);
         if (msn > 1u) {                        /* [aa] the twins the pass draws into */
-            if (bm < 2 && !indep && !drawn)
-                for (u32 i = 0; i < n; i++)
-                    vk_ms_barrier(s_eobj[s_eng_bound.rt[i]].ms.img);
+            vk_ms_ready(n, rp, bm < 2 && !indep && !drawn);
             s_ms.pass_ms++;
         } else if (s_ms.n > 1u) s_ms.pass_1x++;
         VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -13521,7 +13621,8 @@ static void vk_eng_draw_ex_body(rsx_topology topology, const void* vertices, VkB
         pvkCmdBindDescriptorSets(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_skb.pl, 1, 1, &s_skb.set, 2, s_skb.off);
         s_skb.pending = 0; s_skb.n_bound++;
     }
-    if (P->fbf_in && s_fbfin_cur && s_ropt.pl) {
+    if (own_set) { vk_ms_own_bind(own_set); s_ms.own_draws++; }       /* the same with the multisampled images */
+    else if (P->fbf_in && s_fbfin_cur && s_ropt.pl) {
         /* [res] PS3RECOMP_VK_FBF=input: the targets as input attachments, and
          * what the draws before this one wrote made visible at each pixel (the
          * render pass's by-region self-dependency) -- what the copy taken
@@ -14737,6 +14838,7 @@ static u32 vk_eng_color_snapshot(void* user, u32 surface)
     }
     const vk_eng_obj* d = &s_eobj[dst];
     if (vk_begin()) return 0;
+    if (s_ms.n > 1u && s->ms_elig) s_ms.own_copies++;      /* [aa] the stats line: each ends the multisampled pass */
     vk_drs_touch(surface, 0); vk_drs_touch(dst, 1);   /* [drs] */
     /* (track C) PS3_RSX_BARBATCH: a copy right behind other copies / clears of other images shares
      * the barrier in front of the first of them */
@@ -16325,7 +16427,7 @@ pick:
     memset(&dev_parts, 0, sizeof dev_parts); memset(&dev, 0, sizeof dev);
     dev.parts = &dev_parts;
     if (s_vk.windowed) dev.ext[dev.n_fixed++] = VK_KHR_SWAPCHAIN_EXTENSION_NAME;
-    int part_ms = -1, part_dlss = -1, part_ffx = -1, part_ilp = -1, part_vid = -1, part_fc = -1, part_budget = -1, part_dic = -1, part_dif = -1, part_sbl = -1, part_ci = -1;
+    int part_ms = -1, part_own = -1, part_dlss = -1, part_ffx = -1, part_ilp = -1, part_vid = -1, part_fc = -1, part_budget = -1, part_dic = -1, part_dif = -1, part_sbl = -1, part_ci = -1;
     { const char* ex[8];                 /* [aa] PS3RECOMP_MSAA's extensions (none when it is off) */
       const u32 n = vk_ms_device_exts(ex, props2 != 0);
       if (n) part_ms = vk_parts_add(&dev_parts, "[aa] MSAA's extensions: MSAA off");
@@ -16471,7 +16573,7 @@ pick:
     }
     /* (drawmerge) PS3_PC_DMERGE bit 2: runs of draw-twin draws as one indirect-count draw */
     int dmg_dic = 0, city_dic = 0, city_mdi = pc_city_on() && pc_city_cull_mode();   /* (city) wants the same two features */
-    if (((vk_dmg_on() & 3) == 3 || city_mdi) && vk_has_device_extension(s_vk.phys, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME)) {
+    if (((vk_dmg_on() & 3) == 3 || city_mdi) && vk_has_device_extension(s_vk.phys, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME) && vk_indirect_count_on()) {
         dmg_dic = (vk_dmg_on() & 3) == 3; city_dic = city_mdi;
         part_dic = vk_parts_add(&dev_parts, "VK_KHR_draw_indirect_count: runs of draws one by one, the city's without a count");
         vk_part_ext(&dev_parts, part_dic, VK_KHR_DRAW_INDIRECT_COUNT_EXTENSION_NAME);
@@ -16500,6 +16602,12 @@ pick:
         else dmg_dic = city_dic = city_mdi = 0;
     }
     vk_postfx_device_features(&have, &want);   /* [postfx] samplerAnisotropy */
+    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT own_f;
+    if (vk_ms_device_own(&have, &want, &own_f)) {   /* [aa] PS3RECOMP_MSAA_OWNREAD */
+        part_own = vk_parts_add(&dev_parts, "[aa] VK_EXT_attachment_feedback_loop_layout: a multisampled target is read as an input attachment");
+        vk_part_ext(&dev_parts, part_own, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
+        vk_part_feat(&dev_parts, part_own, &own_f);
+    }
     s_vk_depth_clamp_ok = have.depthClamp ? 1 : 0;
     { const char* e = getenv("PS3_PC_DEPTH_BOUNDS"); const int use = !(e && e[0] == '0');
       want.depthBounds = (have.depthBounds && use) ? VK_TRUE : VK_FALSE; s_vk_dbounds_ok = want.depthBounds ? 1 : 0;
@@ -16567,6 +16675,12 @@ pick:
           want.shaderSampledImageArrayDynamicIndexing = VK_TRUE;
           part_dif = vk_parts_add(&dev_parts, "[bindless] descriptor indexing: bindless draws off");
           vk_part_feat(&dev_parts, part_dif, &dif_f);
+          /* Vulkan 1.2 has the features without the extension's name, but a driver may go by the name: RADV up to Mesa 24.3 keeps
+           * one list of all memory for a device with this extension (25.0 looks at the features), and without it adds, at every
+           * bind of a set, the memory of every row -- 16384 here, those of destroyed views too: a use after free (a refused
+           * submit, or a crash in the driver, seconds after a picture went), and a walk through the whole table per bind. */
+          if (vk_has_device_extension(s_vk.phys, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME))
+              vk_part_ext(&dev_parts, part_dif, VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
       }
       VK_LOG("[bindless] %s\n", why ? why : "descriptor indexing on (PS3_VK_BINDLESS)"); }
     s_vk.bc_ok = have.textureCompressionBC ? 1 : 0;
@@ -16586,6 +16700,7 @@ pick:
             if (!vk_part_on(&dev_parts, (int)k)) VK_LOG("the device would not take %s (%d; %u tries)\n", dev_parts.p[k].name, (int)dr_why, dev_parts.tries);
     /* what hangs on a part that is not there is off */
     if (!vk_part_on(&dev_parts, part_ms)) s_ms.exts = 0;
+    s_ms.fbl = vk_part_on(&dev_parts, part_own);
     if (!vk_part_on(&dev_parts, part_budget)) s_vram.budget_ok = 0;
     if (!vk_part_on(&dev_parts, part_fc)) nanp = denorm = 0;
     if (!vk_part_on(&dev_parts, part_dic)) dmg_dic = city_dic = 0;
@@ -16615,7 +16730,7 @@ pick:
     if (dmg_dic) {   /* (drawmerge) */
         s_vk_diic = (PFN_vkCmdDrawIndexedIndirectCountKHR)pvkGetDeviceProcAddr(s_vk.device, "vkCmdDrawIndexedIndirectCountKHR");
         VK_LOG("[dmerge] indirect-count runs: vkCmdDrawIndexedIndirectCountKHR %s\n", s_vk_diic ? "loaded" : "MISSING");
-    } else if ((vk_dmg_on() & 3) == 3) VK_LOG("[dmerge] no VK_KHR_draw_indirect_count / multiDrawIndirect: draws one by one\n");
+    } else if ((vk_dmg_on() & 3) == 3) VK_LOG("[dmerge] no VK_KHR_draw_indirect_count / multiDrawIndirect, or switched off: draws one by one\n");
     if (n_vid) {   /* (pcr) draw_raw: vkCmdSetVertexInputEXT, and which guest formats the device reads as vertex input */
         s_vk_setvi = (PFN_vkCmdSetVertexInputEXT)pvkGetDeviceProcAddr(s_vk.device, "vkCmdSetVertexInputEXT");
         s_raw_fmts = 0;
@@ -16670,7 +16785,7 @@ pick:
     vk_sc_open(title);               /* the shader + pipeline disk caches */
     vk_postfx_init(s_vk.instance, s_vk.phys, s_vk.device, pvkGetInstanceProcAddr,   /* [postfx] */
                    vk_vram_gdpa, s_sc.pc);                 /* (lowend) its allocations counted */
-    { const struct pc_city_cull_vk_dev cd = { s_vk.instance, s_vk.phys, s_vk.device, pvkGetInstanceProcAddr, vk_city_gdpa, s_sc.pc, city_mdi, city_dic };
+    { const struct pc_city_cull_vk_dev cd = { s_vk.instance, s_vk.phys, s_vk.device, pvkGetInstanceProcAddr, vk_city_gdpa, s_sc.pc, city_mdi, city_dic, vk_intel_own_driver() };
       s_city_on = pc_city_cull_vk_init(&cd) == 0; city_set_settled(s_city_on ? pc_city_cull_settled : NULL); }           /* (city) */
 
     VkCommandPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO,
@@ -17474,6 +17589,13 @@ int rsx_vulkan_backend_pump_messages(void)
     if (!s_vk.windowed) return 0;
     if (s_tw.quit) return -1;                /* (shader-once) closed while a loading screen waited */
     int quit = 0;
+    {   /* the window's events are read here and nowhere else: a second without is a menu that does not answer */
+        static u64 last;
+        const u64 now = ps3_ft_now();
+        if (last && now - last > 1000000000ull && s_vk.presented)
+            ps3_problem("window", "it was not asked for its events for %.1f s: keys and the menu answer late", (double)(now - last) / 1e9);
+        last = now;
+    }
     SDL_Event evq[64];
     int nev = 0, next = 0;
     vk_overlay_poll();                       /* [overlay] the L3+R3 hold, a test's timed menu */
@@ -17487,6 +17609,7 @@ int rsx_vulkan_backend_pump_messages(void)
             if (!nev) break;
         }
         SDL_Event e = evq[next++];
+        vk_window_size_said(&e);             /* (before the menu, which keeps window events while it is open) */
         if (vk_overlay_event(&e)) continue;  /* [overlay] F1/F2/Alt+Enter; all input while the menu is open */
 #ifdef VK_LNX_INPUT
         if (vk_lnx_input(&e)) continue;      /* Linux: the keys and the mouse into cellPad's state */

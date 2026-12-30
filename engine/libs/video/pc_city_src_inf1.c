@@ -154,6 +154,7 @@ void pc_city1_glow_place(void) { s_glow_place = pc_city_part('g'); }
 struct elem { uint8_t attr, stream, off, type, ncomp, fmt, dst; };
 struct cls {
     uint32_t co, slot, bucket, why;
+    uint32_t kind, program;                                 /* +8, +0x1C: another class can have the address of one that is gone */
     uint32_t matsz, ntex, nrow, nel, stride[3], flags, group;       /* flags: +0x214; group: +0x324, when the picture draws it */
     struct { uint16_t at; uint8_t type, row; } mc[20]; uint32_t nmc;
     int32_t cell, fade, gloss, frame, colours;              /* the rows with the object's own numbers, -1 = none; cell: + its place in the block */
@@ -261,11 +262,11 @@ static void cls_read(struct cls* c, uint32_t co_ea, uint32_t slot, uint32_t buck
     s->class_ea = co_ea; s->job_ea = pc_city1_class(slot, bucket); s->pass = pass; s->flags = 1u;     /* places are relative to the camera, in every pass */
 #define NO(r) do { c->why = (r); return; } while (0)
 #define NOC(k) do { why_const(c, K, k); NO(R_CONST); } while (0)      /* k: which of the tests below */
-    c->group = R32(C + 0x324);
+    c->group = R32(C + 0x324); c->kind = R32(C + 8); c->program = R32(C + 0x1C);
     /* The picture's classes are drawn in groups (+0x324, second number +0x328): group 1 is a depth pass before it, 2 the
      * picture itself, those behind it read or blend with what is there. Its second number 1 has a set-up of its own */
-    /* class 57, the only one of group 11, is as solid as the picture's own and drawn behind them: the city's second mark is right there */
-    const int late = pass == CITY_PASS_MAIN && R32(C + 0x324) == CITY1_LATE_GROUP && c->bucket == CITY1_LATE_CLASS;
+    /* class 57 (the far districts, group 11) is as solid as the picture's own and drawn behind them: the city has a mark right there */
+    const int late = pc_city_part('f') && pass == CITY_PASS_MAIN && R32(C + 0x324) == CITY1_LATE_GROUP && c->bucket == CITY1_LATE_CLASS;
     if (late) s->flags |= CITY_SHADER_LATE;
     /* group 3 is drawn right behind group 2 into the same picture and depths, with a third target for what glows: a mark of its own there */
     const int glow = pass == CITY_PASS_MAIN && s_glow_place && R32(C + 0x324) == CITY1_GLOW_GROUP && !R32(C + 0x328);
@@ -584,6 +585,11 @@ void pc_city_set_memory(const struct pc_city_memory* m)
     g_city_stats.budget_bytes = m->vertex_bytes + m->index_bytes;
     __atomic_store_n(&W.have_mem, 1, __ATOMIC_RELEASE);
 }
+static int cls_same(const struct cls* c)                 /* what stands at its address is still the class that was read */
+{
+    const uint8_t* C = G(c->co, 0x330);
+    return C && R32(C + 8) == c->kind && R32(C + 0x1C) == c->program && R32(C + 0x324) == c->group;
+}
 /* the class of a bucket in a pass, read when it is first met and again when the game has another one there */
 static struct cls* cls_get(uint32_t pass, uint32_t bucket)
 {
@@ -591,7 +597,7 @@ static struct cls* cls_get(uint32_t pass, uint32_t bucket)
     const uint32_t slot = pass == CITY_PASS_SHADOW ? 2u : 0u, co = g32(PC_CITY1_CLASSES + 0x3Cu + 4u * (122u * slot + bucket));
     struct cls** p = &W.cls[pass][bucket];
     if (!co) return NULL;
-    if (*p && (*p)->co == co && (*p)->why != R_NOCLASS) return *p;
+    if (*p && (*p)->co == co && (*p)->why != R_NOCLASS && cls_same(*p)) return *p;
     if (!*p && !(*p = (struct cls*)malloc(sizeof **p))) return NULL;
     cls_read(*p, co, slot, bucket);
     cls_say(*p);

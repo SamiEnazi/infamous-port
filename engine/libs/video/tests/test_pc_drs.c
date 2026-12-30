@@ -88,29 +88,29 @@ int main(void)
     CHECK(d.at == 0);
 
     /* what a PC gets by itself: {card's memory MB, integrated, 16 bit shaders, fast cores, small ones, threads, AVX2, screen} */
-    static const struct { const char* name; pc_auto_pc pc; int card, cpu, lines, msaa, drs; } pcs[] = {
-        { "four old cores, GTX 960 4 GB",      { 4096, 0, 0, 4, 0, 4, 0, 1920, 1080 }, 0, 0, 720, 0, 1 },
-        { "the same with 2 GB",                { 2048, 0, 0, 4, 0, 4, 0, 1920, 1080 }, 0, 0, 720, 0, 1 },
-        { "laptop, 2 + 8, Intel graphics",     { 128, 1, 1, 2, 8, 12, 1, 1920, 1200 }, 0, 0, 720, 0, 1 },
-        { "four cores, GTX 1650",              { 4096, 0, 1, 4, 0, 8, 1, 1920, 1080 }, 1, 1, 1080, 0, 1 },
-        { "i7-3770, GTX 1050 Ti",              { 4096, 0, 0, 4, 0, 8, 0, 1920, 1080 }, 0, 0, 720, 0, 1 },
-        { "six cores, RX 580 8 GB",            { 8192, 0, 1, 6, 0, 12, 1, 1920, 1080 }, 2, 1, 1080, 0, 1 },
-        { "eight cores, RTX 3060 12 GB, 1440p", { 12288, 0, 1, 8, 0, 16, 1, 2560, 1440 }, 2, 3, 1440, 0, 1 },
-        { "the same at 1080p",                 { 12288, 0, 1, 8, 0, 16, 1, 1920, 1080 }, 2, 3, 1080, 0, 1 },
-        { "big PC, 5120x1440",                 { 24564, 0, 1, 8, 16, 32, 1, 5120, 1440 }, 3, 3, 1440, 0, 1 },
-        { "big PC, 4K",                        { 24564, 0, 1, 8, 16, 32, 1, 3840, 2160 }, 3, 3, 2160, 0, 1 },
-        { "big PC, 1440p",                     { 24564, 0, 1, 8, 16, 32, 1, 2560, 1440 }, 3, 3, 1440, 1, 0 },
-        { "RTX 2060, 3440x1440",               { 6144, 0, 1, 6, 0, 12, 1, 3440, 1440 }, 1, 1, 1080, 0, 1 },
-        { "8 GB card, 5120x1440",              { 8192, 0, 1, 8, 0, 16, 1, 5120, 1440 }, 2, 3, 1080, 0, 1 },
-        { "big card, old quad core",           { 16384, 0, 1, 4, 0, 4, 1, 3840, 2160 }, 3, 0, 2160, 0, 1 },
-        { "1366x768",                          { 8192, 0, 1, 8, 0, 16, 1, 1366, 768 }, 2, 3, 720, 0, 1 },
-        { "nothing known",                     { 0, 0, -1, 0, 0, 0, 1, 0, 0 }, 1, 2, 1080, 0, 1 },
+    static const struct { const char* name; pc_auto_pc pc; int card, cpu, lines, drs; } pcs[] = {
+        { "four old cores, GTX 960 4 GB",      { 4096, 0, 0, 4, 0, 4, 0, 1920, 1080 }, 0, 0, 720, 1 },
+        { "the same with 2 GB",                { 2048, 0, 0, 4, 0, 4, 0, 1920, 1080 }, 0, 0, 720, 1 },
+        { "laptop, 2 + 8, Intel graphics",     { 128, 1, 1, 2, 8, 12, 1, 1920, 1200 }, 0, 0, 720, 1 },
+        { "four cores, GTX 1650",              { 4096, 0, 1, 4, 0, 8, 1, 1920, 1080 }, 1, 1, 1080, 1 },
+        { "i7-3770, GTX 1050 Ti",              { 4096, 0, 0, 4, 0, 8, 0, 1920, 1080 }, 0, 0, 720, 1 },
+        { "six cores, RX 580 8 GB",            { 8192, 0, 1, 6, 0, 12, 1, 1920, 1080 }, 2, 1, 1080, 1 },
+        { "eight cores, RTX 3060 12 GB, 1440p", { 12288, 0, 1, 8, 0, 16, 1, 2560, 1440 }, 2, 3, 1440, 1 },
+        { "the same at 1080p",                 { 12288, 0, 1, 8, 0, 16, 1, 1920, 1080 }, 2, 3, 1080, 1 },
+        { "big PC, 5120x1440",                 { 24564, 0, 1, 8, 16, 32, 1, 5120, 1440 }, 3, 3, 1440, 1 },
+        { "big PC, 4K",                        { 24564, 0, 1, 8, 16, 32, 1, 3840, 2160 }, 3, 3, 2160, 1 },
+        { "big PC, 1440p",                     { 24564, 0, 1, 8, 16, 32, 1, 2560, 1440 }, 3, 3, 1440, 1 },
+        { "RTX 2060, 3440x1440",               { 6144, 0, 1, 6, 0, 12, 1, 3440, 1440 }, 1, 1, 1080, 1 },
+        { "8 GB card, 5120x1440",              { 8192, 0, 1, 8, 0, 16, 1, 5120, 1440 }, 2, 3, 1080, 1 },
+        { "big card, old quad core",           { 16384, 0, 1, 4, 0, 4, 1, 3840, 2160 }, 3, 0, 2160, 1 },
+        { "1366x768",                          { 8192, 0, 1, 8, 0, 16, 1, 1366, 768 }, 2, 3, 720, 1 },
+        { "nothing known",                     { 0, 0, -1, 0, 0, 0, 1, 0, 0 }, 1, 2, 1080, 1 },
     };
     for (unsigned i = 0; i < sizeof pcs / sizeof pcs[0]; i++) {
         pc_auto_pick p;
         pc_auto_choose(&pcs[i].pc, &p);
-        if (p.card == pcs[i].card && p.cpu == pcs[i].cpu && p.q * 60 == pcs[i].lines && p.msaa == pcs[i].msaa && p.drs == pcs[i].drs) continue;
-        printf("FAIL %s: card %d, cpu %d, %dp, MSAA %d, dynamic %d\n", pcs[i].name, p.card, p.cpu, p.q * 60, p.msaa, p.drs);
+        if (p.card == pcs[i].card && p.cpu == pcs[i].cpu && p.q * 60 == pcs[i].lines && p.drs == pcs[i].drs) continue;
+        printf("FAIL %s: card %d, cpu %d, %dp, dynamic %d\n", pcs[i].name, p.card, p.cpu, p.q * 60, p.drs);
         fails++;
     }
 

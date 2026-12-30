@@ -670,6 +670,7 @@ void rsx_draw_engine_depth_bounds(float out[2]);
 /* a wide picture: a piece of the HUD that stands on something in the world is here now, -1 .. 1 over the middle 16:9 (any thread) */
 void rsx_draw_engine_wide_marker(float x, float y);
 extern int g_rsx_dbounds_native;
+extern int g_rsx_ms_ownread;      /* with MSAA a program may read its own target in its pass (rsx_draw_engine.c) */
 
 /* Is the engine the path this run takes? True when PS3RECOMP_RSX_ENGINE names
  * "dispatch" (or the backend asked for it by default) and a backend has been

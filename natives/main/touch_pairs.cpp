@@ -6,7 +6,7 @@
  * ends are written (002075F0), and the pass looks at those places only. All ends are looked at (four at a time) when it is not
  * known which moved: the first time, after ends were added or taken away, or when more than kMost things moved.
  *
- * What stays with the game's code: the ends of new things (0020A340), making and ending a pair (00206DC0, 002077D8) and what
+ * What stays with the game's code: the ends of new things, making and ending a pair (00206DC0, 002077D8) and what
  * the things say to each other about it. The pairs come in the game's order. */
 #include <stdio.h>
 

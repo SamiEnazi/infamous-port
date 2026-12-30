@@ -107,7 +107,10 @@ int main()
     frame(wide, 0);
     want("in the middle, as the player wants it: the small map", w[DISC], 0, THUD_WHOLE);
     want("in the middle: the icons", w[ICONS], 0, THUD_WHOLE);
-    want("in the middle: the ring", w[RING], 0, THUD_EDGE);
+    want("in the middle: the ring", w[RING], 0, THUD_ASK | THUD_EDGE);      /* asked with a reach of 0: the engine needs the number */
+    const bool still_numbered = number(w[RING]) == number(w[NAME]) && number(w[RING]) != number(w[LOOSE]);
+    printf("%s in the middle: the numbers are told all the same\n", still_numbered ? "ok  " : "BAD ");
+    s_bad += !still_numbered;
     /* a picture taller than 16:9: up and down */
     frame(hud::TALLER, reach);
     want("taller: the small map goes down", w[DISC], -reach, THUD_WHOLE);

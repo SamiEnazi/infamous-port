@@ -169,15 +169,17 @@ static int vk_ta_module(vk_sc_key k, VkShaderModule* out)
 static int vk_ta_modules(const vk_ta_ent* e, vk_eng_pipe* P)
 {
     const uint64_t t0 = PS3_FT_ON() ? ps3_ft_now() : 0;
-    if (!vk_ta_module(e->kv, &P->vs) && !vk_ta_module(e->kf, &P->fs) && (!e->sbl || !vk_ta_module(e->kn, &P->fs_neg))) {
+    const int two = e->sbl || (e->kn.a | e->kn.b);         /* the negative half of a signed blend, or the multisampled form (vk_eng_pipe fbf_ms) */
+    if (!vk_ta_module(e->kv, &P->vs) && !vk_ta_module(e->kf, &P->fs) && (!two || !vk_ta_module(e->kn, &P->fs_neg))) {
         P->key[0] = e->kv; P->key[1] = e->kf; P->key_ok |= 3u;
-        if (e->sbl) { P->key[2] = e->kn; P->key_ok |= 4u; }
+        if (two) { P->key[2] = e->kn; P->key_ok |= 4u; }
         s_ta.modules++;
         if (t0) ps3_ft_span(PS3_FT_COMPILE, 1u, 1u, 1u, t0, ps3_ft_now());
         return 0;
     }
     if (P->vs) { pvkDestroyShaderModule(s_vk.device, P->vs, NULL); P->vs = VK_NULL_HANDLE; }
     if (P->fs) { pvkDestroyShaderModule(s_vk.device, P->fs, NULL); P->fs = VK_NULL_HANDLE; }
+    if (P->fs_neg) { pvkDestroyShaderModule(s_vk.device, P->fs_neg, NULL); P->fs_neg = VK_NULL_HANDLE; }
     return -1;
 }
 static void vk_ta_stats(void)

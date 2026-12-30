@@ -200,6 +200,7 @@ struct pc_city_cull_vk_dev {
     PFN_vkGetInstanceProcAddr gipa; PFN_vkGetDeviceProcAddr gdpa; VkPipelineCache cache;
     int multi_draw;                 /* multiDrawIndirect and drawIndirectFirstInstance are on */
     int draw_count;                 /* VK_KHR_draw_indirect_count is on */
+    int by_cpu;                     /* with PS3_PC_CITY_CULL unset the processor culls: no draw reads what a compute shader wrote */
 };
 int  pc_city_cull_vk_init(const struct pc_city_cull_vk_dev* d);     /* makes every object and pipeline now, none in play */
 void pc_city_cull_vk_shutdown(void);

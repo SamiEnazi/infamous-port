@@ -127,8 +127,8 @@ matrix anyway.
 "Tested" means: four saves, standing and playing, without a fault; standing, 3 gives the same picture as 2. With the second
 place (class 57) it leaves out 2,279 / 1,670 / 1,572 / 1,571 parts a frame in saves 02 / 29 / 49 / 67 standing, for 52 to 62 calls.
 
-**Letters behind the value** turn single parts off, `PS3_PC_CITY=3-agl`: a = textures that move or are swapped (all animations but 5), g = the place
-behind group 3, l = lights in the object's own space. What a part had goes back to the old path. All three are built in and were played on
+**Letters behind the value** turn single parts off, `PS3_PC_CITY=3-aglf`: a = textures that move or are swapped (all animations but 5), g = the place
+behind group 3, l = lights in the object's own space, f = the far districts (class 57). What a part had goes back to the old path. The first three are built in and were played on
 2026-12-27. Three classes of group 3 read a vertex constant that the game never sends and stay with the old path.
 
 The shadow maps hold two thirds of all draws and are the simplest ones; they come after the picture.
@@ -148,8 +148,11 @@ at a mark behind the draws of the group's last class. Which one that is stands i
 the mark is in front of group 4. The pipelines are learned for three targets. The mark has the first one's view and generation, but no
 depth pyramid: these are few parts, the frustum and the distances are enough. It has no cull of its own either (below).
 
-**The last place.** Class 57 is the only one of group 11, behind the resolves of groups 8 and 9, and is as solid as group 2 (no blending,
-writes depth, no stencil test): up to 1,400 visible parts a picture. The city draws it at a mark of its own, right behind the game's draws of the
+**The last place.** Class 57, the far districts across the water, is of group 11, behind the resolves of groups 8 and 9, and is as solid as group 2 (no blending,
+writes depth, no stencil test): up to 1,400 visible parts a picture. In the four saves it is the only class of that group, but 11 is also what every class has that
+is given no group (0x25BD68), and numbers from about 57 on go by the order of loading (0x259C98). So the mark is behind the city's own class, looked up in
+the sorted list as for group 3, not behind the first class of group 11: up to v0.1.4 another one in front of it would have put the mark where class 57 was not
+begun yet, and its only constant would have come from memory that was something else's by then. The city draws it at a mark of its own, right behind the game's draws of the
 class: same view, same generation, only the kinds marked `CITY_SHADER_LATE`, which the other marks leave out. A picture whose further mark
 never came while the city holds something for it is reported; after three nothing is left out any more. The other later
 groups blend (8, 9, 10, 15, 21) or read what is there, and stay with the game. The depth-first draws belong to the first mark alone: their
@@ -181,7 +184,8 @@ depth of the near solid groups laid. The first place then draws from the same re
 
 **The pixel programs' constants** belong to the class and the picture, not to the material: 0x25E418 empties class +0x24, then the
 class's own method (+0x14) writes this camera's into a copy of the program (or into a block, docs/MATERIALS.md). That is why the
-city's place is behind the classes. The hook there takes each class's rows from its copy, and they go to the card in one update of
+city's place is behind the classes. The hook there takes each class's rows from its copy, but only of classes begun since the picture was opened (what an earlier picture
+left at +0x24 is reused memory; the others keep their last rows), and they go to the card in one update of
 at most 64 KB in front of the city's draws; all materials of a class share them. This grows with the number of classes (about a
 hundred), not with the number of objects. With value 3 a class whose last object the walk left out would not be begun any more:
 0x0B1470 takes empty classes out. The hook there keeps those the city draws; they are begun and draw nothing. A record of that list is

@@ -128,6 +128,8 @@ bool map_icons(ppu_context* c)
     const Vec layerColour = colourAt(layer + 0xD8, one());
     const Addr kinds = load32(load32(layer + 0x14) + 0x100), kindPictures = load32(layer + 0xB0), firstPicture = load32(pictures);
     const Turn mapTurn = turnOf(map.angle);
+    /* the small map goes with the rest of the HUD: the first of the HUD's three opacities, 1 on the disc (port/hud_opacity.cpp) */
+    const float hud = loadFloat(0x00569280);
 
     c->gpr[3] = kScratch;
     callFunction(c, func_00362588, 0x0034D10C);
@@ -205,6 +207,7 @@ bool map_icons(ppu_context* c)
         const uint32_t phase = load8(icon + 0x42);
         opacity = pulsed(c, kind + 0x18, phase, layerTime, opacity);
         opacity = larger(smaller(opacity, loadFloat(kMap + 0x1A54)), loadFloat(kMap + 0x1A50));
+        if (map.levels) opacity *= hud;
         size = pulsed(c, kind + 0x24, phase, layerTime, size);
         size *= load8(kind + 0x51) ? 1.0f : map.scale;
         const Turn turn = flags & 2 ? turnOf(loadFloat(icon + 0x28)) : mapTurn;

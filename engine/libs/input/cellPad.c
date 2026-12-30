@@ -281,7 +281,7 @@ static int pad_dir_axis(uint32_t ctl, int neg, int pos, int base)
  *   PS3_PAD_TRIGGER_THRESHOLD   digital L2/R2 press point (0.12)
  *   PS3_PAD_TRIGGER_DEADZONE    analog L2/R2 dead zone (0.02)
  *   PS3_PAD_SWAP_STICKS=1       left stick = camera, right stick = move
- *   PS3_PAD_INVERT=<list>       any of lx,ly,rx,ry: invert that PS3 axis */
+ *   PS3_PAD_INVERT=<list>       any of lx,ly,rx,ry: invert that PS3 axis ("none": none of them, whatever the file says) */
 typedef struct {
     PadStickShape shape[2];        /* 0 = PS3 left stick, 1 = right */
     float trig_threshold, trig_deadzone;
@@ -290,6 +290,7 @@ typedef struct {
     int   tilt, tilt_invert;       /* SIXAXIS: 0 none, 1 motion sensor else left stick, 2 left stick */
 } PadCtlSettings;
 static PadCtlSettings s_ctl;
+static int s_menu_invert = -1;     /* the camera's stick as the menu set it in this run: bit 0 = x, bit 1 = y (-1: it has not) */
 
 static float pad_env_frac(const char* var, const char* var2, float file, float def)
 {
@@ -328,6 +329,7 @@ static void pad_ctl_settings_load(const PadInputMap* m)
           static const char* const nm[4] = { "lx", "ly", "rx", "ry" };
           for (int k = 0; k < 4; k++) c.invert[k >> 1][k & 1] = strstr(e, nm[k]) != NULL;
       } }
+    if (s_menu_invert >= 0) { c.invert[1][0] = s_menu_invert & 1; c.invert[1][1] = s_menu_invert >> 1 & 1; }
     c.trig_threshold = pad_clampf(pad_env_frac("PS3_PAD_TRIGGER_THRESHOLD", NULL, m->trigger_threshold,
                                                PAD_TRIGGER_DEFAULT_THRESHOLD), 0.01f, 0.95f);
     c.trig_deadzone  = pad_clampf(pad_env_frac("PS3_PAD_TRIGGER_DEADZONE", NULL, m->trigger_deadzone,
@@ -349,6 +351,19 @@ static void pad_ctl_settings_load(const PadInputMap* m)
             c.trig_threshold, c.trig_deadzone,
             c.tilt == 0 ? "none" : c.tilt == 2 ? "left stick" : "motion sensor, else left stick",
             c.tilt_invert ? " (inverted)" : "");
+}
+
+/* The in-game menu: the camera's stick turned round, live. `list` gets what PS3_PAD_INVERT has to say for it, the other stick kept. */
+void cellPad_host_stick_invert(int* x, int* y) { *x = s_ctl.invert[1][0]; *y = s_ctl.invert[1][1]; }
+void cellPad_host_set_stick_invert(int x, int y, char list[16])
+{
+    s_menu_invert = (x != 0) | (y != 0) << 1;
+    s_ctl.invert[1][0] = x != 0; s_ctl.invert[1][1] = y != 0;
+    static const char* const nm[4] = { "lx", "ly", "rx", "ry" };
+    int n = 0;
+    list[0] = 0;
+    for (int k = 0; k < 4; k++) if (s_ctl.invert[k >> 1][k & 1]) n += snprintf(list + n, 16u - (size_t)n, "%s%s", n ? "," : "", nm[k]);
+    if (!n) snprintf(list, 16, "none");
 }
 
 /* SIXAXIS in DualShock 3 units: 10 bits, 512 = level, ~113 counts per g

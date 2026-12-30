@@ -190,7 +190,7 @@ static int vk_dr_data(const rsx_be_batch* b, u32 k, u32 i, int* why)
         if (!rt0) { s_vdr.n_stop[0]++; return 0; }
         vk_eng_obj* const zo = vk_eng_get(s_eng_bound.depth, VK_ENG_DEPTH);
         zfit = (zo && zo->w >= rt0->w && zo->h >= rt0->h) ? zo : NULL;
-        if (s_ms.n > 1u && (vk_ms_pass(P->fbf_in, nrt, zfit, rt0->w, rt0->h) > 1u) != ((s_vdt.idx & 4u) != 0)) { *why = 2; s_vdr.n_stop[1]++; return 0; }
+        if (s_ms.n > 1u && (vk_ms_pass(VK_MS_READS(P), nrt, zfit, rt0->w, rt0->h) > 1u) != ((s_vdt.idx & 4u) != 0)) { *why = 2; s_vdr.n_stop[1]++; return 0; }
     }
     const VkDescriptorSet s1 = vk_dmg_set1();
     if (!s1) { s_vdr.n_stop[3]++; return 0; }

@@ -1,5 +1,52 @@
 # What is new
 
+## v0.1.5: 0.1.4 was slower on fast graphics cards
+
+**Speed**
+- **On fast graphics cards v0.1.4 showed far fewer pictures a second than v0.1.3.** It gave those cards a new kind of smoothing (MSAA) by itself, and in this game that costs much more than it looks:
+  75 pictures a second were left of about 240, measured with the released files of both versions on an RTX 2070 SUPER at 2560 x 1440. "Auto" gives it to nobody now. Whoever wants it finds it in F2 > Quality > Anti-aliasing.
+- **MSAA itself is two to three times as fast**: 75 to 155 pictures a second at 2x in that test, and 32 to 99 at 2x and 29 to 94 at 4x in an earlier one, where the same card reached 167 without it.
+- **The keys and the F2 menu stopped answering for seconds while the graphics card was at its limit**, and Windows could take the game for frozen and close it. The window is asked for its events after
+  every picture now, however late the game is. The log says so should it ever be left alone for long again.
+
+**Setup and updates**
+- **Nobody plays an old version without knowing it.** `inFAMOUS.exe` looks for a newer version when it opens, shows a button for it and asks once before it starts the old one. Until now there was a small
+  "Update" link that looked the same with and without news.
+- **"Install again" built the version that was already there**, which read like an update. It says so now, and leads to the update when there is one.
+- **A new zip unpacked over the old folder left the old game in place, and PLAY started that.** The window offers INSTALL then, and the start without the window says why it stops.
+- **Setup checks every address it uses against your own copy.** Our code was written with one copy, and Setup finds the same places in yours. In the PlayStation Store version five of them were a few
+  bytes off, and nothing said so. Where your copy says something else now, that piece of our code stays off, the game's own runs instead, and the report names it.
+
+**Intel Arc**
+- On one PC the graphics driver stopped the game in the first minute, twice at the same kind of drawing order: one whose length the card reads by itself. With Intel's own driver the port tells the length
+  now, and the processor picks what is drawn of the city, so that no draw there reads what the card itself wrote. That it is this is likely, not proven; `docs/SWITCHES.md` has the
+  switches (`PS3_VK_INDIRECT_COUNT`, `PS3_PC_CITY_CULL`).
+
+**Controls**
+- F2 > Controls inverts the camera left and right, too, for the mouse and for a controller each on its own. (The game's own Options page does it for both at once.)
+
+**HUD**
+- F2 > Interface > HUD opacity makes health, energy and the minimap as see-through as you like, down to nothing.
+
+**Cheats**
+- **Karma rank could only be set to the two ends.** It starts at the rank Cole has now and goes through all of them. The story still decides how far it may go.
+
+**Picture**
+- Very wide screens: the "!" over somebody with a mission stays over their head and keeps its shape, and the map's paper fills the screen also with the HUD in the middle.
+- The details beside the list of saves no longer flicker between two layouts.
+- **PlayStation Store version (NPUA80480): the sea is water again.** It was a white, glowing sheet: the port read the waves' clock and their jobs from the place next to the right one, so no wave was ever
+  made. Setup builds the game anew with the update, by itself.
+- **Buildings far across the water in flat green**, as one of you saw: the port took their light from memory that could already be used for something else, so it was any colour, or none (too dark, as on our
+  PC). It takes it only from the picture that is being drawn now, which gives the game's own picture again, and the log names a light that cannot be right.
+- Linux with Wayland: when a tiling desktop gave the window another size, the picture was squeezed into a strip. It follows the window now.
+- **Linux with an AMD card: the game could end by itself**, most often a few seconds after full screen, the window's size or the resolution changed. With Mesa up to 24.3 the driver was not told that the port uses one big table of textures, so it went through all its rows and also touched pictures that were gone. It is told now. This also saves that walk at every use of the table.
+- Changing the window's size while playing: two threads could write the same texture list of the picture's last steps at once. Each has its own now.
+
+**When something goes wrong**
+- **PlayStation Store version (NPUA80480): Cole and others fell through the street.** Of every move the port told the game's clock instead of the part that knows what touches what: one address of that version
+  was carried over 8 bytes beside the right one. With the same mistake built in on purpose our own copy shows the same fall, at the opening's start and in the middle of a street; without it nobody falls.
+- Should somebody fall on another version, the log says now what was under him, whether it was loaded and what he passed. We do not know of a cause there.
+
 ## v0.1.4: the Steam Deck and other new Linux systems build
 
 **People**

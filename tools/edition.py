@@ -30,6 +30,11 @@ How an address is found
   other one wherever it is used. One contradiction, and it counts as not found; so does one that only one place speaks of and that went
   another way than its neighbours. An address that is not found, in something the port
   cannot do without, stops here: nothing is ever built with a wrong one.
+  Then every address of the game's data is checked in that program itself (Edition._proof()): do the linker's tables there hold what was taken, and
+  do the functions there read a place in a file's table at that distance? What is contradicted counts as not found, and the report names both
+  answers. What nothing there names was placed between two neighbours that moved by the same amount, and the report lists it as not proven. (Tried
+  with the addresses that are named, as if they were not: right in all but 12 of 29,600 in the PlayStation Store's program, in all of
+  the American disc's and of BCES00220's.) One line of it goes into the game's log.
 
 What is used of the port
   A PC function runs only where the game's own function, and every one whose work it does too, has the same hash (or does the
@@ -626,13 +631,24 @@ class Match:
             return x if p.end == us.end else (p.end + 0xFFF) & ~0xFFF if x == (us.end + 0xFFF) & ~0xFFF else None
         if self.asked.get(x):
             return self.data(x)
-        k = bisect.bisect_right(self.known, x)                                 # inside something: between the two places next to it that are known
-        if not 0 < k < len(self.known):
-            return None
-        a, b = self.known[k - 1], self.known[k]
-        if a in us.constants and a not in self.other and x < a + us.constants[a][0] and a < p.load[1][1]:
+        a, b, inside = self.beside(x)
+        if inside:
             return self.data(a) + x - a
         return x + self.data(a) - a if None not in (self.data(a), self.data(b)) and self.data(a) - a == self.data(b) - b else None
+
+    def beside(self, x):
+        """For an address that nothing in the program names: (the known one before it, the known one behind it, does it lie inside the first, and that
+        one has the same bytes here?)"""
+        k = bisect.bisect_right(self.known, x)
+        if not 0 < k < len(self.known):
+            return None, None, False
+        a, b = self.known[k - 1], self.known[k]
+        return a, b, a in self.us.constants and a not in self.other and x < a + self.us.constants[a][0] and a < self.p.load[1][1]
+
+    def reads(self, i):
+        """{what a matched function refers to: the same here}"""
+        there = self.new[self.good[i]][3]
+        return {x: y for (_, x), (_, y) in zip(self.us.functions[i][3], there)} if i in self.same else {self.back(y): y for _, y in there}
 
     def called(self, x):
         """the same for a function that is only called: it may have changed inside. Not one that only looks like others: that would be another one"""
@@ -658,9 +674,11 @@ PARTS = (
     ("shadows-kept", "shadows that are kept between pictures", ("engine/libs/game/inf1_shadowcache.c", "engine/libs/game/inf1_shadowstill.c", "engine/libs/game/inf1_shadow_hold.h")),
     ("city", "the city kept on the graphics card", ("engine/libs/game/pc_city_game_inf1.c", "engine/libs/video/pc_city_src_inf1.c", "engine/include/ps3emu/pc_city_inf1.h")),
     ("motion", "motion vectors for DLSS and FSR", ("port/camera_view.cpp",)),
-    ("census", "counting what is on the map", ("port/census.cpp", "port/people_watch.cpp")),
+    ("census", "counting what is on the map", ("port/census.cpp",)),
+    ("people-watch", "notes in the log about people who hang in the air and about the hero's falls", ("port/people_watch.cpp",)),
     ("cheats", "cheats", ("port/cheats.cpp",)),
     ("options", "subtitles and camera speed in the menu", ("port/game_options.cpp",)),
+    ("hud-opacity", "HUD opacity in the menu", ("port/hud_opacity.cpp",)),
     ("languages", "text languages that the copy has and does not offer", ("port/languages.cpp",)),
     ("mouse", "the mouse turns the camera itself", ("port/mouse_camera.cpp",)),
     ("volumes", "volumes of music, voices and effects in the menu", ("port/sound_volumes.cpp",)),
@@ -866,6 +884,30 @@ def engine_addresses(root):
     return sorted({int(x[1], 16) for path in source_files(root) if of_engine(path) for x in TOKEN_OR_EA.finditer(read(root, path)) if x[1]})
 
 
+A_NUMBER = r"(?:EA\()?0[xX](00[0-9A-Fa-f]{6})[uU]?\)?"
+NAMED = re.compile(r"\b(k\w+)\s*=\s*" + A_NUMBER + r"\s*(?=[,;}])")            # a constant that is an address
+LESS = re.compile(r"(?:%s|\b(k\w+))\s*-\s*(?=(?:\(\w+\)\s*)?(?:%s|(k\w+)))" % (A_NUMBER, A_NUMBER))
+
+
+def differences(texts):
+    """{(address, address): the files} for every 0xA - 0xB in the sources: how far a place in a table lies from the register that the game reaches
+    it with. One of the two may be a constant's name."""
+    texts, found = {f: PIECE.sub(" ", text) for f, text in texts.items()}, collections.defaultdict(set)
+    named = {f: {x[1]: int(x[2], 16) for x in NAMED.finditer(text)} for f, text in texts.items()}
+    shared = {n: a for f, names in named.items() if f.endswith(".h") for n, a in names.items()}
+    for f, text in texts.items():
+        for x in LESS.finditer(text):
+            a, b = (int(n, 16) if n else named[f].get(k, shared.get(k)) for n, k in ((x[1], x[2]), (x[3], x[4])))
+            if a is not None and b is not None:
+                found[a, b].add(f)
+    return found
+
+
+def own(path, name):
+    """a function that a source file puts in the game's place by itself, for the log: water_steps's step"""
+    return "%s's %s" % (path.split("/")[-1].split(".")[0], name)
+
+
 class Edition:
     """One program, and what the port has to be like for it. plain: the sources fit as they are. absent: American addresses of functions that the
     port's own code calls and that this program's translation turned out not to have (untranslated())"""
@@ -873,12 +915,7 @@ class Edition:
     def __init__(self, elf, title_id, root=ROOT, absent=frozenset()):
         with open(elf, "rb") as f:
             data = f.read()
-        self.title_id, self.root, self.absent, self.calls = title_id, root, frozenset(absent), {}
-        self.sha = hashlib.sha256(data).hexdigest()
-        with open(os.path.join(TITLES, US + ".json"), encoding="utf-8") as f:
-            self.title = json.load(f)
-        self.off, self.natives_off, self.spu, self.spu_off, self.lost, self.lost_calls = [], {}, {}, [], set(), set()
-        self.used, self.sites, self.nothing, self.hooks_off, self.missing, self.languages = collections.defaultdict(set), {}, {}, set(), [], []
+        self._begin(hashlib.sha256(data).hexdigest(), title_id, root, absent)
         self.plain = self.sha == self.title["eboot_elf_sha256"]
         self.known = self.plain and title_id == US                             # the very copy the port was written with
         if self.plain:
@@ -893,6 +930,14 @@ class Edition:
         except Unusable as x:
             x.report = self.report()                                           # what was found and what was not, for whoever adds this edition
             raise
+
+    def _begin(self, sha, title_id, root=ROOT, absent=frozenset()):
+        self.sha, self.title_id, self.root, self.absent, self.calls = sha, title_id, root, frozenset(absent), {}
+        with open(os.path.join(TITLES, US + ".json"), encoding="utf-8") as f:
+            self.title = json.load(f)
+        self.off, self.natives_off, self.spu, self.spu_off, self.lost, self.lost_calls = [], {}, {}, [], set(), set()
+        self.used, self.sites, self.nothing, self.hooks_off, self.missing, self.languages = collections.defaultdict(set), {}, {}, set(), [], []
+        self.between, self.against, self.for_that, self.pairs = [], {}, {}, [0, 0]             # _proof()
 
     def _fit(self):
         self.wrong = self.m.other | self.m.unsure
@@ -986,6 +1031,8 @@ class Edition:
         self._only_calls()
         code = {a for a in self.used if us.lo <= a < us.code_end}
         self.lost = {a for a in self.used if self.where(a) is None or a in code and a not in self.sites and not self.hooked(a)}
+        self._proof(differences({f: text for f, text in texts.items() if not f.startswith("natives/spu/")}))
+        self.lost |= self.against.keys()                                       # (what is not certain counts as not found)
         self.lost_calls = {a for a in calls if self.m.called(a) is None or a in self.absent}
         self.calls = {int(x, 16) for f, text in texts.items() if f.startswith("natives/main/") for x in re.findall(r"\bfunc_(00[0-9A-F]{6})\b", PIECE.sub(" ", text))}
         for part in PARTS:
@@ -1002,6 +1049,10 @@ class Edition:
         self.missing = sorted({a for a in self.lost for f in self.used[a] if not (f in self.off_files or f in CALLERS and a in self.off_here or f.startswith("natives/spu/")
                                                                                  or f.startswith("natives/main/") and (a in code or users))}
                               | {a for a in self.lost_calls & self.calls if not users})
+        for a in self.against:                                                 # what is off for it: for the report and the log
+            by = uses_of({a}, texts) if any(f.startswith("natives/main/") for f in self.used[a]) else ((), ())
+            self.for_that[a] = [*sorted(by[0]), *sorted({own(f, n) for f, _, n in by[1]})] if by else []
+            self.for_that[a] += [part[0] for part in self.off if any(a == x if isinstance(x, int) else x in self.used[a] for x in part[2])]
         if self.missing:
             raise Unusable(self.sorry("the port did not find everything in the program that it needs"))
         named = {int(x, 16) for f, text in texts.items() if f.startswith("natives/") for x in re.findall(r"\b(?:0x)?(00[0-9A-Fa-f]{6})\b", text)}
@@ -1012,16 +1063,68 @@ class Edition:
                 self.natives_off[a] = (name, None)
                 continue
             why = next((x for x in sorted(self.work_of(a, calls - named)) if not self.fits(x)), None)
+            if why is None:                                                    # (of what is behind a call into the middle it is only certain which it is)
+                why = next((x for x in sorted(self.work_of(a, calls - named, True)) if self.us.index[x] not in self.m.good), None)
             if why is not None:
                 self.natives_off[a] = (name, why)
 
-    def work_of(self, x, through):
-        """The game's functions whose work the PC function for x does: x and what it calls, but not what the PC functions only call by its name"""
+    def _proof(self, less):
+        """Does this program itself say where every address of its data is that the port uses? An address goes where the functions went that name it.
+        But the same number can be two things: what begins there, and the end of something else, or the place from which a source file reaches its own
+        table. Nobody sees the difference in the program the port was made with, and here the two may lie apart. So whatever holds the address there
+        is asked, too: every entry of the linker's tables, and for a difference (less) the functions that read both of its sides.
+        against = {address: (what was taken, what the program says)}, between = those that nothing here names"""
+        us, m, p, holders = self.us, self.m, self.p, collections.defaultdict(list)
+        for entry, a in us.tables.items():
+            holders[a].append(entry)
+        lies_there = numbers()[1] - m.middle                                   # (looked at by hand: not the table that is reached from there)
+        for a in sorted(self.used):
+            taken = self.where(a) if a >= us.code_end and a not in self.blobs and a not in self.lost else None
+            if taken is None:
+                continue
+            # (an entry that is in us.holds speaks of what lies there, the others of the table that is reached from there)
+            said = [(e, m.data(e)) for e in holders.get(a, ()) if a not in (m.middle if e in us.holds else lies_there)]
+            said = [(e, q, p.u32(q)) for e, q in said if q is not None and p.u32(q) is not None]
+            wrong = [x for x in said if x[2] != taken]
+            # (one of many functions that reads something else here was taken for its like: that function is off, not the variable. _ask(), most())
+            if any(e not in us.holds for e, _, _ in wrong) or wrong and 4 * len(wrong) >= sum(m.asked[a].values()):
+                self.against[a] = taken, "the entry %08X, here %08X, holds %s" % (*wrong[0][:2], "%08X" % wrong[0][2] if not wrong[0][2] >> 32 else "a number")
+            elif not said and not m.asked.get(a) and us.code_end <= a < us.end and not us.first_end <= a <= us.data and a != us.toc and not m.beside(a)[2]:
+                self.between.append(a)
+        users = collections.defaultdict(set)
+        for i in m.good.keys() - m.strays:
+            for _, a in us.functions[i][3]:
+                users[a].add(i)
+        for a, b in sorted(less):
+            middle, place = (a, b) if a in us.middles else (b, a)
+            if middle not in us.middles or not {a, b} <= self.used.keys() or {a, b} & (self.lost | self.against.keys()):
+                continue
+            entry, here = us.middles[middle], self.where(middle) - self.where(place)
+            said = {(p.u32(x[entry]) or 0) - x[place] for x in map(m.reads, users[entry] & users[place]) if entry in x and place in x}
+            self.pairs[0] += 1
+            self.pairs[1] += said == {here}
+            if said - {here} or not -0x8000 <= -here < 0x8000:
+                self.against[place] = self.where(place), "%s behind %08X, which its table is reached from" % (
+                    ", ".join("%d bytes" % -x for x in sorted(said - {here})) or "too far", self.where(middle))
+
+    def proof(self):
+        """one line for the logs (edition.txt: up to 230 letters)"""
+        names = sorted({n for x in self.for_that.values() for n in x})
+        off = ", ".join(names[:5]) + (" and %d more" % (len(names) - 5) if len(names) > 5 else "")
+        return "{:,} addresses proven, {:,} placed between neighbours, {:,} contradicted; off for that: {}".format(
+            len(self.used) - len(self.lost) - len(self.between), len(self.between), len(self.against), off or "none")[:230]
+
+    def work_of(self, x, through, whole=False):
+        """The game's functions whose work the PC function for x does: x and what it calls, but not what the PC functions only call by its name.
+        whole: also through calls that go into the middle of what counts as one function here (two that lie next to each other)"""
         us, seen = self.us, {self.us.starts[self.us.around(x)]}
         todo = list(seen)
         while todo:
             for _, y in us.functions[us.index[todo.pop()]][3]:
-                if y in us.index and y not in seen and y not in through:
+                if y in through or not us.lo <= y < us.code_end or y not in us.index and not whole:
+                    continue
+                y = us.starts[us.around(y)]
+                if y not in seen:
                     seen.add(y)
                     todo.append(y)
         return seen
@@ -1034,7 +1137,7 @@ class Edition:
         said = ["title %s" % self.title_id, "edition %s" % (self.title["edition"] if self.known else self.region())]
         if self.sha != self.title["eboot_elf_sha256"]:
             said += ["program %s" % ppu_hash(self.p)] + ["at %08X %08X" % (a, self.engine_address(a)) for a in engine_addresses(self.root)]
-            said += ["off %s" % part[0] for part in self.off] + ["language %s %s" % n for n in self.languages]
+            said += ["off %s" % part[0] for part in self.off] + ["language %s %s" % n for n in self.languages] + ["proof " + self.proof()]
         return "\n".join(said) + "\n"
 
     # ---- the sources with this program's addresses
@@ -1080,7 +1183,7 @@ class Edition:
         except (OSError, ValueError):
             old = {}
         with open(os.path.abspath(__file__), "rb") as f:                       # what the files are made with
-            key = hashlib.sha1(f.read() + json.dumps([self.sha, self.title_id, sorted(self.numbers), sorted(self.lost), sorted(self.natives_off), sorted(self.hooks_off), self.spu_off]).encode()).hexdigest()
+            key = hashlib.sha1(f.read() + json.dumps([self.sha, self.title_id, sorted(self.numbers), sorted(self.m.middle), sorted(self.lost), sorted(self.natives_off), sorted(self.hooks_off), self.spu_off]).encode()).hexdigest()
         had, new, changed = old.get("files", {}) if old.get("key") == key else {}, {}, 0
         for path in source_files(self.root):
             here, there = os.path.join(self.root, *path.split("/")), os.path.join(to, *path.split("/"))
@@ -1159,6 +1262,8 @@ class Edition:
             what = "changed, here %08X" % m.new[m.changed[i]][0] if i in m.changed else "not found" if i not in m.good else (
                 "looks like others" if i in m.same and i not in m.certain and not m.sure[us.starts[i]] else "what it reads is not the same")
             return " (in the function %08X: %s)" % (us.starts[i], what)
+        if a in self.against:
+            return " (contradicted, above)"
         said = m.asked.get(a, {})
         by = sorted({s for s, _, _, refs in us.functions for _, x in refs if x == a or us.holds.get(x) == a})
         return " (%s; %d functions name it: %s)" % (", ".join("%08X %d times" % x for x in sorted(said.items())[:4]) or "nobody says where", len(by), " ".join("%08X" % x for x in by[:4]))
@@ -1176,15 +1281,24 @@ class Edition:
                 "functions: %d; the same: %d (of them %d that others look like, too); in another order: %d; changed: %d; not found: %d"
                 % (len(us.starts), len(m.same), sum(count[us.functions[i][2]] > 1 for i in m.same), len(m.like), len(m.changed), len(us.starts) - len(m.good) - len(m.changed)),
                 "addresses the port uses: %d; moved by: %s" % (len(self.used), ", ".join("%d: %d" % x for x in sorted(moved.items())))]
+        if self.used:
+            said += ["checked in this program itself: " + self.proof(), "places in a file's own table: %d; a function here reaches them the same way: %d" % tuple(self.pairs)]
+        said += ["contradicted: %08X, for %s: %08X was taken, but %s; off for that: %s" % (a, ", ".join(sorted(self.used[a])), taken, says, ", ".join(self.for_that.get(a, ())) or "nothing")
+                 for a, (taken, says) in sorted(self.against.items())]
+        for a in self.between:
+            x, y, _ = m.beside(a)
+            said.append("not proven: %08X, for %s: nothing here names it; taken is %08X, as what lies %d bytes before it and %d behind it both moved by %d"
+                        % (a, ", ".join(sorted(self.used[a])), self.where(a), a - x, y - a, m.data(x) - x))
         said += ["not found, and the port cannot do without: %08X, for %s%s" % (a, ", ".join(sorted(self.used[a])), self.about(a)) for a in self.missing]
         said += ["not found: %08X, for %s%s" % (a, ", ".join(sorted(self.used[a])), self.about(a)) for a in sorted(self.lost - set(self.missing))]
         said += ["not found: the function %08X, which is only called%s" % (a, " (of the PS3's libraries)" if a in us.jumps else self.about(a))
                  for a in sorted(self.lost_calls)]
         said += ["the disc's languages: %s" % (", ".join(n[1] for n in self.languages) or "not found, the menu offers English, French and Spanish")]
         said += ["off: %s" % part[1] for part in self.off]
-        said += ["off: the PC function %s (%08X), because %s" % (n, a, "%08X is another one here" % why if why else "a variable or a function of it was not found")
+        doubt = {n: "%08X is contradicted" % a for a, names in self.for_that.items() for n in names}
+        said += ["off: the PC function %s (%08X), because %s" % (n, a, "%08X is another one here" % why if why else doubt.get(n, "a variable or a function of it was not found"))
                  for a, (n, why) in sorted(self.natives_off.items())]
-        said += ["off: %s's own %s (%08X), because a variable or a function of it was not found" % (f, n, a) for f, a, n in sorted(self.hooks_off)]
+        said += ["off: %s's own %s (%08X), because %s" % (f, n, a, doubt.get(own(f, n), "a variable or a function of it was not found")) for f, a, n in sorted(self.hooks_off)]
         said += ["off: the PC code for the SPU program %s" % n for n in self.spu_off]
         said += ["changed function: %08X, here %08X" % (us.starts[i], m.new[j][0]) for i, j in sorted(m.changed.items())]
         return "\n".join(said) + "\n"
@@ -1212,6 +1326,9 @@ def check(root=ROOT):
                 wrong = "is in titles/numbers.txt as a number, but it is a function here"
             elif x.lastgroup == "n" and of_engine(path) and us.lo <= a < us.end + 0x1000 and a not in plain and text[x.start() - 3:x.start()] != "EA(":
                 wrong = "in the engine an address of the game stands in EA(), without a u (engine/include/ps3emu/ps3_edition.h)"
+            elif x.lastgroup == "n" and not path.startswith("natives/spu/") and a in us.middles and a not in known and a not in plain:
+                # (both go the same way in a program where nothing moved: only here is it seen in time)
+                wrong = "a file's own table is reached from here: say in titles/numbers.txt whether it is that (middle) or what lies there (address)"
             elif x.lastgroup == "n" and not path.startswith("natives/spu/") and us.lo <= a < us.end + 0x1000 and a not in begins and a not in plain and a not in known:
                 wrong = "nothing in the program begins here: say in titles/numbers.txt whether it is an address"
             else:

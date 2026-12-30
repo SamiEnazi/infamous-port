@@ -7,8 +7,8 @@
  *                   lists the city could draw, and why it could not draw the others. The picture is the game's
  *               2   the city is drawn in the picture on top of the game's own draws of the same objects: the same picture, more work
  *               3   objects the city draws are left out of the walk, and with it out of everything behind it
- *               3-agl   letters behind the number turn single parts of it off: a = textures that move or are swapped, g = the place behind
- *                   the picture's group 3, l = lights in the object's own space. Each part's things go back to the old path
+ *               3-aglf  letters behind the number turn single parts of it off: a = textures that move or are swapped, g = the place behind
+ *                   the picture's group 3, l = lights in the object's own space, f = the far districts. Each part's things go back to the old path
  * PS3_PC_CITY_SHOW=1   a test: the city writes no green and no blue. What it draws is red (it is drawn behind the game's own draws);
  *                   with 3 what is missing is a hole
  *

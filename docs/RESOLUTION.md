@@ -214,9 +214,9 @@ The graphics card's memory and kind choose the settings the card pays for, the p
 | integrated, up to 3 GB, 4 GB of the older kind (GTX 960, 1050 Ti) | Low | 720p |
 | 4 GB with 16 bit shaders (GTX 1650, RX 570), 6 GB | Medium | 1080p |
 | 8 GB and more (RX 580, RTX 3060) | High | 1440p |
-| 16 GB and more, on a screen of 1440 lines or more | Ultra | 4K, with 2x MSAA up to 1440p |
+| 16 GB and more, on a screen of 1440 lines or more | Ultra | 4K |
 
-Never more lines than the screen has, and less on a very wide one, where the dynamic size does not run. `PS3_PC_DRS=1` goes with everything but MSAA: the picture stays while the card's time is
+Never more lines than the screen has, and less on a very wide one, where the dynamic size does not run. Nobody gets MSAA without asking for it (Ultra picked by hand has 2x): what it costs depends on the scene, not on the samples. `PS3_PC_DRS=1` goes with everything but MSAA: the picture stays while the card's time is
 under the frame's and goes down to two thirds (`PS3_PC_DRS_FLOOR`, 67 %) in the frames where it is not. A processor with four threads or fewer, without AVX2, or beside integrated
 graphics gets Low's part for the processor: three quarters of the people and cars. By docs/COST.md a GTX 1050 Ti needs about 11 ms at 720p, 14 in the dearest window, of 16.7.
 

@@ -45,7 +45,9 @@
  * on it, PS3RECOMP_VK_BT), or after a drain with s_tq.direct set.
  */
 
-/* the picture's rectangle in the window (16:9, or [wide] the cameras' shape) at the engine's init */
+/* the rectangle the upscaler was set up for (0: it was not): another one asks for a rebuild (vk_live_window) */
+static u32 s_up_win_w, s_up_win_h;
+/* the picture's rectangle in the window (16:9, or [wide] the cameras' shape) */
 static int vk_up_window(u32* ww, u32* wh)
 {
     u32 w = s_vk.sc_extent.width, h = s_vk.sc_extent.height;
@@ -74,6 +76,7 @@ static u32 vk_up_line(u32 v, u32 q) { return (v * q + VK_RES_ONE / 2u) / VK_RES_
 static u32 vk_up_init_scale(u32 q)
 {
     memset(&s_up, 0, sizeof s_up);
+    s_up_win_w = s_up_win_h = 0;
     const int pct = vk_postfx_upscale_mode();
     /* [drs] dynamic resolution runs on the split: with no upscaler chosen, the split is made for it (the HUD
      * at the window's size whatever the scene is drawn at), the scene at the setting's own scale, spatial only */
@@ -92,6 +95,7 @@ static u32 vk_up_init_scale(u32 q)
         VK_LOG("[up] upscaling mode %d%%: no window size at init -- off\n", pct);
         return q;
     }
+    s_up_win_w = ww; s_up_win_h = wh;
     /* the internal height: pct of the window's, in whole lines */
     u32 nq = drs_only ? q : (u32)(((double)wh * (pct == 67 ? 200.0 / 3.0 : (double)pct) / 100.0) * (double)VK_RES_ONE / (double)s_vk.height + 0.5);
     if (nq < VK_RES_LEAST) nq = VK_RES_LEAST;

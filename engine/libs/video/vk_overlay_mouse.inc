@@ -8,3 +8,5 @@
 #include "../../include/ps3emu/ps3_mouse_camera.h"
 extern "C" void cellPad_host_mouse_settings(int* on, float* sens, int* invert_x, int* invert_y);
 extern "C" void cellPad_host_set_mouse_settings(float sens, int invert_x, int invert_y);
+extern "C" void cellPad_host_stick_invert(int* x, int* y);
+extern "C" void cellPad_host_set_stick_invert(int x, int y, char list[16]);

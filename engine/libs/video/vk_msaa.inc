@@ -22,10 +22,12 @@
  *   - a twin "holds the picture" (ms_ok) after a full clear (clears go to
  *     both images), or for colour after a copy of `im` drawn into every
  *     sample (vk_ms_unresolve). A pass that cannot be multisampled (a target
- *     not eligible, a draw reading its targets as input attachments, a depth
- *     twin not cleared yet) draws 1x into `im` as before; what it writes
+ *     not eligible, a draw reading its targets as 1x input attachments, a
+ *     depth twin not cleared yet) draws 1x into `im` as before; what it writes
  *     marks those twins stale (the depth one until the next clear, a colour
  *     one until its next copy);
+ *   - a draw that reads its own target reads the twin, each sample its own
+ *     value, inside the pass (PS3RECOMP_MSAA_OWNREAD, vk_ms_own_init);
  *   - pipelines: vk_idx bit 2 = the MSAA variant (this render pass, s_ms.n
  *     samples, specialisation constant 200 = s_ms.n for the alpha-coverage
  *     test of rsx_fp_apply_alpha_aa).
@@ -33,8 +35,8 @@
  * no object is eligible, every pass and pipeline is the old one.
  * Logs: one startup line ([aa] MSAA ...), loud first occurrences, and an
  * [aa] stats line every 10 s (passes / draws multisampled vs 1x and why,
- * twins made and their memory, colour copies, stale marks, the alpha-test
- * programs rewritten).
+ * twins made and their memory, colour copies, stale marks, draws that read
+ * their own target in place and by a copy, the alpha-test programs rewritten).
  */
 
 static void vk_ms_read(void)
@@ -59,7 +61,7 @@ static u32 vk_ms_device_exts(const char** out, int props2)
     static const char* const ex[4] = {
         VK_KHR_MULTIVIEW_EXTENSION_NAME, VK_KHR_MAINTENANCE2_EXTENSION_NAME,
         VK_KHR_CREATE_RENDERPASS_2_EXTENSION_NAME, VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME };
-    s_ms.read = 0; s_ms.exts = 0;
+    s_ms.read = 0; s_ms.exts = 0; s_ms.srs = s_ms.fbl = 0;
     vk_ms_read();
     if (s_ms.want < 2u) return 0;
     if (!props2) {
@@ -74,6 +76,33 @@ static u32 vk_ms_device_exts(const char** out, int props2)
     for (u32 k = 0; k < 4; k++) out[k] = ex[k];
     s_ms.exts = 1;
     return 4;
+}
+
+/* PS3RECOMP_MSAA_OWNREAD: 0 = a draw that reads its own target reads a copy, as before; 1 (default) = it reads the multisampled
+ * image in the pass, the best way this device has (vk_ms_own_init); 2 = by the way every device has, also where there is a better one */
+static int vk_ms_own_ask(void)
+{
+    const char* e = getenv("PS3RECOMP_MSAA_OWNREAD");
+    return !(e && *e) ? 1 : *e == '0' ? 0 : *e == '2' ? 2 : 1;
+}
+/* Before vkCreateDevice, behind vk_ms_device_exts: what reading a target in its multisampled pass needs. A program that runs once a
+ * sample (asked for in `want`); 1: the layout for reading what is drawn into is offered as well, fl is its feature (the caller asks
+ * for the extension and says in s_ms.fbl whether the device took both). */
+static int vk_ms_device_own(const VkPhysicalDeviceFeatures* have, VkPhysicalDeviceFeatures* want, VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT* fl)
+{
+    *fl = (VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT){ .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT };
+    if (!s_ms.exts || !vk_ms_own_ask()) return 0;
+    want->sampleRateShading = have->sampleRateShading;
+    s_ms.srs = have->sampleRateShading != 0;
+    if (!s_ms.srs || !vk_has_device_extension(s_vk.phys, VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME)) return 0;
+    PFN_vkGetPhysicalDeviceFeatures2KHR gf2 = (PFN_vkGetPhysicalDeviceFeatures2KHR)pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceFeatures2KHR");
+    if (!gf2) gf2 = (PFN_vkGetPhysicalDeviceFeatures2KHR)pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceFeatures2");
+    if (!gf2) return 0;
+    VkPhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT q = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_FEATURES_EXT };
+    VkPhysicalDeviceFeatures2 f2 = { .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, .pNext = &q };
+    gf2(s_vk.phys, &f2);
+    fl->attachmentFeedbackLoopLayout = q.attachmentFeedbackLoopLayout;
+    return q.attachmentFeedbackLoopLayout != 0;
 }
 
 /* After the device and its functions: the sample count in effect. */
@@ -147,8 +176,118 @@ static VkResolveModeFlagBits vk_ms_zresolve(void)
     return got;
 }
 
-/* PS3RECOMP_MSAA_LAYOUT (default 1; 0 = GENERAL, as every other image here): the layout the twins live in. A twin is only ever drawn
- * into, resolved by the pass that draws and cleared; no program reads one. In GENERAL a driver has to keep it in a form that anything
+/* ---- PS3RECOMP_MSAA_OWNREAD: a program that reads its own target, in a multisampled pass --------------------------------------------
+ * Without MSAA such a draw reads the attachment of its own pixel inside the pass (PS3RECOMP_VK_FBF, vk_ropt_init). With MSAA it read a
+ * copy of the resolved picture: a resolve, a full copy and a new pass for each of them, 79 of 110 passes a frame in the city. Here it
+ * reads the twin instead, each sample its own value (the programs' form: vk_msaa_own_hlsl.h, set 1), behind a barrier inside the pass.
+ *   VK_MS_OWN_LOOP: with VK_EXT_attachment_feedback_loop_layout the twin is a multisampled texture, in the layout that is made for
+ *     being read and drawn into. Only from the first draw that reads it to its next clear: until then, and for targets nobody reads,
+ *     it is in the plain layout and stays compressed.
+ *   VK_MS_OWN_INPUT: with Vulkan 1.0's means it is a multisampled input attachment, and GENERAL the one layout for that.
+ * Both need sampleRateShading. The descriptor sets name the twins' views; one a set of targets, never rewritten (as vk_fbfin_set). */
+static VkImageUsageFlags vk_ms_own_usage(int own)          /* of a colour twin */
+{
+    return VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT |
+           (own == VK_MS_OWN_LOOP ? VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_ATTACHMENT_FEEDBACK_LOOP_BIT_EXT : own == VK_MS_OWN_INPUT ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0u);
+}
+static VkAccessFlags vk_ms_own_access(void) { return s_ms.own == VK_MS_OWN_LOOP ? VK_ACCESS_SHADER_READ_BIT : VK_ACCESS_INPUT_ATTACHMENT_READ_BIT; }
+static VkDependencyFlags vk_ms_own_dep(void) { return VK_DEPENDENCY_BY_REGION_BIT | (s_ms.own == VK_MS_OWN_LOOP ? VK_DEPENDENCY_FEEDBACK_LOOP_BIT_EXT : 0u); }
+static int vk_ms_own_image_ok(int own)                     /* does the device make such a twin? */
+{
+    PFN_vkGetPhysicalDeviceImageFormatProperties q = (PFN_vkGetPhysicalDeviceImageFormatProperties)
+        pvkGetInstanceProcAddr(s_vk.instance, "vkGetPhysicalDeviceImageFormatProperties");
+    VkImageFormatProperties p;
+    return !q || (q(s_vk.phys, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, vk_ms_own_usage(own), 0, &p) == VK_SUCCESS && (p.sampleCounts & s_ms.bits));
+}
+static void vk_ms_own_drop(void)
+{
+    if (s_ms.opool) pvkDestroyDescriptorPool(s_vk.device, s_ms.opool, NULL);
+    if (s_ms.opl)   pvkDestroyPipelineLayout(s_vk.device, s_ms.opl, NULL);
+    if (s_ms.olay)  pvkDestroyDescriptorSetLayout(s_vk.device, s_ms.olay, NULL);
+    s_ms.opool = VK_NULL_HANDLE; s_ms.opl = VK_NULL_HANDLE; s_ms.olay = VK_NULL_HANDLE;
+    s_ms.one = 0;
+}
+/* The engine's start, before any target, pass or pipeline is made: the way of this run (s_ms.own), 0 = copies. */
+static int vk_ms_own_init(void)
+{
+    s_ms.own = 0;
+    if (s_ms.n < 2u) return 0;
+    const int ask = vk_ms_own_ask();
+    const char* why = !ask ? "switched off" : !s_ms.srs ? "the device cannot run a program once a sample" : !s_g.on || !s_g.set_layout ? "no guest programs" : NULL;
+    int own = 0;
+    if (!why) {
+        own = ask != 2 && s_ms.fbl && vk_ms_own_image_ok(VK_MS_OWN_LOOP) ? VK_MS_OWN_LOOP : vk_ms_own_image_ok(VK_MS_OWN_INPUT) ? VK_MS_OWN_INPUT : 0;
+        if (!own) why = "the device makes no multisampled image that can be read";
+    }
+    if (own) {
+        const VkDescriptorType type = own == VK_MS_OWN_LOOP ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
+        VkDescriptorSetLayoutBinding b[RSX_BE_MAX_COLOR_TARGETS];        /* (the programs' numbers behind glslang's shift, both kinds) */
+        for (u32 k = 0; k < RSX_BE_MAX_COLOR_TARGETS; k++)
+            b[k] = (VkDescriptorSetLayoutBinding){ RSX_SPIRV_TEXTURE_BINDING + k, type, 1, VK_SHADER_STAGE_FRAGMENT_BIT, NULL };
+        const VkDescriptorSetLayoutCreateInfo lci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
+                                                      .bindingCount = RSX_BE_MAX_COLOR_TARGETS, .pBindings = b };
+        const VkDescriptorPoolSize ps = { type, VK_MS_OWN_SETS * RSX_BE_MAX_COLOR_TARGETS };
+        const VkDescriptorPoolCreateInfo pci = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
+                                                 .maxSets = VK_MS_OWN_SETS, .poolSizeCount = 1, .pPoolSizes = &ps };
+        int ok = pvkCreateDescriptorSetLayout(s_vk.device, &lci, NULL, &s_ms.olay) == VK_SUCCESS;
+        if (!ok) s_ms.olay = VK_NULL_HANDLE;
+        const VkDescriptorSetLayout sl[2] = { s_g.set_layout, s_ms.olay };
+        const VkPipelineLayoutCreateInfo plci = { .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO, .setLayoutCount = 2, .pSetLayouts = sl };
+        if (ok && pvkCreatePipelineLayout(s_vk.device, &plci, NULL, &s_ms.opl) != VK_SUCCESS) { s_ms.opl = VK_NULL_HANDLE; ok = 0; }
+        if (ok && pvkCreateDescriptorPool(s_vk.device, &pci, NULL, &s_ms.opool) != VK_SUCCESS) { s_ms.opool = VK_NULL_HANDLE; ok = 0; }
+        if (!ok) { vk_ms_own_drop(); own = 0; why = "its descriptors could not be made"; }
+    }
+    s_ms.own = own;
+    VK_LOG("[aa] draws that read their own target %s%s%s (PS3RECOMP_MSAA_OWNREAD)\n",
+           own == VK_MS_OWN_LOOP ? "read the multisampled image inside the pass, as a texture (VK_EXT_attachment_feedback_loop_layout)" :
+           own == VK_MS_OWN_INPUT ? "read the multisampled image inside the pass, as an input attachment" : "read a copy: ", why ? why : "",
+           own == VK_MS_OWN_INPUT ? (ask == 2 ? " (asked for)" : " (the device has no feedback loop layout)") : "");
+    return own;
+}
+/* The bound targets' twins as set 1 of a program that reads them. Outside a pass (it may flush). 0 = none to be had */
+static VkDescriptorSet vk_ms_own_set(const u32* rt, u32 n)
+{
+    if (!s_ms.opool || !n || n > RSX_BE_MAX_COLOR_TARGETS) return VK_NULL_HANDLE;
+    for (u32 i = 0; i < s_ms.one; i++) {
+        if (s_ms.oset[i].n != n) continue;
+        u32 k = 0;
+        while (k < n && s_ms.oset[i].ser[k] == s_eobj[rt[k]].ms_ser) k++;       /* (a twin's number is its own) */
+        if (k == n) return s_ms.oset[i].set;
+    }
+    if (s_ms.one == VK_MS_OWN_SETS) {            /* everything that may name a set: done, then all anew */
+        vk_batch_flush();
+        vk_fif_wait_other();
+        pvkResetDescriptorPool(s_vk.device, s_ms.opool, 0);
+        s_ms.one = 0;
+    }
+    const VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
+                                              .descriptorPool = s_ms.opool, .descriptorSetCount = 1, .pSetLayouts = &s_ms.olay };
+    VkDescriptorSet set = VK_NULL_HANDLE;
+    if (pvkAllocateDescriptorSets(s_vk.device, &dai, &set) != VK_SUCCESS) return VK_NULL_HANDLE;
+    VkDescriptorImageInfo ii[RSX_BE_MAX_COLOR_TARGETS];
+    VkWriteDescriptorSet w[RSX_BE_MAX_COLOR_TARGETS];
+    for (u32 k = 0; k < n; k++) {
+        ii[k] = (VkDescriptorImageInfo){ VK_NULL_HANDLE, s_eobj[rt[k]].ms.view, s_ms.own == VK_MS_OWN_LOOP ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : VK_IMAGE_LAYOUT_GENERAL };
+        w[k] = (VkWriteDescriptorSet){ .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET, .dstSet = set, .dstBinding = RSX_SPIRV_TEXTURE_BINDING + k, .descriptorCount = 1,
+                                       .descriptorType = s_ms.own == VK_MS_OWN_LOOP ? VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE : VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT, .pImageInfo = &ii[k] };
+        s_ms.oset[s_ms.one].ser[k] = s_eobj[rt[k]].ms_ser;
+    }
+    pvkUpdateDescriptorSets(s_vk.device, n, w, 0, NULL);
+    s_ms.oset[s_ms.one].n = n;
+    s_ms.oset[s_ms.one++].set = set;
+    return set;
+}
+/* Inside the pass, in front of the draw: the set, and what the draws before it wrote is there to be read at each sample */
+static void vk_ms_own_bind(VkDescriptorSet set)
+{
+    pvkCmdBindDescriptorSets(s_vk.cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, s_ms.opl, 1, 1, &set, 0, NULL);
+    const VkMemoryBarrier mb = { .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER, .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, .dstAccessMask = vk_ms_own_access() };
+    pvkCmdPipelineBarrier(s_vk.cmd, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, vk_ms_own_dep(), 1, &mb, 0, NULL, 0, NULL);
+}
+
+/* PS3RECOMP_MSAA_LAYOUT (default 1; 0 = GENERAL, as every other image here): the layout the twins live in. A twin is drawn into,
+ * resolved by the pass that draws and cleared; only programs that read their own target read one (vk_ms_own_init: a colour twin is in
+ * another layout from such a draw to its next clear, or in GENERAL always). In GENERAL a driver has to keep it in a form that anything
  * could read: Mesa's RADV then compresses neither its colours nor its depth and has no coarse depth to reject whole blocks with. In the
  * layouts for targets it does, without loss: the samples, the tests and the resolved picture stay the same.
  * Around a clear by command a twin is in TRANSFER_DST_OPTIMAL (a clear takes no attachment layout). The targets' own images, which
@@ -160,8 +299,11 @@ static VkImageLayout vk_ms_layout(int z)
         const char* e = getenv("PS3RECOMP_MSAA_LAYOUT"); on = !(e && *e == '0');
         VK_LOG("[aa] the multisampled images are kept %s (PS3RECOMP_MSAA_LAYOUT)\n", on ? "as targets only" : "in the general layout");
     }
+    if (!z && s_ms.own == VK_MS_OWN_INPUT) return VK_IMAGE_LAYOUT_GENERAL;       /* an input attachment that is drawn into */
     return !on ? VK_IMAGE_LAYOUT_GENERAL : z ? VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
 }
+/* ... and the one a colour twin is in while programs read it (own: vk_eng_obj ms_own) */
+static VkImageLayout vk_ms_layout_c(int own) { return own ? VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT : vk_ms_layout(0); }
 /* A barrier for one twin from layout a to b. Drawing, the depth test and both resolves (the depth's too) are in these stages. */
 static void vk_ms_move(VkImage img, int z, VkImageLayout a, VkImageLayout b)
 {
@@ -170,50 +312,52 @@ static void vk_ms_move(VkImage img, int z, VkImageLayout a, VkImageLayout b)
     const VkAccessFlags dw = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
     const VkAccessFlags dr = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_READ_BIT;
     const int is_new = a == VK_IMAGE_LAYOUT_UNDEFINED, cleared = a == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, clear = b == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+    const int was_read = a == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT, reads = b == VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT;
     const VkImageMemoryBarrier m = {
         .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
         .srcAccessMask = is_new ? VK_ACCESS_MEMORY_WRITE_BIT : cleared ? VK_ACCESS_TRANSFER_WRITE_BIT : dw,
-        .dstAccessMask = clear ? VK_ACCESS_TRANSFER_WRITE_BIT : dr | dw,
+        .dstAccessMask = clear ? VK_ACCESS_TRANSFER_WRITE_BIT : dr | dw | (reads ? VK_ACCESS_SHADER_READ_BIT : 0u),
         .oldLayout = a, .newLayout = b,
         .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED, .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
         .image = img, .subresourceRange = { z ? VK_DS_ASPECT : VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
     rsx_tc_count(TCC_BAR_IMG, 1);
-    pvkCmdPipelineBarrier(s_vk.cmd, is_new ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : cleared ? VK_PIPELINE_STAGE_TRANSFER_BIT : ds,
-                          clear ? VK_PIPELINE_STAGE_TRANSFER_BIT : ds, 0, 0, NULL, 0, NULL, 1, &m);
+    pvkCmdPipelineBarrier(s_vk.cmd, is_new ? VK_PIPELINE_STAGE_ALL_COMMANDS_BIT : cleared ? VK_PIPELINE_STAGE_TRANSFER_BIT : ds | (was_read ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0u),
+                          clear ? VK_PIPELINE_STAGE_TRANSFER_BIT : ds | (reads ? VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT : 0u), 0, 0, NULL, 0, NULL, 1, &m);
 }
-/* In front of a clear by command of a twin (is_new: just made, nothing in it), the layout the clear names, and behind it */
-static VkImageLayout vk_ms_clear_begin(VkImage img, int z, int is_new)
+/* In front of a clear by command of a twin that is in layout `from` (UNDEFINED: just made, nothing in it): the layout the clear
+ * names. Behind it (l: that one) the twin is in vk_ms_layout(z), also if programs read it before. */
+static VkImageLayout vk_ms_clear_begin(VkImage img, int z, VkImageLayout from)
 {
-    const VkImageLayout l = vk_ms_layout(z);
-    if (l == VK_IMAGE_LAYOUT_GENERAL) {
-        vk_barrier_image(img, z ? VK_DS_ASPECT : VK_IMAGE_ASPECT_COLOR_BIT, is_new ? VK_IMAGE_LAYOUT_UNDEFINED : l);
-        return l;
+    if (vk_ms_layout(z) == VK_IMAGE_LAYOUT_GENERAL && from != VK_IMAGE_LAYOUT_ATTACHMENT_FEEDBACK_LOOP_OPTIMAL_EXT) {
+        vk_barrier_image(img, z ? VK_DS_ASPECT : VK_IMAGE_ASPECT_COLOR_BIT, from);
+        return VK_IMAGE_LAYOUT_GENERAL;
     }
-    vk_ms_move(img, z, is_new ? VK_IMAGE_LAYOUT_UNDEFINED : l, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+    vk_ms_move(img, z, from, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
     return VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
 }
-static void vk_ms_clear_end(VkImage img, int z)
+static void vk_ms_clear_end(VkImage img, int z, VkImageLayout l)
 {
-    if (vk_ms_layout(z) != VK_IMAGE_LAYOUT_GENERAL) vk_ms_move(img, z, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, vk_ms_layout(z));
+    if (l != VK_IMAGE_LAYOUT_GENERAL) vk_ms_move(img, z, l, vk_ms_layout(z));
 }
-/* In front of a pass that draws into the colour twin: what the pass before drew */
-static void vk_ms_barrier(VkImage img)
+/* In front of a pass that draws into the colour twin, in the layout it was in: what the pass before drew */
+static void vk_ms_barrier(VkImage img, int own)
 {
-    const VkImageLayout l = vk_ms_layout(0);
+    const VkImageLayout l = vk_ms_layout_c(own);
     if (l == VK_IMAGE_LAYOUT_GENERAL) vk_barrier_image(img, VK_IMAGE_ASPECT_COLOR_BIT, l);
     else if (!(vk_bb_on() && vk_bb_clean())) vk_ms_move(img, 0, l, l);      /* (left out as vk_barrier_image leaves it out) */
 }
 
 /* The MSAA twin of vk_eng_render_pass(n): n colours + depth at s_ms.n
  * samples, LOAD/STORE in vk_ms_layout, resolved into the
- * targets' own images (attachments n+1 .. 2n+1, in GENERAL). No input attachments: a
- * draw reading its targets that way is drawn 1x. */
-static VkRenderPass vk_ms_render_pass(u32 n)
+ * targets' own images (attachments n+1 .. 2n+1, in GENERAL).
+ * PS3RECOMP_MSAA_OWNREAD: the subpass depends on itself by region, which lets a draw read, behind a barrier inside the pass, what the
+ * draws before it wrote at its sample (vk_ms_own_bind). own 1: the same pass with the colour twins in the layout for being read; the
+ * two differ in layouts only, so the pipelines and framebuffers made for one go with the other. */
+static VkRenderPass vk_ms_render_pass_make(u32 n, int own)
 {
-    if (s_ms.n < 2u || n < 1 || n > RSX_BE_MAX_COLOR_TARGETS) return VK_NULL_HANDLE;
-    if (s_ms.rp[n]) return s_ms.rp[n];
     VkAttachmentDescription2 att[2 * RSX_BE_MAX_COLOR_TARGETS + 2];
-    VkAttachmentReference2 cref[RSX_BE_MAX_COLOR_TARGETS], rref[RSX_BE_MAX_COLOR_TARGETS], dref, drref;
+    VkAttachmentReference2 cref[RSX_BE_MAX_COLOR_TARGETS], rref[RSX_BE_MAX_COLOR_TARGETS], iref[RSX_BE_MAX_COLOR_TARGETS], dref, drref;
+    const VkImageLayout cl = vk_ms_layout_c(own);
     const int st = (VK_DS_ASPECT & VK_IMAGE_ASPECT_STENCIL_BIT) != 0;
     for (u32 k = 0; k < 2u; k++) {               /* k 0: the multisampled set, 1: the resolve targets */
         const u32 base = k ? n + 1u : 0u;
@@ -226,12 +370,14 @@ static VkRenderPass vk_ms_render_pass(u32 n)
                 .loadOp = VK_ATTACHMENT_LOAD_OP_LOAD, .storeOp = VK_ATTACHMENT_STORE_OP_STORE,
                 .stencilLoadOp = (z && st) ? VK_ATTACHMENT_LOAD_OP_LOAD : VK_ATTACHMENT_LOAD_OP_DONT_CARE,
                 .stencilStoreOp = (z && st) ? VK_ATTACHMENT_STORE_OP_STORE : VK_ATTACHMENT_STORE_OP_DONT_CARE,
-                .initialLayout = k ? VK_IMAGE_LAYOUT_GENERAL : vk_ms_layout(z), .finalLayout = k ? VK_IMAGE_LAYOUT_GENERAL : vk_ms_layout(z) };
+                .initialLayout = k ? VK_IMAGE_LAYOUT_GENERAL : z ? vk_ms_layout(1) : cl, .finalLayout = k ? VK_IMAGE_LAYOUT_GENERAL : z ? vk_ms_layout(1) : cl };
         }
     }
     for (u32 i = 0; i < n; i++) {
         cref[i] = (VkAttachmentReference2){ .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
-                                            .attachment = i, .layout = vk_ms_layout(0) };
+                                            .attachment = i, .layout = cl };
+        iref[i] = (VkAttachmentReference2){ .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
+                                            .attachment = i, .layout = cl, .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT };
         rref[i] = (VkAttachmentReference2){ .sType = VK_STRUCTURE_TYPE_ATTACHMENT_REFERENCE_2,
                                             .attachment = n + 1u + i, .layout = VK_IMAGE_LAYOUT_GENERAL };
     }
@@ -247,17 +393,51 @@ static VkRenderPass vk_ms_render_pass(u32 n)
     const VkSubpassDescription2 sub = {
         .sType = VK_STRUCTURE_TYPE_SUBPASS_DESCRIPTION_2, .pNext = &dsr,
         .pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS,
+        .inputAttachmentCount = s_ms.own == VK_MS_OWN_INPUT ? n : 0u, .pInputAttachments = s_ms.own == VK_MS_OWN_INPUT ? iref : NULL,
         .colorAttachmentCount = n, .pColorAttachments = cref, .pResolveAttachments = rref,
         .pDepthStencilAttachment = &dref };
+    const VkSubpassDependency2 self = {                    /* (vk_ms_own_bind's barrier says the same) */
+        .sType = VK_STRUCTURE_TYPE_SUBPASS_DEPENDENCY_2, .srcSubpass = 0, .dstSubpass = 0,
+        .srcStageMask = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, .dstStageMask = VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+        .srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT, .dstAccessMask = vk_ms_own_access(), .dependencyFlags = vk_ms_own_dep() };
     const VkRenderPassCreateInfo2 rci = {
         .sType = VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO_2,
-        .attachmentCount = 2u * n + 2u, .pAttachments = att, .subpassCount = 1, .pSubpasses = &sub };
-    if (s_ms.crp2(s_vk.device, &rci, NULL, &s_ms.rp[n]) != VK_SUCCESS) {
-        s_ms.rp[n] = VK_NULL_HANDLE;
+        .attachmentCount = 2u * n + 2u, .pAttachments = att, .subpassCount = 1, .pSubpasses = &sub,
+        .dependencyCount = s_ms.own ? 1u : 0u, .pDependencies = s_ms.own ? &self : NULL };
+    VkRenderPass rp = VK_NULL_HANDLE;
+    if (s_ms.crp2(s_vk.device, &rci, NULL, &rp) != VK_SUCCESS) {
+        rp = VK_NULL_HANDLE;
         static int said;
         if (!said++) VK_LOG("[aa] WARNING: the MSAA render pass for %u colour target(s) failed: those passes stay 1x\n", n);
     }
+    return rp;
+}
+static VkRenderPass vk_ms_render_pass(u32 n)
+{
+    if (s_ms.n < 2u || n < 1 || n > RSX_BE_MAX_COLOR_TARGETS) return VK_NULL_HANDLE;
+    if (!s_ms.rp[n]) s_ms.rp[n] = vk_ms_render_pass_make(n, 0);
     return s_ms.rp[n];
+}
+/* The pass for a multisampled draw on the bound targets; reads: its program reads them. Once one did, the draws behind it stay in the
+ * same pass, whether they read or not: it ends no pass but the first one behind a clear. (The city and the draws without a list of
+ * their own ask here as well.) */
+static VkRenderPass vk_ms_draw_pass(u32 n, int reads)
+{
+    int own = s_ms.own == VK_MS_OWN_LOOP;
+    for (u32 i = 0; i < n && own && !reads; i++) own = s_eobj[s_eng_bound.rt[i]].ms_own;
+    if (!own || !vk_ms_render_pass(n)) return vk_ms_render_pass(n);
+    if (!s_ms.rp_own[n]) s_ms.rp_own[n] = vk_ms_render_pass_make(n, 1);
+    return (s_ms.rp_own[n] || reads) ? s_ms.rp_own[n] : vk_ms_render_pass(n);
+}
+/* In front of that pass: the colour twins in its layouts. wait 0: what the pass before drew is waited for already */
+static void vk_ms_ready(u32 n, VkRenderPass rp, int wait)
+{
+    const u8 own = s_ms.rp_own[n] && rp == s_ms.rp_own[n];
+    for (u32 i = 0; i < n; i++) {
+        vk_eng_obj* const o = &s_eobj[s_eng_bound.rt[i]];
+        if (o->ms_own != own) { vk_ms_move(o->ms.img, 0, vk_ms_layout_c(o->ms_own), vk_ms_layout_c(own)); o->ms_own = own; }
+        else if (wait) vk_ms_barrier(o->ms.img, own);
+    }
 }
 
 /* The full mask a twin holds the picture with: colour 1; depth 1 (+ 2 stencil). */
@@ -312,7 +492,7 @@ static int vk_ms_twin(vk_eng_obj* o)
     const int z = o->kind == VK_ENG_DEPTH;
     if (vk_ms_create_image(&o->ms, o->fmt, o->w, o->h,
                            z ? (VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT)
-                             : (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT),
+                             : vk_ms_own_usage(s_ms.own),
                            z ? VK_DS_ASPECT : VK_IMAGE_ASPECT_COLOR_BIT)) {
         o->ms_elig = 0;                          /* not again: this target stays 1x */
         static int said;
@@ -321,7 +501,7 @@ static int vk_ms_twin(vk_eng_obj* o)
         return -1;
     }
     if (vk_begin()) return -1;
-    const VkImageLayout l = vk_ms_clear_begin(o->ms.img, z, 1);
+    const VkImageLayout l = vk_ms_clear_begin(o->ms.img, z, VK_IMAGE_LAYOUT_UNDEFINED);
     if (z) {
         const VkClearDepthStencilValue far_plane = { 1.0f, 0 };
         const VkImageSubresourceRange r = { VK_DS_ASPECT, 0, 1, 0, 1 };
@@ -331,9 +511,9 @@ static int vk_ms_twin(vk_eng_obj* o)
         const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
         pvkCmdClearColorImage(s_vk.cmd, o->ms.img, l, &zero, 1, &r);
     }
-    vk_ms_clear_end(o->ms.img, z);
+    vk_ms_clear_end(o->ms.img, z, l);
     if (!s_batch.recording && vk_submit_and_wait()) return -1;
-    o->ms_ok = 0;
+    o->ms_ok = 0; o->ms_own = 0; o->ms_ser = ++s_ropt.serial;
     o->ms_dw = (u16)o->w; o->ms_dh = (u16)o->h;   /* all of it */
     s_ms.made++;
     if (s_ms.made == 1)
@@ -346,24 +526,25 @@ static void vk_ms_obj_release(vk_eng_obj* o)
     if (o->ms_fb) { vk_batch_retire_fb(o->ms_fb); o->ms_fb = VK_NULL_HANDLE; }
     o->ms_set = VK_NULL_HANDLE;                  /* the pool's; reset with it */
     if (o->ms.img || o->ms.view) vk_destroy_image(&o->ms);
-    o->ms_ok = 0; o->ms_dw = o->ms_dh = 0;
+    o->ms_ok = 0; o->ms_own = 0; o->ms_dw = o->ms_dh = 0;
 }
 
 /* Clears (inside vk_eng_clear_*, the command buffer open): the twin too. */
 static void vk_ms_clear_color(vk_eng_obj* o, const VkClearColorValue* v)
 {
     const VkImageSubresourceRange r = { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 };
-    const VkImageLayout l = vk_ms_clear_begin(o->ms.img, 0, 0);
+    const VkImageLayout l = vk_ms_clear_begin(o->ms.img, 0, vk_ms_layout_c(o->ms_own));
     pvkCmdClearColorImage(s_vk.cmd, o->ms.img, l, v, 1, &r);
-    vk_ms_clear_end(o->ms.img, 0);
+    vk_ms_clear_end(o->ms.img, 0, l);
+    o->ms_own = 0;
     o->ms_ok = 1; o->ms_dw = o->ms_dh = 0;
 }
 static void vk_ms_clear_depth(vk_eng_obj* o, VkImageAspectFlags a, const VkClearDepthStencilValue* d)
 {
     const VkImageSubresourceRange r = { a, 0, 1, 0, 1 };
-    const VkImageLayout l = vk_ms_clear_begin(o->ms.img, 1, 0);      /* (both aspects move, whichever is cleared) */
+    const VkImageLayout l = vk_ms_clear_begin(o->ms.img, 1, vk_ms_layout(1));      /* (both aspects move, whichever is cleared) */
     pvkCmdClearDepthStencilImage(s_vk.cmd, o->ms.img, l, d, 1, &r);
-    vk_ms_clear_end(o->ms.img, 1);
+    vk_ms_clear_end(o->ms.img, 1, l);
     o->ms_ok |= (u8)(((a & VK_IMAGE_ASPECT_DEPTH_BIT) ? 1u : 0u) | ((a & VK_IMAGE_ASPECT_STENCIL_BIT) ? 2u : 0u));
     if (o->ms_ok == vk_ms_full(o)) o->ms_dw = o->ms_dh = 0;
 }
@@ -387,11 +568,11 @@ static VkImageView vk_ms_scratch(u32 w, u32 h)
                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_DS_ASPECT) ||
         vk_begin())
         return VK_NULL_HANDLE;
-    const VkImageLayout l = vk_ms_clear_begin(s_ms.scratch.img, 1, 1);
+    const VkImageLayout l = vk_ms_clear_begin(s_ms.scratch.img, 1, VK_IMAGE_LAYOUT_UNDEFINED);
     const VkClearDepthStencilValue far_plane = { 1.0f, 0 };
     const VkImageSubresourceRange r = { VK_DS_ASPECT, 0, 1, 0, 1 };
     pvkCmdClearDepthStencilImage(s_vk.cmd, s_ms.scratch.img, l, &far_plane, 1, &r);
-    vk_ms_clear_end(s_ms.scratch.img, 1);
+    vk_ms_clear_end(s_ms.scratch.img, 1, l);
     if (!s_batch.recording && vk_submit_and_wait()) return VK_NULL_HANDLE;
     s_ms.scratch_w = w; s_ms.scratch_h = h;
     return s_ms.scratch.view;
@@ -547,6 +728,7 @@ static int vk_ms_unresolve(vk_eng_obj* o)
     }
     if (vk_begin()) return -1;
     vk_barrier_all();                            /* after whatever wrote `im` */
+    if (o->ms_own) { vk_ms_move(o->ms.img, 0, vk_ms_layout_c(1), vk_ms_layout(0)); o->ms_own = 0; }     /* (the copy's pass takes it plain) */
     /* only the corner the 1x draws wrote since the twin last held the picture */
     const u32 cw = (o->ms_dw && o->ms_dw < o->w) ? o->ms_dw : o->w, ch = (o->ms_dh && o->ms_dh < o->h) ? o->ms_dh : o->h;
     const VkRenderPassBeginInfo rbi = { .sType = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO,
@@ -748,15 +930,18 @@ static int vk_ms_unresolve_depth(vk_eng_obj* o)
 
 /* Why a pass of eligible targets was drawn 1x (the stats line's order). */
 enum { MSW_TARGET = 0, MSW_FBF_IN, MSW_DEPTH, MSW_DEPTH_STALE, MSW_TWIN, MSW_COPY, MSW_RP, MSW_N };
-static const char* const kMsWhy[MSW_N] = { "target not eligible", "reads its targets (input attachments)",
+static const char* const kMsWhy[MSW_N] = { "target not eligible", "reads its targets (1x input attachments)",
                                            "depth not eligible", "depth twin not cleared yet", "no twin",
                                            "colour copy failed", "no render pass" };
 
 /* The draw's pass: s_ms.n (draw into the twins, resolve at the end) or 1
  * (into `im`, as before). Called for every draw before its pass is chosen
  * (outside a render pass when it records: it may end the open one). zo: the
- * depth target the draw names when it fits (NULL: none, the scratch). */
-static u32 vk_ms_pass(int fbf_in, u32 n, vk_eng_obj* zo, u32 w, u32 h)
+ * depth target the draw names when it fits (NULL: none, the scratch).
+ * reads: 0, or its program reads its targets: 1 = it has a form for the
+ * twins, -1 = as 1x input attachments only (VK_MS_READS). */
+#define VK_MS_READS(P) (!(P)->fbf_in ? 0 : (P)->fbf_ms ? 1 : -1)
+static u32 vk_ms_pass(int reads, u32 n, vk_eng_obj* zo, u32 w, u32 h)
 {
     int why = -1, any = zo && zo->ms_elig;
     for (u32 i = 0; i < n; i++) {
@@ -765,7 +950,7 @@ static u32 vk_ms_pass(int fbf_in, u32 n, vk_eng_obj* zo, u32 w, u32 h)
         if (why < 0 && (!o->ms_elig || o->w != w || o->h != h)) why = MSW_TARGET;
     }
     if (!any) return 1u;                         /* shadow maps, effects, glow: never multisampled, not counted */
-    if (why < 0 && fbf_in) why = MSW_FBF_IN;
+    if (why < 0 && reads < 0) why = MSW_FBF_IN;
     if (why < 0 && zo && !zo->ms_elig) why = MSW_DEPTH;
     if (why < 0 && zo && !zo->ms.img && vk_ms_twin(zo)) why = MSW_TWIN;
     if (why < 0 && zo && zo->ms_ok != vk_ms_full(zo) && vk_ms_unresolve_depth(zo)) why = MSW_DEPTH_STALE;
@@ -773,7 +958,7 @@ static u32 vk_ms_pass(int fbf_in, u32 n, vk_eng_obj* zo, u32 w, u32 h)
         vk_eng_obj* o = &s_eobj[s_eng_bound.rt[i]];
         if (!o->ms.img && vk_ms_twin(o)) why = MSW_TWIN;
     }
-    if (why < 0 && !vk_ms_render_pass(n)) why = MSW_RP;
+    if (why < 0 && !vk_ms_draw_pass(n, reads)) why = MSW_RP;
     for (u32 i = 0; i < n && why < 0; i++) {
         vk_eng_obj* o = &s_eobj[s_eng_bound.rt[i]];
         if (!o->ms_ok && vk_ms_unresolve(o)) why = MSW_COPY;
@@ -830,11 +1015,12 @@ static void vk_ms_stats(void)
         VK_LOG("[aa] stats: MSAA %ux: passes %llu / 1x %llu, draws %llu / 1x %llu (1x draws of eligible targets "
                "by reason: target %llu, input-att %llu, "
                "depth %llu, depth-stale %llu, twin %llu, copy %llu, rp %llu); twins %llu (%.0f MB), colour copies %llu "
-               "(failed %llu), depth copies %llu, stale marks colour %llu depth %llu\n",
+               "(failed %llu), depth copies %llu, stale marks colour %llu depth %llu; draws that read their own target: "
+               "%llu in place, %llu copies taken for others\n",
                s_ms.n, s_ms.pass_ms, s_ms.pass_1x, s_ms.draw_ms, s_ms.draw_1x,
                s_ms.why[MSW_TARGET], s_ms.why[MSW_FBF_IN], s_ms.why[MSW_DEPTH], s_ms.why[MSW_DEPTH_STALE],
                s_ms.why[MSW_TWIN], s_ms.why[MSW_COPY], s_ms.why[MSW_RP], s_ms.made, s_ms.made_mb,
-               s_ms.unres, s_ms.unres_fail, s_mz.copies, s_ms.stale_c, s_ms.stale_z);
+               s_ms.unres, s_ms.unres_fail, s_mz.copies, s_ms.stale_c, s_ms.stale_z, s_ms.own_draws, s_ms.own_copies);
     VK_LOG("[aa] stats: alpha-tested programs: thin-cut-out test %llu, other comparison %llu, text mismatch %llu; "
            "mip helpers %llu (no room %llu); LEQUAL re-draws biased %llu\n",
            (unsigned long long)g_eng_aa_progs[0], (unsigned long long)g_eng_aa_progs[1],
@@ -851,7 +1037,11 @@ static void vk_ms_shutdown(void)
     if (pvkDeviceWaitIdle) pvkDeviceWaitIdle(s_vk.device);
     if (s_ms.scratch.img || s_ms.scratch.view) vk_destroy_image(&s_ms.scratch);
     for (u32 n = 0; n <= RSX_BE_MAX_COLOR_TARGETS; n++)
-        if (s_ms.rp[n]) { pvkDestroyRenderPass(s_vk.device, s_ms.rp[n], NULL); s_ms.rp[n] = VK_NULL_HANDLE; }
+        for (int own = 0; own < 2; own++) {
+            VkRenderPass* const rp = own ? &s_ms.rp_own[n] : &s_ms.rp[n];
+            if (*rp) { pvkDestroyRenderPass(s_vk.device, *rp, NULL); *rp = VK_NULL_HANDLE; }
+        }
+    vk_ms_own_drop();
     if (s_ms.upipe) pvkDestroyPipeline(s_vk.device, s_ms.upipe, NULL);
     if (s_ms.upl)   pvkDestroyPipelineLayout(s_vk.device, s_ms.upl, NULL);
     if (s_ms.upool) pvkDestroyDescriptorPool(s_vk.device, s_ms.upool, NULL);

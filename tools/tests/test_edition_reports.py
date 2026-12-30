@@ -4,6 +4,7 @@ changed, and the program for the SPUs' work is taken for the known one. The repo
     EDITION_REPORTS=<folder with the zips> python -P tools/tests/test_edition_reports.py
 """
 import glob
+import hashlib
 import json
 import os
 import shutil
@@ -39,7 +40,8 @@ class Reported(ed.Shape):
 
     def __init__(self, s, us):
         super().__init__(s)
-        self.load = [(0x10000, self.first_end, 0), (self.data, max([self.data, *self.constants]) + 1, 0)]
+        nothing = hashlib.sha1(b"").hexdigest()[:8]                  # (the hash of what the program brings no bytes along for)
+        self.load = [(0x10000, self.first_end, 0), (self.data, max([self.data, *(a for a, (_, h) in self.constants.items() if h != nothing)]) + 1, 0)]
         self.known_functions = self.functions
         if not self.jumps:                                           # 0.1.2 did not say which are the jumps into the PS3's libraries: they lie
             mine = sorted(us.jumps)                                  # behind everything else, in one row, and as many as here is all that can be asked
@@ -64,7 +66,7 @@ class Reported(ed.Shape):
         return b""
 
 
-def fit(shape_bytes, title_id):
+def fit(shape_bytes, title_id, root=ed.ROOT):
     """The Edition of a reported program"""
     us, unpack = ed.shape(), zlib.decompressobj()
     s = json.loads(unpack.decompress(shape_bytes, BIG))
@@ -89,11 +91,7 @@ def fit(shape_bytes, title_id):
             return []
 
     e = Fitted.__new__(Fitted)
-    e.title_id, e.root, e.absent, e.calls, e.sha = title_id, ed.ROOT, frozenset(), {}, s["program"]
-    with open(os.path.join(ed.TITLES, ed.US + ".json"), encoding="utf-8") as f:
-        e.title = json.load(f)
-    e.off, e.natives_off, e.spu, e.spu_off, e.lost, e.lost_calls = [], {}, {}, [], set(), set()
-    e.used, e.sites, e.nothing, e.hooks_off, e.missing, e.languages = ed.collections.defaultdict(set), {}, {}, set(), [], []
+    e._begin(s["program"], title_id, root)
     e.plain = e.known = False
     e.us, e.p = us, p
     # what is a hash already stays one; a constant can be compared where it was taken with the same length: from there to the next thing that is known
@@ -132,7 +130,10 @@ class Reports(unittest.TestCase):
                       % (os.path.relpath(path, FOLDER), e.title_id, len(m.new), len(m.same), len(m.changed), [x[0] for x in e.off] or "none",
                          ", ".join("%s (%s)" % (n, "%08X" % why if why else "a variable") for n, why in e.natives_off.values()) or "none",
                          ", ".join("%08X%s" % (a, e.about(a)) for a in sorted(e.lost)) or "none", ", ".join("%08X" % a for a in sorted(e.lost_calls & e.calls)) or "none"))
-                self.assertEqual((e.missing, e.lost_calls & e.calls), ([], set()))
+                print("checked in the program itself: %s\n%s" % (e.proof(), "\n".join(
+                    ["contradicted: %08X (%s): %08X was taken, but %s" % (a, ", ".join(sorted(e.used[a])), *x) for a, x in sorted(e.against.items())]
+                    + ["between neighbours: %08X (%s)" % (a, ", ".join(sorted(e.used[a]))) for a in e.between])))
+                self.assertEqual((e.missing, e.lost_calls & e.calls, e.against), ([], set(), {}))
                 if os.path.isfile(compiles.HEADER):                            # and the port's own code compiles for it
                     d = tempfile.mkdtemp()
                     self.addCleanup(shutil.rmtree, d, True)

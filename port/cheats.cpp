@@ -316,7 +316,9 @@ void karmaAdds(ppu_context* c, ppu_hook_body body)
 /* the middle of each rank; the first entry of the menu changes nothing */
 struct Rank { const char* name; float karma; };
 constexpr Rank kRank[] = { { "Infamous", -650 }, { "Outlaw", -350 }, { "Thug", -100 }, { "Neutral", 0 }, { "Guardian", 100 }, { "Champion", 350 }, { "Hero", 650 } };
-const char* rankName(float k) { return k < -500 ? "Infamous" : k < -200 ? "Outlaw" : k < 0 ? "Thug" : k == 0 ? "Neutral" : k <= 200 ? "Guardian" : k <= 500 ? "Champion" : "Hero"; }
+/* the menu's entry for a karma: 1 .. 7, in the order of kRank */
+int rankOf(float k) { return k < -500 ? 1 : k < -200 ? 2 : k < 0 ? 3 : k == 0 ? 4 : k <= 200 ? 5 : k <= 500 ? 6 : 7; }
+const char* rankName(float k) { return kRank[rankOf(k) - 1].name; }
 
 /* Powers of both sides: this byte of the program is 1 and makes 00125348 answer "he does not have it" for what belongs to the other side or
  * to a higher rank. 0 lets him use all he owns. Only the answer changes, not what he owns or what is saved. */
@@ -561,10 +563,11 @@ void asked(ppu_context* c)
         { Call call(c); call(kAddXp, 0, xp); }
         fprintf(stderr, "[cheats] experience %d -> %d\n", (int)was, (int)vm_read32(kState + XP));
     }
-    if (const int rank = s_rankAsked.exchange(0)) {
+    if (int rank = s_rankAsked.load()) {
         const float was = readFloat(kState + KARMA);
         { Call call(c); c->fpr[1] = (double)kRank[rank - 1].karma; call(kSetKarma, kState, 0, -1); }
         fprintf(stderr, "[cheats] karma %.0f -> %.0f\n", (double)was, (double)readFloat(kState + KARMA));
+        s_rankAsked.compare_exchange_strong(rank, 0);           /* only now: until then the menu shows what was asked for */
     }
 }
 
@@ -695,7 +698,9 @@ void refresh()
 {
     ps3_cheat* rank = nullptr;
     for (ps3_cheat& c : s_cheats) if (c.apply == applyRank) rank = &c;
-    if (!s_rankAsked) rank->value = 0;                          /* done: the choice stands at "As it is" again */
+    /* The row shows what he is, so that the next step goes on from there. Were it put back to "As it is" after each step, one step right
+     * would always ask for Infamous and one step left for Hero, and no rank between could be reached. */
+    if (!s_rankAsked) rank->value = inGame() ? rankOf(readFloat(kState + KARMA)) : 0;
     if (inGame()) { const float k = readFloat(kState + KARMA); snprintf(s_rankHelp, sizeof s_rankHelp, "Sets karma to the middle of a rank, or as far as the story lets it go yet. Now: %s (%.0f, from -800 to 800).", rankName(k), (double)k); }
     else snprintf(s_rankHelp, sizeof s_rankHelp, "Sets karma to the middle of a rank. Load a game first.");
     int all = 0;

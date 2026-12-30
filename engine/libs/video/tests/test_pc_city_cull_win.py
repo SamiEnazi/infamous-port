@@ -1,7 +1,7 @@
 """(city) Build and run test_pc_city_cull on Windows (no game, no window): the draw lists and the CPU culler on the
 host, then the shaders on the PC's own GPU against the whole city drawn without culling.
 
-    python -I test_pc_city_cull_win.py [--out <dir>] [--no-gpu | --gpu-only]
+    python -I test_pc_city_cull_win.py [--out <dir>] [--no-gpu | --gpu-only]      (PORT_GLSLANG=<deps>/glslang-install without a deps/ here)
 """
 import argparse, os, subprocess, sys
 
@@ -18,7 +18,7 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.out, exist_ok=True)
     tk = dw.TK
-    deps = next(d for d in (os.path.join(r, "deps") for r in (os.path.join(tk, ".."), dw.ROOT, os.path.join(dw.ROOT, "..", "..")))
+    deps = next(d for d in [os.path.dirname(os.environ.get("PORT_GLSLANG", ""))] + [os.path.join(r, "deps") for r in (os.path.join(tk, ".."), dw.ROOT, os.path.join(dw.ROOT, "..", ".."))]
                 if os.path.isdir(os.path.join(d, "glslang-install")))
     gl = os.path.join(deps, "glslang-install")
     vk = os.path.join(deps, "Vulkan-Headers", "include")

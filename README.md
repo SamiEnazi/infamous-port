@@ -347,7 +347,7 @@ Installed by RecompLauncher, all of this is in the folder `recompdata` in the po
 **F2 → Updates and About** says when there is one and installs it when you quit, or press **Update** in `inFAMOUS.exe`. On Linux: **Install inFAMOUS**, or `./setup.sh --update`.
 
 The port gets the release from this page, checks it, copies your saves and settings, puts the new files in place and builds the game again. If that does not work, or the power goes in the
-middle, the version you had comes back. Nothing of yours is changed. It asks GitHub at most every 6 hours; *Check automatically* on the same page turns that off. The log is
+middle, the version you had comes back. Nothing of yours is changed. It asks GitHub at most once an hour; *Check automatically* on the same page turns that off. The log is
 `work/logs/update.log`.
 
 - Changes you made to the port's own files are replaced. Files of yours in `engine`, `natives`, `port` or `titles` go to `work/left-over`.
