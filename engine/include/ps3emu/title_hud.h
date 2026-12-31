@@ -14,6 +14,8 @@ enum { THUD_TOKEN = 0x54485544 };           /* 'THUD' */
 #define THUD_WHOLE 0x00020000u              /* a picture: never stretched, even if it is as wide as the 16:9 */
 #define THUD_ASK   0x00040000u              /* it may go towards a side when it lives there: bits 0-15 are how far (0 .. THUD_MOVE_MAX), the engine finds
                                              * out from the boxes of all such pieces whether, and to which side */
+#define THUD_METER 0x00008000u              /* with THUD_ASK (bits 0-14 are how far, then): a piece of the meter in the upper left corner */
+#define THUD_MAP   0x00080000u              /* without THUD_ASK: the small map's own picture or an icon on it */
 #define THUD_ID_SHIFT 19                    /* bits 19-30, with THUD_ASK: a number for the piece, the same for all of its parts and in every frame */
 #define THUD_ID_MASK 0xFFFu
 #define THUD_TOLD  0x80000000u              /* the title knows this draw */

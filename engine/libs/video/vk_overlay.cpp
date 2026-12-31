@@ -262,7 +262,7 @@ static bool s_env_set[V_N];          /* in the environment when the game started
 static char s_saved[V_N][48];        /* the file's value ("" = not in it) */
 static char s_value[V_N][48];        /* what the menu set this session ("" = untouched) */
 static char s_start[V_N][48];        /* the value in effect at start (env, file or default) */
-enum { EXTRA_N = 64 };
+enum { EXTRA_N = 128 };
 static char s_extra[EXTRA_N][2][160];   /* other VAR=value lines of the file, kept */
 static int  s_n_extra;
 static char s_ini_path[1024];
@@ -645,6 +645,7 @@ static int settings_save(int tries = 1)
 {
     if (!s_ini_path[0] || s_ini_held) return 0;
     std::lock_guard<std::mutex> one(s_save_lock);
+    const double t0 = now_s();
     char tmp[1100];
     snprintf(tmp, sizeof tmp, "%s.tmp", s_ini_path);
     mkdirs_for(s_ini_path);
@@ -668,6 +669,7 @@ static int settings_save(int tries = 1)
     }
     const int ok = ps3_small_done(f, tmp, s_ini_path, tries);      /* a full disk, or it is held: the old file stays as it is */
     if (!ok) { s_dirty_t = now_s(); s_dirty = true; }
+    if (now_s() - t0 > 0.05) fprintf(stderr, "[overlay] settings: the disk took %.0f ms for them\n", (now_s() - t0) * 1000.0);
     return ok;
 }
 /* A change is a second old. The thread that draws does not wait for the disk (a hard disk takes a tenth of a second or more until a file is
@@ -680,6 +682,15 @@ static void settings_save_aside(double now)
     std::thread([] {
         if (s_dirty) s_save_wait = settings_save() ? 1.0 : s_save_wait < 64.0 ? s_save_wait * 2.0 : 64.0;
         s_saving = false;
+    }).detach();
+}
+static void notice_for(const char* text, double secs, int kind);
+/* The menu closed: at once, but beside the game, too (a hard disk that is reading the city as well took 1.3 s, and the game stood still) */
+static void settings_save_closed(void)
+{
+    std::thread([] {
+        if (!s_dirty || settings_save(10)) notice_for("Settings saved", 3.0, VK_OV_NOTE_SELF);
+        else notice_for("Could not save the settings", 3.0, VK_OV_NOTE_LOSS);
     }).detach();
 }
 /* The game ends or starts again: a save that is on its way is finished first */
@@ -866,9 +877,8 @@ static void set_open(int o)
         if (s_rel_mouse_saved && s_vk.sdl_window) SDL_SetWindowRelativeMouseMode((SDL_Window*)s_vk.sdl_window, true);
         s_rel_mouse_saved = false;
         if (s_dirty) {
-            if (settings_save(10)) notice_for("Settings saved", 3.0, VK_OV_NOTE_SELF);
-            else if (!s_ini_path[0]) vk_overlay_notice("Settings kept for this session (PS3_OVERLAY_INI is empty)");
-            else notice_for("Could not save the settings", 3.0, VK_OV_NOTE_LOSS);
+            if (s_ini_path[0]) settings_save_closed();
+            else vk_overlay_notice("Settings kept for this session (PS3_OVERLAY_INI is empty)");
         }
     }
     update_active();
@@ -911,13 +921,13 @@ struct MGroup { const char* name; const char* key; int page; const char* rows; }
 static const MGroup kGroups[] = {
     { "Display",              "display",   0,            "0:fps,0:present,0:full,0:aspect,0:hudedges,0:fov,#First person,0:fpv,0:fpfov,0:fpmove,0:fpspeed,#Advanced,0:capture,1:vkthr" },
     { "Quality",              "quality",   1,            "1:preset,1:res,1:drs,1:drsmin,1:uptech,1:upmode,1:aa,1:aniso,1:sharpen,1:hdtex,1:bench,#Advanced,1:up,1:thin" },
-    { "World",                "world",     1,            "1:detail,1:shlod,1:crowd,1:streets,#Advanced,1:trim" },
+    { "World",                "world",     1,            "1:detail,1:detailnear,1:detailfar,1:detailpeople,1:shlod,1:crowd,1:streets,#Advanced,1:trim" },
     { "Lighting and effects", "lighting",  5,            "5:shadowres,5:shdist,5:soft,5:ao,6:glow,1:dof,#Advanced,6:fxres,6:dofres,1:edge,5:dither,"
                                                          "5:aoS,5:tsh,5:tmid,5:thi,5:clar,5:ps3look,5:ps3reset" },
     { "Controls",             "controls",  3,            "3:input,3:icons,3:rumble,3:rumbleS,3:trigger,3:camspeed,3:padinvx,3:padinvy,3:mouse,3:sens,3:invx,3:invy,3:aim,3:remap,"
                                                          "#Advanced,3:mapspd,3:mapkey,3:mapalt,3:mapmouse" },
     { "Audio and language",   "audio",     2,            "2:vol,2:musicvol,2:voicevol,2:fxvol,2:speakers,2:subs,2:lang,2:voice,2:text,2:menulang" },
-    { "Interface",            "interface", 0,            "0:theme,0:notices,0:tropop,0:hudscale,0:hudalpha,11:discord,#Saves,0:qsnow,0:qlnow,0:qsave,0:mishist,0:ptimer,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu,#Advanced,4:debug" },
+    { "Interface",            "interface", 0,            "0:theme,0:notices,0:tropop,0:hudscale,0:hudalpha,11:discord,#HUD parts,0:karmaop,0:energyop,0:metersize,0:meterx,0:metery,0:mapop,0:mapsize,0:mapx,0:mapy,#Saves,0:qsnow,0:qlnow,0:qsave,0:mishist,0:ptimer,#Performance HUD,4:hud,4:corner,4:hudop,4:graph,4:cpu,#Advanced,4:debug" },
     { "Mods",                 "mods",      TAB_MODS,     "7:*" },
     { "Cheats",               "cheats",    TAB_CHEATS,   "10:*" },
     { "Trophies",             "trophies",  TAB_TROPHIES, "9:*" },

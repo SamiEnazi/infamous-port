@@ -2734,5 +2734,47 @@ en: The sign when you earn a trophy. The Trophies page has them all either way.
 ar: الإشعار الذي يظهر عند الفوز بجائزة. وصفحة الجوائز تعرضها كلها في الحالتين.
 en: HUD opacity
 ar: عتامة واجهة اللعب
-en: Health, energy and the minimap. 100% is as the game has them, 0% hides them.
-ar: الصحة والطاقة والخريطة المصغّرة. ‏100% كما هي في اللعبة، و0% تخفيها.
+en: Karma, energy and the minimap. 100% is as the game has them, 0% hides them.
+ar: السمعة والطاقة والخريطة المصغّرة. ‏100% كما هي في اللعبة، و0% تخفيها.
+en: Karma opacity
+ar: عتامة السمعة
+en: The ring and your rank's name. On top of the HUD opacity.
+ar: الحلقة واسم رتبتك. تُضاف إلى عتامة واجهة اللعب.
+en: Energy opacity
+ar: عتامة الطاقة
+en: The ball in the ring and the line beside it. On top of the HUD opacity.
+ar: الكرة داخل الحلقة والخط الذي بجانبها. تُضاف إلى عتامة واجهة اللعب.
+en: Karma and energy size
+ar: حجم السمعة والطاقة
+en: 100% is the game's own size.
+ar: 100% هو الحجم الأصلي في اللعبة.
+en: Karma and energy, sideways
+ar: السمعة والطاقة، يمينًا ويسارًا
+en: Karma and energy, up and down
+ar: السمعة والطاقة، أعلى وأسفل
+en: 0% is the game's own place.
+ar: 0% هو المكان الأصلي في اللعبة.
+en: Minimap opacity
+ar: عتامة الخريطة المصغّرة
+en: The small map and its icons. On top of the HUD opacity.
+ar: الخريطة المصغّرة ورموزها. تُضاف إلى عتامة واجهة اللعب.
+en: Minimap size
+ar: حجم الخريطة المصغّرة
+en: Minimap, sideways
+ar: الخريطة المصغّرة، يمينًا ويسارًا
+en: Minimap, up and down
+ar: الخريطة المصغّرة، أعلى وأسفل
+en: HUD parts
+ar: أجزاء واجهة اللعب
+en: Distance: small things
+ar: المسافة: الأشياء الصغيرة
+en: Small things on the streets, and the finest shapes of large ones. On top of the detail distance.
+ar: الأشياء الصغيرة في الشوارع، وأدق تفاصيل الأشياء الكبيرة. تُضاف إلى مدى التفاصيل.
+en: Distance: buildings
+ar: المسافة: المباني
+en: Buildings and other large things. On top of the detail distance.
+ar: المباني والأشياء الكبيرة الأخرى. تُضاف إلى مدى التفاصيل.
+en: Distance: people and cars
+ar: المسافة: الناس والسيارات
+en: People, cars and things that can be moved. On top of the detail distance.
+ar: الناس والسيارات والأشياء التي يمكن تحريكها. تُضاف إلى مدى التفاصيل.

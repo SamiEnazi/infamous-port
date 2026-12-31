@@ -556,6 +556,8 @@ static void joints_out(uint32_t thing)
     for (uint32_t i = J.n; i--;) if (J.j[i].thing == thing) J.j[i] = J.j[--J.n];
     city_lock_give(&J.l);
 }
+static uint64_t s_far_t0;                               /* the seven distances are others since then (pc_city1_distances) */
+static uint32_t s_far_n;
 static int s_bytes, s_bytes_go;                         /* the game's memory was written over on purpose (pc_city_src_bytes) */
 /* the worker's own */
 static struct {
@@ -572,7 +574,7 @@ static struct {
     struct ent* it; uint32_t nit, capit;                /* the items of the source being read */
     uint32_t* ord; uint32_t capord;
     struct src* at;                                     /* the source being read */
-    float band[7]; int have_band;
+    float band[7];
     uint32_t cur, gsweep, pending; uint64_t backoff, guard_at;
 } W;
 
@@ -757,11 +759,9 @@ static void refuse(struct ent* e, uint32_t why)
 /* ---- reading a thing: its streams into one distance range per item ---------------------------------------------------------------- */
 static int bands(void)
 {
-    if (W.have_band) return 1;
     const uint8_t* t = G(PC_CITY1_RADII, 28);           /* {400, 750, 1500, 3500, 6000, 12000, 1000000}; 0x251490 scales them by the camera's factor */
     if (!t) return 0;
     for (int b = 0; b < 7; b++) { W.band[b] = RF(t + 4 * b); if (!(W.band[b] > 0.0f)) return 0; }
-    W.have_band = 1;
     return 1;
 }
 static float dist3(const float* a, const float* b) { const float x = a[0] - b[0], y = a[1] - b[1], z = a[2] - b[2]; return sqrtf(x * x + y * y + z * z); }
@@ -1472,6 +1472,11 @@ void pc_city_src_step(uint32_t max_us)
         src_give();
     }
     W.pending = open_src || q < n;
+    const uint64_t far_t0 = __atomic_load_n(&s_far_t0, __ATOMIC_ACQUIRE);
+    if (far_t0 && !W.pending && !__atomic_load_n(&T.nz, __ATOMIC_SEQ_CST) && !__atomic_load_n(&s_work, __ATOMIC_SEQ_CST)) {
+        fprintf(stderr, "[city] other distances: %u things were read again, %.2f s\n", s_far_n, (double)(now_us() - far_t0) / 1e6);
+        __atomic_store_n(&s_far_t0, 0, __ATOMIC_RELEASE);
+    }
 idle:;
     /* the guard: every entry about once in two seconds, however long the worker has slept */
     const double rounds = city_rest_rounds(t0 - W.guard_at);
@@ -1633,6 +1638,23 @@ void pc_city_src_switches(const uint32_t now[4])
     city_lock_give(&s_sl);
     for (uint32_t i = 0; i < n; i++) { take_out(ea[i], 0); pc_city_src_attach(ea[i]); }
     free(ea);
+}
+/* The seven distances are others (main thread, between two frames). A piece's range is made of them when its thing is read, and what stood in
+ * front of another condition may not do so any more: so all things are read again. Their memory stays, and the old path has them until then */
+void pc_city1_distances(void)
+{
+    uint32_t* ea = NULL; uint32_t n = 0, cap = 0;
+    city_lock_take(&s_sl);
+    for (uint32_t i = 0; i < T.n; i++) {
+        const struct src* s = &T.s[i];
+        if (s->ea && !s->gone && GROW(ea, n, cap, 8192)) ea[n++] = s->ea | (s->moved != 0);      /* (every address is even) */
+    }
+    city_lock_give(&s_sl);
+    for (uint32_t i = 0; i < n; i++) { take_out(ea[i] & ~1u, 1); attach(ea[i] & ~1u, ea[i] & 1u); }
+    free(ea);
+    if (!n) return;
+    s_far_n = n;
+    __atomic_store_n(&s_far_t0, now_us(), __ATOMIC_RELEASE);
 }
 void pc_city_src_touch(uint32_t ea)
 {

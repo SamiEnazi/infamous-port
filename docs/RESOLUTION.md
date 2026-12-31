@@ -122,6 +122,7 @@ What helps DLSS with smoke and lightning is the scene first (below): they are th
 picture, from that strong a mark on (0.93: 0.37 brighter than all around it before). AMD's upscalers drop the history of such a pixel by their source; NVIDIA's guide
 neither forbids it nor promises anything, but every turn of the camera makes such vectors at the side. Off by default, not measured yet: the lab's
 `--sweep new=0,0.91,0.93,0.97` decides. FSR 2 / 3 have the mask for this and temporal SMAA sees a flash by itself (vk_smaat.inc).
+If the graphics driver makes one of the programs of FSR 3.1 not at all, FSR 2.2 runs (`PS3RECOMP_FFX_LOSE=<n>`, a test: the n-th is missing).
 AMD's own dials of FSR 3: `PS3RECOMP_FFX_TUNE=<velocity|reactive|shading|added|disocclusion>=<value>[,...]`, none is set.
 
 On Intel's cards, and on every card without `VK_EXT_vertex_input_dynamic_state`, the general conversion of vertices on the card stays off. People need only a part

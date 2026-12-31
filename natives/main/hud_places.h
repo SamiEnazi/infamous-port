@@ -14,7 +14,8 @@
  *
  * What the game puts over something in the world (0x31DE98) is not moved.
  *
- * port/wide_view.cpp says whether and how far, in two words of memory between the program's segments. Nothing of this runs at 16:9. */
+ * port/wide_view.cpp says whether and how far, in two words of memory between the program's segments. At 16:9 nothing of this runs, unless the
+ * player has the meter (karma and energy) or the small map in another size or place: the engine needs the same marks for that. */
 #pragma once
 
 #ifndef HUD_PLACES_OWN_MEMORY               /* (tests/test_hud_places.cpp brings its own) */
@@ -69,13 +70,47 @@ inline bool marker(Addr node)
     return false;
 }
 
+/* The parts of the HUD that the player may have less solid than the rest (port/hud_opacity.cpp), each with a word of memory: how much is taken
+ * away, 0 .. 1. The meter is a tree of pieces with its root in the upper left corner: the root draws the ring round it, karma, and the rank's
+ * name hangs on it (a text is drawn as bright as what it hangs on); the ball in the ring and every bead of the line are pieces below it, the
+ * energy. Two dark stains lie behind all of it, parts of the root: a long one along the line, which goes with the energy, and a shorter one behind
+ * the ring and the line's beginning, which stays as long as one of the two shows. */
+static const Addr kTaken = 0x0071FF60;
+enum HudPart : uint32_t { OTHER, KARMA, ENERGY, SMALL_MAP };
+inline HudPart partOf(Addr node)
+{
+    if (!gamePointer(node)) return OTHER;
+    Addr piece = isPiece(node) ? node : load32(node + 0x1C);                    /* a text goes with the piece it hangs on */
+    if (!gamePointer(piece) || !isPiece(piece)) return OTHER;
+    const Addr first = piece;
+    for (int i = 0; i < 8; i++) {
+        const Addr over = load32(piece + 0x1C);
+        if (!gamePointer(over) || !isPiece(over)) break;
+        piece = over;
+    }
+    const float x = loadFloat(piece + 0xE0), y = loadFloat(piece + 0xE4);
+    if (x < -213.0f && y > 120.0f) return piece == first ? KARMA : ENERGY;
+    return x > 213.0f && y < -120.0f ? SMALL_MAP : OTHER;
+}
+/* what is left of a piece's light: 1 while the player wants nothing else */
+PC_INLINE float share(Addr node, Addr mesh = 0)
+{
+    if (LIKELY(!(load32(kTaken) | load32(kTaken + 4) | load32(kTaken + 8)))) return 1.0f;
+    HudPart p = partOf(node);
+    if (p == KARMA && mesh && loadFloat(mesh + 0x10) < -100.0f) {                /* (its box: the least x and y) */
+        if (loadFloat(mesh + 0x10) < 3.0f * loadFloat(mesh + 0x14)) p = ENERGY;
+        else if (loadFloat(kTaken + 4) < loadFloat(kTaken)) p = ENERGY;
+    }
+    return p == OTHER ? 1.0f : 1.0f - loadFloat(kTaken + 4 * (p - 1));
+}
+
 class Places {
     enum : uint32_t { kParts = 512 };
     struct Part { Addr node, mesh; Spot at; };                                  /* where a part was when it was drawn last */
     Part parts[kParts] = {};
     Addr asked = 0;                         /* the node asked about last, and what was found: its parts mostly come one after the other */
     uint32_t number = 0;
-    bool stays = false;
+    bool stays = false, meter = false;
 
     static uint32_t spread(Addr a) { return a >> 4 ^ a >> 12; }
 
@@ -101,21 +136,24 @@ public:
         const bool taller = (wish & 0xFF) == TALLER;
         const uint32_t w = THUD_TOLD | (code == kMapPart || code == kMapFrame || code == kText ? THUD_WHOLE : 0u);
         const auto towards = [&](uint32_t s) { return s ? w | ((uint32_t)(s == HIGH ? reach : -reach) & 0xFFFFu) : w; };
-        if (code == kMapPart) return towards(side(iconsAt(), taller));
+        const auto map = [&](uint32_t s) { return s ? towards(s) | THUD_MAP : w; };             /* (the large map, in the middle, is no part of the HUD) */
+        if (code == kMapPart) return map(side(iconsAt(), taller));
         const Addr shown = load32(part + 4), node = gamePointer(shown) ? load32(shown + 4) : 0;
         if (!gamePointer(node)) return w;
-        if (code == kMapFrame) return towards(side(Spot{loadFloat(node + 0xE0), loadFloat(node + 0xE4)}, taller));
+        if (code == kMapFrame) return map(side(Spot{loadFloat(node + 0xE0), loadFloat(node + 0xE4)}, taller));
 
         if (node != asked) {
             asked = node;
             stays = marker(node);
             const Addr parent = isPiece(node) ? 0 : load32(node + 0x1C);        /* a text goes with the piece it hangs on */
+            const HudPart is = partOf(node);
+            meter = is == KARMA || is == ENERGY;
             number = spread(gamePointer(parent) && isPiece(parent) ? parent : node) & THUD_ID_MASK;
         }
         if (stays) return w;
         /* The number goes with the word also when nothing is to move (the HUD in the middle, reach 0): the engine knows by it that a
          * page's background is one piece, and makes all of it as wide as the picture. Without it the map's paper ended at the 16:9. */
-        return w | THUD_ASK | number << THUD_ID_SHIFT | (uint32_t)(reach > 0 ? reach : 0) | (code != kText && still(part, node) ? THUD_EDGE : 0u);
+        return w | THUD_ASK | (meter ? THUD_METER : 0u) | number << THUD_ID_SHIFT | (uint32_t)(reach > 0 ? reach : 0) | (code != kText && still(part, node) ? THUD_EDGE : 0u);
     }
     void begin() { asked = 0; }             /* a group of parts: what was found may be another by now */
 };

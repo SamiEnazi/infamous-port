@@ -30,7 +30,7 @@ foreach ($s in $Saves) {
     # (save 02 stops at a tutorial screen after about 85 s: START, then circle out of the menu behind it)
     $past = if ((Split-Path -Leaf $from) -eq "02") { "w85:0x0008,w88:0x2000,w89.5:0x2000,w91:0x2000" }
     $vars = @{ PAD_SCRIPT = ((@($script) + @($past, $More | Where-Object { $_ })) -join ","); PAD_SCRIPT_WAIT = $mark; PS3RECOMP_ENG_WORLD_MARK = $mark; PS3_HANG_DUMP = "1" }
-    if ($Stand) { $vars.Remove("PAD_SCRIPT") }
+    if ($Stand) { if ($More) { $vars.PAD_SCRIPT = $More } else { $vars.Remove("PAD_SCRIPT") } }
     foreach ($k in $Env.Keys) { $vars[$k] = $Env[$k] }
     $every = [math]::Max(10, [math]::Floor($Seconds / 14))
     $shots = if ($ShotsAt) { $ShotsAt } elseif ($NoShots) { @() } else { @(28..$Seconds | Where-Object { ($_ - 28) % $every -eq 0 }) }

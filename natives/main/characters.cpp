@@ -220,6 +220,8 @@ bool characters_choose_spots(ppu_context* c)
 namespace {
 
 static const Addr kDistances = 0x0078AD80;                       /* the steps the distances are given in */
+static const Addr kOwnDistances = 0x0071FF00;                    /* the same, for what this file draws: people, cars, loose things. Before them how much further than
+                                                                  * the game's; 0: nobody wants another distance for one kind of thing (port/detail_distance.cpp) */
 static const Addr kFlatter = 0x00786C30;                         /* 0.6: height counts less */
 static const Addr kDepthLimit = 0x0078A840;
 static const Addr kHeroOwner = 0x007CD4B0;                       /* +0x1A58 the hero */
@@ -437,9 +439,9 @@ PC_INLINE Drawn& lookAhead(Addr model)
 }
 
 /* from its distance on, up to its other distance? (squares; no number passes) */
-PC_INLINE bool inReach(Addr from, float factor, float d2)
+PC_INLINE bool inReach(Addr steps, Addr from, float factor, float d2)
 {
-    const float nearest = loadFloat(kDistances + load8(from) * 4u) * factor, farthest = loadFloat(kDistances + 4 + load8(from + 1) * 4u) * factor;
+    const float nearest = loadFloat(steps + load8(from) * 4u) * factor, farthest = loadFloat(steps + 4 + load8(from + 1) * 4u) * factor;
     return !(nearest * nearest > d2) && !(farthest * farthest < d2);
 }
 PC_INLINE float fromHalf(uint16_t h)
@@ -526,6 +528,7 @@ bool model_draw(ppu_context* c)
     const Addr camera = load32(viewAt + 0x2E0), node = load32(model + 4);
     remembered.node = node;
     float d2 = 0.0f, factor = 0.0f;
+    Addr steps = kDistances;
     if (!always) {                                               /* how far away: 00355188 is where its node is */
         c->gpr[3] = node;
         callFunction(c, func_00355188, 0x00115020);
@@ -533,13 +536,14 @@ bool model_draw(ppu_context* c)
         const float x = first(d), y = first(lane<1>(d)), z = first(lane<2>(d)) * loadFloat(kFlatter);
         d2 = (x * x + y * y) + z * z;
         factor = loadFloat(camera + 0x2A8);
+        if (const float further = loadFloat(kOwnDistances - 4); UNLIKELY(further != 0.0f)) { factor *= further; steps = kOwnDistances; }
     }
     if (!load8(model + 0x98)) {
         c->gpr[3] = model;
         callFunction(c, func_00114BC0, 0x0011527C);
     }
     if (!always) {
-        if (!inReach(model + 0x2E, factor, d2)) { returnInt(c, 0); return true; }
+        if (!inReach(steps, model + 0x2E, factor, d2)) { returnInt(c, 0); return true; }
         const int seen = modelSeen(model, viewAt);
         if (seen < 0) {                                          /* nothing is drawn yet: the game's own code can start anew */
             c->gpr[3] = model; c->gpr[4] = viewAt; c->gpr[5] = key; c->gpr[6] = way;
@@ -569,7 +573,7 @@ bool model_draw(ppu_context* c)
         if (lines < 5) { remembered.line[lines] = part; remembered.line[lines + 1] = what; lines += 2; }
         if (!(load16(what + 6) & view.bits & 7)) continue;
         /* 001122A8 a part has distances of its own */
-        if (!always && !load8(load32(part + 4) + 0x99) && !inReach(what + 0xC, factor, d2)) continue;
+        if (!always && !load8(load32(part + 4) + 0x99) && !inReach(steps, what + 0xC, factor, d2)) continue;
         if (LIKELY(way == 0)) {
             drawPart(c, view, part, what, key);
         } else if (way <= 2) {

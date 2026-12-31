@@ -10302,6 +10302,7 @@ static int eng_wide_place(const eng_vp_memo* hvm, const float* bx, u32 n_verts, 
     *ui = eng_wide_vp_kind(hvm, &vpb);
     const int place = *ui ? 0 : eng_wide_vp_place(hvm);
     cb[0] = cb[1] = cb[2] = cb[3] = 0.0f;
+    s_wp.part = !(s_thud & THUD_TOLD) ? -1 : (s_thud & THUD_ASK) ? ((s_thud & THUD_METER) ? 0 : -1) : (s_thud & THUD_MAP) ? 1 : -1;
     if (place < 0) return 0;                                         /* copies of a mesh: only the title knows where */
     if (!bx) { if (*ui) *ui = 3; return 0; }
     if (*ui) eng_wide_covers(bx, cb);
@@ -10309,7 +10310,15 @@ static int eng_wide_place(const eng_vp_memo* hvm, const float* bx, u32 n_verts, 
     else if (vpb) eng_wide_covers1(vpb, bx, cb);
     else if (n_verts <= 4u) memcpy(cb, bx, 4u * sizeof *cb);         /* no matrix: given in clip space */
     wp_draw d = { { cb[0], cb[1], cb[2], cb[3] }, s_thud, tex_mask, *ui ? 2 : vpb ? 7 : 6, vpb || *ui, *ui, 0 };
-    if (!(s_thud & THUD_TOLD) && vpb) d.shape = eng_wide_vp_shape(vpb, NULL);
+    if (!(s_thud & THUD_TOLD) && vpb) {
+        const float k = eng_wide_k();
+        if (fabsf(k - 1.0f) >= 0.01f) d.shape = eng_wide_vp_shape(vpb, NULL);
+        else {                                                       /* 16:9: both have one shape. The screen's camera looks along an axis, the world's does not */
+            float x[4], y[4];
+            memcpy(x, g.rsx.constants[vpb], sizeof x); memcpy(y, g.rsx.constants[vpb + 1], sizeof y);
+            d.shape = fabsf(x[3]) + fabsf(y[3]) < 1e-5f ? 2 : 1;
+        }
+    }
     return wp_place(&d, move);
 }
 static unsigned long long s_wide_filled;  /* (dofov) draws after the composite that filled (the [widelog] line) */
@@ -10354,12 +10363,80 @@ static int eng_hs_apply(const char* v)
     __atomic_store_n(&s_hs_pct, p, __ATOMIC_RELAXED);
     return 1;
 }
-/* At each frame's end: whether the next frame scales its HUD (and, at 16:9, tracks the composite for it) */
+/* Two parts of the HUD that the player sizes and places on their own, in a title that marks its HUD (PS3RECOMP_WIDE_FILL=3; which draw belongs
+ * to which: rsx_wide_places.inc, s_wp.part): 0 the meter: karma's ring, the line of energy and the name, 1 the small map.
+ *   PS3_HUD_METER_SIZE, PS3_HUD_MAP_SIZE     percent, 50 to 200 (100)
+ *   PS3_HUD_METER_X, _Y, PS3_HUD_MAP_X, _Y   how far to the right and down from the game's own place, percent of the 16:9 screen (0)
+ * As with the HUD scale a draw keeps its vertices, and its viewport and scissor are another. A part is scaled about its own outer corner, so it
+ * keeps its distance from the screen's edges, and it always stays on the screen. All live. With all six as in the game nothing of it runs. */
+enum { HP_PARTS = 2, HP_SIZE = 0, HP_X, HP_Y, HP_N };
+static volatile int s_hp_set[HP_PARTS][HP_N] = { { 100, 0, 0 }, { 100, 0, 0 } };
+static float s_hp_k[HP_PARTS], s_hp_x[HP_PARTS], s_hp_y[HP_PARTS];      /* this frame's: the factor and where the screen's upper left corner goes, 0 .. 1 of the screen */
+static int s_hp_live;
+static int eng_hp_apply(int part, int what, const char* v)
+{
+    const int least = what == HP_SIZE ? 50 : -100, most = what == HP_SIZE ? 200 : 100;
+    int n = v && *v ? atoi(v) : what == HP_SIZE ? 100 : 0;
+    n = n < least ? least : n > most ? most : n;
+    __atomic_store_n(&s_hp_set[part][what], n, __ATOMIC_RELAXED);
+    return 1;
+}
+#define ENG_HP(name, part, what) static int name(const char* v) { return eng_hp_apply(part, what, v); }
+ENG_HP(eng_hp_meter_size, 0, HP_SIZE) ENG_HP(eng_hp_meter_x, 0, HP_X) ENG_HP(eng_hp_meter_y, 0, HP_Y)
+ENG_HP(eng_hp_map_size, 1, HP_SIZE) ENG_HP(eng_hp_map_x, 1, HP_X) ENG_HP(eng_hp_map_y, 1, HP_Y)
+#undef ENG_HP
+static void eng_hp_install(void)
+{
+    static const struct { const char* name; int (*apply)(const char*); } set[] = {
+        { "PS3_HUD_METER_SIZE", eng_hp_meter_size }, { "PS3_HUD_METER_X", eng_hp_meter_x }, { "PS3_HUD_METER_Y", eng_hp_meter_y },
+        { "PS3_HUD_MAP_SIZE", eng_hp_map_size }, { "PS3_HUD_MAP_X", eng_hp_map_x }, { "PS3_HUD_MAP_Y", eng_hp_map_y } };
+    const char* marks = getenv("PS3RECOMP_WIDE_FILL");
+    if (PS3_TITLE_INF2 || !marks || marks[0] != '3') return;
+    for (u32 i = 0; i < sizeof set / sizeof *set; i++) { set[i].apply(getenv(set[i].name)); ps3_setting_register(set[i].name, set[i].apply); }
+}
+/* does the player want one of them otherwise than the game has it? (any thread) */
+int rsx_draw_engine_hud_parts(void)
+{
+    for (int i = 0; i < HP_PARTS; i++)
+        if (__atomic_load_n(&s_hp_set[i][HP_SIZE], __ATOMIC_RELAXED) != 100 || __atomic_load_n(&s_hp_set[i][HP_X], __ATOMIC_RELAXED) ||
+            __atomic_load_n(&s_hp_set[i][HP_Y], __ATOMIC_RELAXED)) return 1;
+    return 0;
+}
+static float eng_hp_within(float from, float to, float move)        /* the part's two ends, scaled: how far it may go */
+{
+    if (from + move < 0.01f) move = 0.01f - from;
+    if (to + move > 0.99f) move = 0.99f - to;
+    return move;
+}
+static void eng_hp_frame(void)
+{
+    /* where the parts are, of 1280 x 720: their left, right, upper and lower end (the line of energy may be longer), and the corner that stays */
+    static const float box[HP_PARTS][4] = { { 95.0f / 1280, 385.0f / 1280, 45.0f / 720, 182.0f / 720 }, { 1056.0f / 1280, 1186.0f / 1280, 538.0f / 720, 670.0f / 720 } };
+    static const float stays[HP_PARTS][2] = { { 95.0f / 1280, 45.0f / 720 }, { 1186.0f / 1280, 670.0f / 720 } };
+    for (int i = 0; i < HP_PARTS; i++) {
+        const float k = (float)__atomic_load_n(&s_hp_set[i][HP_SIZE], __ATOMIC_RELAXED) * 0.01f;
+        const float x = stays[i][0] * (1.0f - k), y = stays[i][1] * (1.0f - k);
+        s_hp_k[i] = k;
+        s_hp_x[i] = x + eng_hp_within(box[i][0] * k + x, box[i][1] * k + x, (float)__atomic_load_n(&s_hp_set[i][HP_X], __ATOMIC_RELAXED) * 0.01f);
+        s_hp_y[i] = y + eng_hp_within(box[i][2] * k + y, box[i][3] * k + y, (float)__atomic_load_n(&s_hp_set[i][HP_Y], __ATOMIC_RELAXED) * 0.01f);
+    }
+}
+/* the draws after the composite need a box: kept vertices that were made without one are made again */
+static void eng_wide_box(void)
+{
+    const int was = s_wide_box;
+    s_wide_box = (s_hud_wide || s_hp_live) && s_hud_n > 0 && s_wide_fill;
+    if (s_wide_box && !was) for (u32 i = 0; i < s_vc_n; i++) if (s_vc[i].vbuf) eng_vc_drop(&s_vc[i]);
+}
+/* At each frame's end: whether the next frame scales its HUD or a part of it (and, at 16:9, tracks the composite for it) */
 static void eng_hs_frame(void)
 {
-    const int p = __atomic_load_n(&s_hs_pct, __ATOMIC_RELAXED);
-    if (s_hud_nall > 0 && !s_hud_wide) s_hud_n = p != 100 ? s_hud_nall : 0;
+    const int p = __atomic_load_n(&s_hs_pct, __ATOMIC_RELAXED), parts = s_wide_fill3 && rsx_draw_engine_hud_parts();
+    if (s_hud_nall > 0 && !s_hud_wide) s_hud_n = p != 100 || parts ? s_hud_nall : 0;
     s_hs_live = p != 100 && s_hud_n > 0;
+    s_hp_live = parts && s_hud_n > 0;
+    if (s_hp_live) eng_hp_frame();
+    eng_wide_box();
 }
 static int eng_wide_now(void) { return g.be->set_hud != NULL && fabsf(eng_wide_k() - 1.0f) > 0.0005f; }
 /* (vk_upscale_live.inc, between two frames) the picture has another shape than before: does the HUD have to be kept 16:9 in it? */
@@ -10375,9 +10452,6 @@ void rsx_draw_engine_set_wide(void)
     s_pcr_hud_v = -1; s_thud = 0;
     s_hud_n = s_hud_wide ? s_hud_nall : 0;
     eng_hs_frame();
-    s_wide_box = s_hud_wide && s_hud_n > 0 && s_wide_fill;
-    if (s_wide_box)                                         /* kept vertices have no box yet: made again */
-        for (u32 i = 0; i < s_vc_n; i++) if (s_vc[i].vbuf) eng_vc_drop(&s_vc[i]);
     eng_fd_hud_note();
     fprintf(stderr, "[engine] aspect: the picture is %s now\n", s_hud_wide ? "not 16:9: the HUD keeps its shape in it" : "16:9");
 }
@@ -12125,7 +12199,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
             while (e && *e && s_hud_n < 8) { s_hud_fp[s_hud_n++] = strtoull(e, (char**)&e, 16); if (*e == ',') e++; else break; }
             s_hud_nall = s_hud_n; s_hud_wide = wide && eng_wide_now();
             if (!s_hud_wide) { s_hud_n = 0; eng_hs_frame(); }
-            s_wide_box = s_hud_wide && s_hud_n > 0 && s_wide_fill;
+            eng_wide_box();
             if (s_hud_n && s_hud_wide) fprintf(stderr, "[engine] aspect: %d composite program(s) (PS3_ASPECT_HUD_AFTER, first %016llx): "
                                          "display draws after them keep 16:9%s\n", s_hud_n, (unsigned long long)s_hud_fp[0],
                                          s_wide_fill ? ", except full-screen passes (the composite's vertex program, or a UI "
@@ -12200,6 +12274,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
             if (s_hs_live && hud && s_hud_after && display && eng_hud_in_world())
                 hs_draw = eng_hs_anchor(hvm, &layout, uploaded_hud_n(dc.n_verts, n_draw, indexed), &vp,
                                         W, H, &hs_ax, &hs_ay, fk);
+            if (s_hp_live && hud && s_hud_after && display && s_wide_fill3 && s_wp.part >= 0) hs_draw = 2 + s_wp.part;
             if (__builtin_expect(!s_hs_pct, 0) && !hs_draw && s_hs_live && hud && s_hud_after && display) { hs_draw = 1; hs_ax = hs_ay = 0.0f; }      /* a film has none of it, texts and marks without a box neither */
             /* (GitHub #47) PS3RECOMP_WIDE_MAP (default 2, below; 0 = pinned, as before): in a frame of overlay alone (no
              * composite: menus), a depth-tested draw is 3D drawn through one of the title's cameras -- the pause
@@ -12312,7 +12387,7 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
                   }
               } }
         }
-        if (g.be->set_hud) {
+        if (g.be->set_hud && (s_hud_wide || !s_hp_live)) {         /* (at 16:9 a part of the HUD is in no other place for the backend) */
             const int v = hud ? 1 | (int)((u32)(move & 0xFFFF) << 8) : (s_hud_n && display ? 2 : 0);
             g.be->set_hud(g.be->user, v, g.surfaces[target].w);
             s_pcr_hud_v = v; s_pcr_hud_w = g.surfaces[target].w;   /* (pcr) */
@@ -12322,8 +12397,9 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
     if (g.be->set_composite && s_up_gate_comp) eng_composite_note();   /* [up] the title's composite (vk_upscale.inc) */
     /* PS3RECOMP_FX_RES: the same picture over the scaled target's pixels. */
     const float fxk = tkq > 4u ? (float)tkq * 0.25f : 1.0f;
-    const float hsk = hs_draw ? (s_hs_pct ? (float)s_hs_pct * 0.01f : 0.0004f) : 1.0f;   /* (GitHub #174) */
-    if (hs_draw) g.be->set_viewport(g.be->user, hs_ax * (1.0f - hsk) * fxk, hs_ay * (1.0f - hsk) * fxk, W * hsk * fxk, H * hsk * fxk);
+    const float hsk = hs_draw >= 2 ? s_hp_k[hs_draw - 2] : hs_draw ? (s_hs_pct ? (float)s_hs_pct * 0.01f : 0.0004f) : 1.0f;   /* (GitHub #174) */
+    const float hsx = hs_draw >= 2 ? s_hp_x[hs_draw - 2] * W : hs_ax * (1.0f - hsk), hsy = hs_draw >= 2 ? s_hp_y[hs_draw - 2] * H : hs_ay * (1.0f - hsk);
+    if (hs_draw) g.be->set_viewport(g.be->user, hsx * fxk, hsy * fxk, W * hsk * fxk, H * hsk * fxk);
     else g.be->set_viewport(g.be->user, 0.0f, 0.0f, W * fxk, H * fxk);
 
     /* The guest scissor intersected with the surface. The nv40 reset is a
@@ -12346,8 +12422,8 @@ static void sink_end_body(void* user, const rsx_dispatch* r)
             sw = right > sx ? right - sx : 0;
             sh = bottom > sy ? bottom - sy : 0;
             if (hs_draw && sw && sh) {   /* (GitHub #174) a real scissor moves with the piece (rounded outwards) */
-                const float x0 = hs_ax + ((float)sx - hs_ax) * hsk, x1 = hs_ax + ((float)(sx + sw) - hs_ax) * hsk;
-                const float y0 = hs_ay + ((float)sy - hs_ay) * hsk, y1 = hs_ay + ((float)(sy + sh) - hs_ay) * hsk;
+                const float x0 = hsx + (float)sx * hsk, x1 = hsx + (float)(sx + sw) * hsk;
+                const float y0 = hsy + (float)sy * hsk, y1 = hsy + (float)(sy + sh) * hsk;
                 const float fw = (float)g.surfaces[target].w, fh = (float)g.surfaces[target].h;
                 const u32 a = x0 > 0.0f ? (u32)x0 : 0u, b = y0 > 0.0f ? (u32)y0 : 0u;
                 const u32 c = x1 >= fw ? g.surfaces[target].w : (u32)ceilf(x1), d = y1 >= fh ? g.surfaces[target].h : (u32)ceilf(y1);
@@ -13176,6 +13252,7 @@ int rsx_draw_engine_init(u32 width, u32 height)
     ps3_setting_register("PS3RECOMP_DOF", eng_fx_dof_apply);
     { const char* e = getenv("PS3RECOMP_HUD_SCALE"); if (e && *e) eng_hs_apply(e); }   /* (GitHub #174) */
     ps3_setting_register("PS3RECOMP_HUD_SCALE", eng_hs_apply);
+    eng_hp_install();
     ps3_setting_register("PS3RECOMP_EDGE_BLUR", eng_fx_edge_apply);
     ps3_setting_register("PS3RECOMP_SOFT_SHADOWS", eng_soft_shadows_apply);   /* Lighting page */
     /* The PC menu's Effects page: effects resolution and texture packs. */

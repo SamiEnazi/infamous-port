@@ -43,8 +43,8 @@ static Addr part(Addr n, float x = 0, float y = 0)
 static int s_bad;
 static void want(const char* what, uint32_t word, int move, uint32_t flags)
 {
-    const int m = (int16_t)(word & 0xFFFF);
-    const uint32_t f = word & (THUD_EDGE | THUD_WHOLE | THUD_ASK);
+    const int m = (word & THUD_ASK) ? (int)(word & 0x7FFF) : (int16_t)(word & 0xFFFF);
+    const uint32_t f = word & (THUD_EDGE | THUD_WHOLE | THUD_ASK | ((word & THUD_ASK) ? 0u : THUD_MAP));
     const bool ok = (word & THUD_TOLD) && m == move && f == flags;
     if (!ok) s_bad++;
     printf("%s %-62s move %6d flags %05X%s\n", ok ? "ok  " : "BAD ", what, m, f, ok ? "" : "  <- wanted other");
@@ -84,8 +84,8 @@ int main()
     want("the ring round the health", w[RING], reach, THUD_ASK | THUD_EDGE);
     want("the energy's line", w[LINE], reach, THUD_ASK | THUD_EDGE);
     want("the name below the ring", w[NAME], reach, THUD_ASK | THUD_WHOLE);
-    want("the small map", w[DISC], reach, THUD_WHOLE);
-    want("the icons on it", w[ICONS], reach, THUD_WHOLE);
+    want("the small map", w[DISC], reach, THUD_WHOLE | THUD_MAP);
+    want("the icons on it", w[ICONS], reach, THUD_WHOLE | THUD_MAP);
     want("blood that stands still", w[BLOOD], reach, THUD_ASK | THUD_EDGE);
     want("a marker that passes the health", w[MARK], 0, 0);
     want("the words at a marker", w[BELOW], 0, THUD_WHOLE);
@@ -105,16 +105,43 @@ int main()
     want("the icons on it", w[ICONS], 0, THUD_WHOLE);
     mapAt(479, -243); put(map + 0xE0, 480.0f); put(map + 0xE4, -242.0f);
     frame(wide, 0);
-    want("in the middle, as the player wants it: the small map", w[DISC], 0, THUD_WHOLE);
-    want("in the middle: the icons", w[ICONS], 0, THUD_WHOLE);
+    want("in the middle, as the player wants it: the small map", w[DISC], 0, THUD_WHOLE | THUD_MAP);
+    want("in the middle: the icons", w[ICONS], 0, THUD_WHOLE | THUD_MAP);
     want("in the middle: the ring", w[RING], 0, THUD_ASK | THUD_EDGE);      /* asked with a reach of 0: the engine needs the number */
     const bool still_numbered = number(w[RING]) == number(w[NAME]) && number(w[RING]) != number(w[LOOSE]);
     printf("%s in the middle: the numbers are told all the same\n", still_numbered ? "ok  " : "BAD ");
     s_bad += !still_numbered;
     /* a picture taller than 16:9: up and down */
     frame(hud::TALLER, reach);
-    want("taller: the small map goes down", w[DISC], -reach, THUD_WHOLE);
-    want("taller: the icons, too", w[ICONS], -reach, THUD_WHOLE);
+    want("taller: the small map goes down", w[DISC], -reach, THUD_WHOLE | THUD_MAP);
+    want("taller: the icons, too", w[ICONS], -reach, THUD_WHOLE | THUD_MAP);
+    /* the parts with a light of their own, in the places of the real ones: the meter's root, the ball in its ring, the line's last bead */
+    const Addr stand = node(0x00727A28, 0, -36828, 60218), meter = node(PIECE, stand, -459, 246), ball = node(PIECE, meter, -495, 260), bead = node(PIECE, meter, 168, 261),
+               rank = node(WORDS, meter, 0, 0), corner = node(MAP, 0, 480, -242);
+    const auto part_is = [&](const char* what, Addr n, hud::HudPart p) { const bool ok = hud::partOf(n) == p; s_bad += !ok; printf("%s part: %s\n", ok ? "ok  " : "BAD ", what); };
+    part_is("the ring", meter, hud::KARMA); part_is("the rank's name", rank, hud::KARMA); part_is("the ball", ball, hud::ENERGY); part_is("the last bead", bead, hud::ENERGY);
+    part_is("the small map", corner, hud::SMALL_MAP); part_is("a message", slide, hud::OTHER); part_is("a text alone", loose, hud::OTHER); part_is("nothing", 0, hud::OTHER);
+    const auto left = [&](const char* what, Addr n, float f) { const bool ok = __builtin_fabsf(hud::share(n) - f) < 1e-6f; s_bad += !ok; printf("%s left: %s\n", ok ? "ok  " : "BAD ", what); };
+    left("all, with nothing taken away", bead, 1.0f);
+    put(hud::kTaken + 4, 0.25f);
+    left("the bead with a quarter taken from the energy", bead, 0.75f); left("the ring then", meter, 1.0f); left("a message then", slide, 1.0f);
+    const Addr stain = s_next, longer = stain + 0x40;
+    s_next += 0x80;
+    put(stain + 0x10, -140.8f); put(stain + 0x14, -70.4f); put(longer + 0x10, -169.0f); put(longer + 0x14, -42.2f);
+    const auto behind = [&](const char* what, Addr mesh, float f) { const bool ok = __builtin_fabsf(hud::share(meter, mesh) - f) < 1e-6f; s_bad += !ok; printf("%s left: %s\n", ok ? "ok  " : "BAD ", what); };
+    behind("the long stain goes with the line", longer, 0.75f); behind("the other shows with the ring", stain, 1.0f);
+    put(hud::kTaken, 1.0f); behind("... and with the line", stain, 0.75f); put(hud::kTaken, 0.0f);
+    put(hud::kTaken + 8, 1.0f);
+    left("the small map, hidden", corner, 0.0f);
+    {
+        const Addr one[3] = {part(meter), part(bead), part(slide)};
+        uint32_t v[3];
+        p.begin();
+        for (int i = 0; i < 3; i++) v[i] = p.word(one[i], PLAIN, wide, reach);
+        const bool ok = (v[0] & THUD_METER) && (v[1] & THUD_METER) && !(v[2] & THUD_METER) && (v[0] & 0x7FFF) == (uint32_t)reach;
+        s_bad += !ok;
+        printf("%s the engine is told what the meter is\n", ok ? "ok  " : "BAD ");
+    }
     put(hud::kMapNow, 0u);
     frame(wide, reach);
     want("no map: no icons", w[ICONS], 0, THUD_WHOLE);

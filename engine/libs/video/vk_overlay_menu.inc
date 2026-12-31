@@ -455,6 +455,34 @@ static bool on_battery(void)
     return false;
 #endif
 }
+/* The HUD's parts one by one: how solid (port/hud_opacity.cpp), how large and where (rsx_draw_engine.c, eng_hp_*) */
+static void hud_part_rows(Rows& R)
+{
+    enum { OPACITY, SIZE, ACROSS, DOWN };
+    static const struct { const char* id; const char* label; const char* name; const char* desc; int kind, least, most; } row[] = {
+        { "karmaop",   "Karma opacity",         "PS3_HUD_KARMA_OPACITY",  "The ring and your rank's name. On top of the HUD opacity.", OPACITY, 0, 100 },
+        { "energyop",  "Energy opacity",        "PS3_HUD_ENERGY_OPACITY", "The ball in the ring and the line beside it. On top of the HUD opacity.", OPACITY, 0, 100 },
+        { "metersize", "Karma and energy size", "PS3_HUD_METER_SIZE",     "100% is the game's own size.", SIZE, 50, 200 },
+        { "meterx",    "Karma and energy, sideways", "PS3_HUD_METER_X",        "0% is the game's own place.", ACROSS, -5, 70 },
+        { "metery",    "Karma and energy, up and down", "PS3_HUD_METER_Y",        "0% is the game's own place.", DOWN, -5, 75 },
+        { "mapop",     "Minimap opacity",       "PS3_HUD_MAP_OPACITY",    "The small map and its icons. On top of the HUD opacity.", OPACITY, 0, 100 },
+        { "mapsize",   "Minimap size",          "PS3_HUD_MAP_SIZE",       "100% is the game's own size.", SIZE, 50, 200 },
+        { "mapx",      "Minimap, sideways",     "PS3_HUD_MAP_X",          "0% is the game's own place.", ACROSS, -80, 5 },
+        { "mapy",      "Minimap, up and down",  "PS3_HUD_MAP_Y",          "0% is the game's own place.", DOWN, -75, 5 },
+    };
+    for (const auto& w : row) {
+        if (!ps3_setting_applier(w.name) && !s_census) continue;
+        char b[24];
+        const char* e = ps3_setting_read(w.name, b, sizeof b);
+        const bool moves = w.kind == ACROSS || w.kind == DOWN;
+        int n = e && *e ? atoi(e) : moves ? 0 : 100;
+        n = n < w.least ? w.least : n > w.most ? w.most : n;
+        const char* const name = w.name;
+        mrow_slider(R, w.id, w.label, (float)n, (float)w.least, (float)w.most, moves ? 1.0f : 5.0f, moves && n ? sfmt("%+d%%", n) : sfmt("%d%%", n),
+                    [name](float v) { fx_set(name, sfmt("%d", (int)(v < 0.0f ? v - 0.5f : v + 0.5f)).c_str()); })
+            .d(w.desc).c(0).ex(name);
+    }
+}
 static void page_display(Rows& R)
 {
     { MRow& r = mrow_choice(R, "fps", "Frame rate cap", vs(kCapShort, 6), s_ui.cap, [](int i) {
@@ -531,7 +559,8 @@ static void page_display(Rows& R)
     if (ps3_setting_applier(kVar[V_HUD_ALPHA]) || s_census)
         mrow_slider(R, "hudalpha", "HUD opacity", (float)s_ui.hudalpha, 0.0f, 100.0f, 5.0f, sfmt("%d%%", s_ui.hudalpha),
                     [](float v) { s_ui.hudalpha = (int)(v + 0.5f); char b[16]; snprintf(b, sizeof b, "%d", s_ui.hudalpha); apply_setting(V_HUD_ALPHA, b); })
-            .d("Health, energy and the minimap. 100% is as the game has them, 0% hides them.").c(0).live(V_HUD_ALPHA);
+            .d("Karma, energy and the minimap. 100% is as the game has them, 0% hides them.").c(0).live(V_HUD_ALPHA);
+    if (!PS3_TITLE_INF2 || s_census) hud_part_rows(R);
     /* [saves] vk_overlay_quick.inc; the menu closes first: the game runs again */
     { const bool on = quick_on();
       mrow_action(R, "qsnow", "Quick save now", "Save", [] { set_open(0); quick_go(1); }).d("Saves where you are, without a question. The F5 key does the same while you play.").off(!on);
@@ -893,6 +922,24 @@ static void page_graphics(Rows& R)
           r.d("How far away things keep their detail, and where small things, people and cars disappear. 100% is the game's.")
            .c(s_ui.detail > 150 ? 2 : s_ui.detail > 100 ? 1 : 0).p(s_ui.detail > 150 ? 3 : s_ui.detail > 100 ? 2 : s_ui.detail < 100 ? 0 : 1).live(V_DETAIL)
            .nt("Far parts of the city still load as you come closer.");
+    }
+    /* the same for one kind of thing, on top of it (port/detail_distance.cpp) */
+    if (!PS3_TITLE_INF2 || s_census) {
+        static const struct { const char* id; const char* label; const char* name; const char* desc; } row[] = {
+            { "detailnear",   "Distance: small things",    "PS3_DETAIL_NEAR",   "Small things on the streets, and the finest shapes of large ones. On top of the detail distance." },
+            { "detailfar",    "Distance: buildings",       "PS3_DETAIL_FAR",    "Buildings and other large things. On top of the detail distance." },
+            { "detailpeople", "Distance: people and cars", "PS3_DETAIL_PEOPLE", "People, cars and things that can be moved. On top of the detail distance." },
+        };
+        for (const auto& w : row) {
+            if (!ps3_setting_applier(w.name) && !s_census) continue;
+            char b[24];
+            const char* e = ps3_setting_read(w.name, b, sizeof b);
+            int n = e && *e ? atoi(e) : 100;
+            n = n < 50 ? 50 : n > 400 ? 400 : n;
+            const char* const name = w.name;
+            mrow_slider(R, w.id, w.label, (float)n, 50.0f, 400.0f, 10.0f, sfmt("%d%%", n), [name](float v) { fx_set(name, sfmt("%d", (int)(v + 0.5f)).c_str()); })
+                .d(w.desc).c(n > 150 ? 2 : n > 100 ? 1 : 0).p(n > 200 ? 3 : n > 100 ? 2 : n < 100 ? 0 : 1).ex(name);
+        }
     }
     /* [crowd] the walkers: a share of what the street spawns (the title's cheats.cpp hook_ped_spawn) */
     { const bool have = ps3_setting_applier(kVar[V_CROWD]) != NULL;

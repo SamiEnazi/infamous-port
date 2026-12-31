@@ -33,6 +33,7 @@ void start(unsigned n, unsigned d)
 extern "C" {
 void ps3_hud_world_ticked(void) {}
 void rsx_draw_engine_wide_marker(float, float) {}
+int  rsx_draw_engine_hud_parts(void) { return 0; }
 int ppu_hook_exists(uint32_t) { return 1; }
 int ppu_hook_set(uint32_t a, ppu_hook_fn f) { CHECK(a == 0x445270 || a == 0x31DE98); (a == 0x445270 ? s_tan : s_place) = f; return 1; }
 ppu_hook_fn ppu_hook_get(uint32_t) { return nullptr; }

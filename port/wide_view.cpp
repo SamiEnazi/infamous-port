@@ -27,7 +27,9 @@
  *
  * The HUD's own places: health, energy and the minimap go to the sides, as far as on a 21:9 screen (at 32:9 the outer quarter of the
  * picture is far to look at). Which pieces those are only the game's drawing knows (natives/main/hud_places.h); how far is written here into
- * two words that it reads, and which pieces 0x31DE98 has placed: those stay where the thing is.
+ * two words that it reads, and which pieces 0x31DE98 has placed: those stay where the thing is. The size and place that the player gives the
+ * meter (karma, energy) and the small map (F2, Interface) are the engine's work (rsx_draw_engine.c, eng_hp_*); it needs the same marks, so they are also made at
+ * 16:9 and with the HUD in the middle then.
  *
  * While the game runs the shape may become another one: the window is dragged, goes to another screen or fills it, or the row in F2 is
  * changed. The engine says so (vk_postfx.c, ps3_aspect_follow). Our number is changed, for the views that are made from then on; a view that
@@ -62,6 +64,7 @@ extern "C" void ps3_aspect_live(void);
 extern "C" unsigned ps3_aspect_asked(void);
 extern "C" void ps3_indirect_call_to(ppu_context* ctx, uint32_t target);
 extern "C" void rsx_draw_engine_wide_marker(float x, float y);          /* rsx_draw_engine.c */
+extern "C" int  rsx_draw_engine_hud_parts(void);                        /* rsx_draw_engine.c: the meter or the small map has another size or place */
 extern "C" void ps3_hud_world_ticked(void);                             /* rsx_draw_engine.c: the world goes on, no menu holds it */
 
 namespace {
@@ -211,9 +214,13 @@ void hud_wish()
         wish[0] = (s_wider > 1.0f ? 1u : 2u) | (tell ? 0x100u : 0u);
         if (s_hud_edges.load(std::memory_order_relaxed)) wish[1] = (uint32_t)(32767.0f * ((more < kHudReach ? more : kHudReach) - 1.0f) / (more - 1.0f));
     }
+    if (rsx_draw_engine_hud_parts()) {              /* the marks are wanted, and which side a piece lives at: the least way to it that there is */
+        if (!wish[0]) wish[0] = 1u | (tell ? 0x100u : 0u);
+        if (!wish[1]) wish[1] = 1;
+    }
     if (wish[0] == s_hud_wish[0] && wish[1] == s_hud_wish[1]) return;
     for (int i = 0; i < 2; i++) vm_write32(kHudWish + 4u * (uint32_t)i, s_hud_wish[i] = wish[i]);
-    if (wish[0]) fprintf(stderr, "[wide] HUD: health and minimap %s\n", wish[1] ? "at the edges" : "in the middle");
+    if (more > 1.0f) fprintf(stderr, "[wide] HUD: health and minimap %s\n", wish[1] > 1 ? "at the edges" : "in the middle");
 }
 
 }   /* namespace */

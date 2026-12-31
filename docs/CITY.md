@@ -291,6 +291,10 @@ All the distances above are multiplied by one number of the camera, +0x2A8, that
 times the numbers in the scripts' list LOD_ADJUST. The player's wish (`PS3RECOMP_DETAIL_DISTANCE`, 0.50 to 4.00) is one more entry of that list
 (`port/detail_distance.cpp`); at 100 % there is no entry. So everybody who measures a distance sees the same number.
 
+On top of it three kinds of things have a wish of their own. `PS3_DETAIL_NEAR` multiplies the first four of the seven distances, 4 to 35 m: small things end there, and the finest shapes of
+large ones. `PS3_DETAIL_FAR` multiplies those from 60 m on. The table in the program's memory is changed for that, a quarter of a second after the slider rests, and the city on the card and
+the kept shadow maps work their ranges out again. `PS3_DETAIL_PEOPLE` is for what 0x114F60 draws: people, cars and loose things. That function gets the program's own table and one more factor.
+
 | what pops into view | does the setting reach it |
 |---|---|
 | props, cars, buildings: the version drawn, and where they disappear | yes (job 205, and the static city on the card) |

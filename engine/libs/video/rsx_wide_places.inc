@@ -19,6 +19,10 @@
  * they stand still or not; pinned, they ended there with a straight line. Other pieces of a page that stick out a little (ink round a box, a
  * portrait) stay in their place and are drawn without that edge.
  *
+ * The meter in the upper left corner is one part of the HUD, with all that hangs on it, and what lives in the lower right corner is another,
+ * the small map. The title says it of most pieces (THUD_METER, THUD_MAP), of the others their corner does. The player may have each of them smaller, larger or elsewhere (rsx_draw_engine.c, eng_hp_*), also at 16:9, where
+ * nothing goes to a side: s_wp.part says of the draw asked about last which of the two it belongs to.
+ *
  * PS3RECOMP_WIDE_PAGES=0: without the pages and all that is said of them; the boxes alone decide. */
 
 #define WP_BOXES 384u
@@ -39,6 +43,7 @@ static struct {
     u32 frame, clock, hold_since, run;    /* clock: ms of play */
     u64 ns, sheet_ns;
     int wide, world, page, closed;        /* page: one is there; closed: nothing new joins a side */
+    int part;                             /* the last draw's: 0 the meter's, 1 the small map's, -1 neither */
     float box[WP_BOXES][4]; u16 id[WP_BOXES]; u8 corner[WP_BOXES], in[WP_BOXES]; u32 n;     /* this frame's; in: corner + 1 */
     struct { float box[4]; u32 seen; int on; } group[4];                                    /* bit 0: right or upper, bit 1: the half across that */
     struct { float box[4]; u32 seen; } text[8];
@@ -131,6 +136,20 @@ static u32 wp_corner(const float* b, int wide)
     const u32 x = b[0] + b[1] > 0.0f, y = b[2] + b[3] > 0.0f;
     return wide ? x | y << 1 : y | x << 1;
 }
+static int wp_part(u32 corner, int wide)
+{
+    return corner == (wide ? 2u : 1u) ? 0 : corner == (wide ? 1u : 2u) ? 1 : -1;
+}
+/* the small map's ink reaches past the lower edge of the 16:9, which is a side in a tall picture: it lies behind its corner's group and is not
+ * much larger (blood in the corner is) */
+static int wp_part_behind(const float* b, int wide)
+{
+    const u32 c = wp_corner(b, wide);
+    const float* const u = s_wp.group[c].box;
+    const float x = 0.5f * (u[0] + u[1]), y = 0.5f * (u[2] + u[3]);
+    if (!s_wp.group[c].on || b[1] - b[0] > 0.6f || b[3] - b[2] > 0.7f || x < b[0] || x > b[1] || y < b[2] || y > b[3]) return -1;
+    return wp_part(c, wide);
+}
 /* within the screen: only such a piece may say where a group is */
 static int wp_inside(const float* b)
 {
@@ -196,12 +215,13 @@ static int wp_place(const wp_draw* d, int* move)
     static int s_reach;                                              /* how far the pieces at a side go, as the title said last */
     const float* const cb = d->cb;
     const u32 word = d->word, id = word >> THUD_ID_SHIFT & THUD_ID_MASK;
-    const int told = (word & THUD_TOLD) != 0, asks = told && (word & THUD_ASK), reach = (int)(s16)(word & 0xFFFFu);
+    const int told = (word & THUD_TOLD) != 0, asks = told && (word & THUD_ASK), reach = asks ? (int)(word & 0x7FFFu) : (int)(s16)(word & 0xFFFFu);
     const u32 more = d->tex_mask & (d->tex_mask - 1u);               /* more than one texture; three are a film's */
     const int film = (more & (more - 1u)) != 0u;
     const int across = cb[0] <= -0.98f && cb[1] >= 0.98f, down = cb[2] <= -0.98f && cb[3] >= 0.98f;
     wp_piece* const p = asks ? &s_wp.piece[id] : NULL;
     *move = asks ? 0 : reach;
+    s_wp.part = asks && (word & THUD_METER) ? 0 : -1;
     /* A box without a width says nothing of where a draw is: its corners are all given at one point and the vertex program spreads them
      * (the "!" over somebody with a mission), or one of them is behind the camera. Through one of the world's cameras, and with nothing
      * said of it by the title, it is the world's all the same. Pinned, it was squeezed and drawn nearer the middle than the person. */
@@ -219,6 +239,7 @@ static int wp_place(const wp_draw* d, int* move)
         ((told && !film) || !more || (across && down && s_wp.world)))
         return d->layer;
     if (!asks && reach) {                                            /* the title has said where it goes: what touches it goes along */
+        if (told && (word & THUD_MAP)) s_wp.part = 1;
         if (!s_wp.closed && wp_inside(cb)) { const u32 c = wp_corner(cb, wide); if ((c & 1u) == (reach > 0)) wp_note(cb, c, 0u, c + 1u); }
         return WP_PIN;
     }
@@ -234,16 +255,22 @@ static int wp_place(const wp_draw* d, int* move)
         if (word & THUD_EDGE) {
             if (to - from >= 1.0f && !(word & THUD_WHOLE)) return d->layer;      /* half the screen and more: moved, it would leave a hole */
             *move = hi ? THUD_MOVE_MAX : -THUD_MOVE_MAX;
+            const int part = wp_part_behind(cb, wide);
+            if (part >= 0) { s_wp.part = part; *move = hi ? reach : -reach; }     /* it goes where its group goes */
             return WP_PIN;
         }
         if (d->ui && !told) return WP_CUT;
     }
-    if (asks && reach) *move = wp_side(p, cb, id, wide) * reach;
+    if (asks && reach) {
+        const int side = wp_side(p, cb, id, wide);
+        *move = side * reach;
+        if (side && p->end && s_wp.part < 0) s_wp.part = wp_part(p->end - 1u, wide);
+    }
     else if (!told && s_wp_pages) {
         if (d->shape == 1) return WP_CAMERA;                         /* the world's own: smoke, sparks. Its places are the whole picture's */
         if (d->shape == 2 && s_reach) {
             const int c = wp_text(cb, wide);
-            if (c >= 0 && !eng_wide_marked(cb, 1)) *move = c & 1 ? s_reach : -s_reach;
+            if (c >= 0 && !eng_wide_marked(cb, 1)) { *move = c & 1 ? s_reach : -s_reach; s_wp.part = wp_part((u32)c, wide); }
         }
     }
     return WP_PIN;

@@ -577,10 +577,10 @@ struct PartEnd {
 };
 
 /* 0031BBC8 how much a part glows (its object, its key): the object's own factor by the key, all of them by the scene's */
-PC_INLINE float glow(Addr object, int32_t key)
+PC_INLINE float glow(Addr object, int32_t key, Addr mesh)
 {
     float f = 1.0f;
-    if (load8(object + 0x2B8)) f = loadFloat(0x00569280 + 4 * load32(0x007D5F80 + 0x10C));
+    if (load8(object + 0x2B8)) f = loadFloat(0x00569280 + 4 * load32(0x007D5F80 + 0x10C)) * hud::share(object, mesh);          /* a piece of the HUD */
     const Addr list = load32(object + 0x14) + 496;
     const int32_t n = (int32_t)load32(list + 4);
     Addr entry = load32(list);
@@ -629,7 +629,7 @@ bool drawPlainPart(ppu_context* c, Addr material, Addr part)
         }
     }
     if (const Addr object = to.glowing(part)) {
-        const float f = glow(object, (int32_t)(load16(load32(part + 8)) & 0x7FFu) - 1);
+        const float f = glow(object, (int32_t)(load16(load32(part + 8)) & 0x7FFu) - 1, load32(part + 0xC));
         if (UNLIKELY(f != f)) return false;
         out.constant((uint32_t)to.glows, _mm_setr_ps(f, 0.0f, 0.0f, 1.0f));
     }

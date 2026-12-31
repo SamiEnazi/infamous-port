@@ -669,6 +669,8 @@ void rsx_draw_engine_set_backend(const rsx_draw_backend* backend);
 void rsx_draw_engine_depth_bounds(float out[2]);
 /* a wide picture: a piece of the HUD that stands on something in the world is here now, -1 .. 1 over the middle 16:9 (any thread) */
 void rsx_draw_engine_wide_marker(float x, float y);
+/* the player has a part of the HUD (the meter, the small map) in another size or place than the game: the title marks its HUD at 16:9, too (any thread) */
+int rsx_draw_engine_hud_parts(void);
 extern int g_rsx_dbounds_native;
 extern int g_rsx_ms_ownread;      /* with MSAA a program may read its own target in its pass (rsx_draw_engine.c) */
 

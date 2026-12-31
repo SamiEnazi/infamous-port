@@ -89,6 +89,7 @@ static void start(const char* image)
     memset(g_ppu_st_pmap, 1, sizeof g_ppu_st_pmap);
     VirtualAlloc(vm_base + kArena, kArenaBytes, MEM_COMMIT, PAGE_READWRITE);
     VirtualAlloc(vm_base + kStack, kStackBytes, MEM_COMMIT, PAGE_READWRITE);
+    VirtualAlloc(vm_base + 0x0071F000, 0x1000, MEM_COMMIT, PAGE_READWRITE);       /* between the program's two segments: the port's own words, all 0 */
     FILE* f = image && *image ? fopen(image, "rb") : 0;
     if (!f) { fprintf(stderr, "no image (--image): the constants of the game are missing\n"); exit(2); }
     uint8_t h[64], p[56];

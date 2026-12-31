@@ -283,11 +283,11 @@ The game goes on behind it. Use it with a controller, the keyboard or the mouse:
 |---|---|
 | **Display** | frame rate limit, V-Sync, fullscreen, aspect ratio, HUD at the edges or in the middle, field of view, a window that OBS and Lossless Scaling can grab |
 | **Quality** | the preset (Low, Medium, High, Ultra, Auto), resolution, dynamic resolution, upscaler, anti-aliasing, texture filtering, sharpening |
-| **World** | people and cars: from half to three times as many |
+| **World** | people and cars: from half to three times as many; how far away small things, buildings, people and cars keep their detail, each on its own |
 | **Lighting and effects** | shadows, their softness, glow, resolution of effects, shadows / midtones / highlights, the PS3's look |
 | **Controls** | input, button pictures, vibration, camera speed, the mouse, every key and button |
 | **Audio and language** | volumes, speakers, subtitles, languages |
-| **Interface** | a save of every mission, the play time on the screen, the performance display |
+| **Interface** | karma, energy and the minimap: how see-through, how large, and where; a save of every mission, the play time on the screen, the performance display |
 | **Cheats** | [the list](#cheats) |
 | **Trophies** | all 50, unlocked and locked |
 | **About** | the version and what is in it |
@@ -376,13 +376,13 @@ a disc. The port can't give you the game, and please don't ask for it in the iss
 | Your copy | |
 |---|---|
 | **European disc** (`BCES00220`, `BCES00609`) | Works. It is the one we play and test with. For `BCES00220` Setup adds the game's official update 01.02 by itself (8 MB, from Sony). |
-| **US disc** (`BCUS98119`) | v0.1.1 refused it, and in v0.1.2 building the game stopped with an error. Both were our mistakes and are fixed since v0.1.3. We do not have this disc and wait for somebody to confirm that it plays. |
-| **PlayStation Store version** (`NPUA80480`) | Up to v0.1.1 Setup refused it by mistake ("did not find everything in the program"). That is fixed since v0.1.3. We do not have this copy either and wait for somebody to confirm it. |
+| **US disc** (`BCUS98119`) | Works. We play and test with one, too. (v0.1.1 refused it, and v0.1.2 stopped with an error while building: use a newer version.) |
+| **PlayStation Store version** (`NPUA80480`) | Works since v0.1.5, as a player with that copy confirmed. We do not have one ourselves, so tell us if something looks wrong. |
 | **Asian and Japanese discs** | Nobody has tried one yet. Setup takes them and looks at the game's program first. If the port does not fit it, it says so and builds nothing. |
 
 A folder has to be decrypted. The license of a Store copy (`.rap`) is in RPCS3's `dev_hdd0/home/00000001/exdata`. Saves belong to their edition: a European copy does not see the saves of an American one.
 
-**Setup refuses your copy, or it is not a European disc?** Tell us how it went, please, and attach the report (**REPORT A PROBLEM**). It says which places in your game's program did not fit, and nothing of the game is in it. That is enough for us to add your copy.
+**Setup refuses your copy, or it is an edition nobody has tried?** Tell us how it went, please, and attach the report (**REPORT A PROBLEM**). It says which places in your game's program did not fit, and nothing of the game is in it. That is enough for us to add your copy.
 
 **The game uses the wrong one of two graphics cards.**
 Add the line `PS3RECOMP_VK_DEVICE=0` (or 1, 2) to `settings.ini`. `game.log` lists the cards.

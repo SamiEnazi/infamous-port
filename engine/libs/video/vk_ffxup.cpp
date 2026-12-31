@@ -54,6 +54,8 @@ static struct {
     unsigned rw, rh, dw, dh;
     int sizes;                         /* made for a size that changes */
     unsigned n, nmsg;
+    PFN_vkCreateComputePipelines make;
+    unsigned made, lost;               /* the pipelines of AMD's library: made, and asked for without getting one */
     char version[64];
 } F;
 
@@ -98,6 +100,30 @@ static void ffx_msg(uint32_t type, const wchar_t* msg)
     fprintf(stderr, "[RSX vulkan] [fsr3] amd %s: %ls\n", type == FFX_API_MESSAGE_TYPE_ERROR ? "error" : "warning", msg);
 }
 
+/* AMD's library does not look whether the driver gave it a pipeline: with an older driver for Intel's graphics in processors one was missing,
+ * and the game ended in the first vkCmdBindPipeline. So its way to that function goes through here, and with one missing FSR 2.2 runs.
+ * PS3RECOMP_FFX_LOSE=<n> (test): the n-th one is missing. */
+static VKAPI_ATTR VkResult VKAPI_CALL ffx_make(VkDevice d, VkPipelineCache c, uint32_t n, const VkComputePipelineCreateInfo* i,
+                                               const VkAllocationCallbacks* a, VkPipeline* p)
+{
+    static int lose = -1;
+    if (lose < 0) { const char* e = getenv("PS3RECOMP_FFX_LOSE"); lose = e && *e ? atoi(e) : 0; }
+    const VkResult r = F.make(d, c, n, i, a, p);
+    for (uint32_t k = 0; k < n; k++) {
+        if (lose > 0 && F.made + F.lost + 1u == (unsigned)lose) p[k] = VK_NULL_HANDLE;
+        if (r >= 0 && p[k]) { F.made++; continue; }
+        if (F.lost++ < 3u) FFX_LOG("the graphics driver made no pipeline number %u of AMD's (VkResult %d)\n", F.made + F.lost, (int)r);
+    }
+    return r;
+}
+static VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL ffx_gdpa(VkDevice d, const char* name)
+{
+    const PFN_vkVoidFunction f = F.gdpa(d, name);
+    if (!f || !name || strcmp(name, "vkCreateComputePipelines")) return f;
+    F.make = (PFN_vkCreateComputePipelines)f;
+    return (PFN_vkVoidFunction)ffx_make;
+}
+
 extern "C" int vk_ffxup_init(VkPhysicalDevice phys, VkDevice dev, PFN_vkGetDeviceProcAddr gdpa)
 {
     if (F.tried) return F.ok;
@@ -116,7 +142,7 @@ extern "C" int vk_ffxup_init(VkPhysicalDevice phys, VkDevice dev, PFN_vkGetDevic
     F.phys = phys; F.dev = dev; F.gdpa = gdpa;
     /* the versions this GPU + driver + DLLs offer (newest first) */
     {
-        VkDeviceContext dc = { dev, phys, gdpa };
+        VkDeviceContext dc = { dev, phys, ffx_gdpa };
         uint64_t count = 8, ids[8] = { 0 };
         const char* names[8] = { 0 };
         ffxQueryDescGetVersions q;
@@ -236,7 +262,7 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
     const int sizes = g_max_w != 0u;       /* the dynamic size is on: the picture's size changes without a new context */
     if (!F.ctx || F.sizes != sizes || F.rw != mw || F.rh != mh || F.dw != out->w || F.dh != out->h) {
         ffx_release();
-        VkDeviceContext dc = { F.dev, F.phys, F.gdpa };
+        VkDeviceContext dc = { F.dev, F.phys, ffx_gdpa };
         ffxCreateContextDescUpscaleVersion ver;
         memset(&ver, 0, sizeof ver);
         ver.header.type = FFX_API_CREATE_CONTEXT_DESC_TYPE_UPSCALE_VERSION;
@@ -259,6 +285,10 @@ extern "C" int vk_ffxup_evaluate(VkCommandBuffer cmd, const vk_dlss_image* color
         if (r != FFX_API_RETURN_OK || !F.ctx) {
             FFX_LOG("context creation failed (%u): FSR 2.2 instead\n", (unsigned)r);
             F.ctx = NULL; F.failed = 1; return 0;
+        }
+        if (F.lost) {
+            FFX_LOG("%u of AMD's %u pipelines are missing: FSR 2.2 instead\n", F.lost, F.made + F.lost);
+            ffx_release(); F.failed = 1; return 0;
         }
         F.sizes = sizes; F.rw = mw; F.rh = mh; F.dw = out->w; F.dh = out->h;
         ffxQueryGetProviderVersion pv;

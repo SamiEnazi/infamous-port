@@ -58,6 +58,7 @@ int main(int argc, char** argv)
         wf(0x00922FA0 + 0x17E0, rndf(0.001f, 2));
         w3(0x00922FA0 + 0x1A50, 0, 1, 1, 1);
         wf(0x00569280, 1);                                       /* the HUD as solid as on the disc */
+        wf(0x0071FF68, 0);                                       /* and nothing taken from the small map (hud_places.h) */
         s_scale = rndf(0.2f, 3); s_angle = rndf(-3.2f, 3.2f);
         w32(map + 0x14, which); w32(which + 12, rnd(3));
         w3(map + 0x2C0, rndf(-3000, 3000), rndf(-3000, 3000), rndf(-900, 900), 1);

@@ -47,6 +47,9 @@ environment variables: on Windows `set NAME=0` in a command window before `"Play
 ## In the menu, too
 
 `PS3RECOMP_DETAIL_DISTANCE` (0.50 to 4.00), `PS3RECOMP_NOTICES` (`on`, `important`, `off`), `PS3_TROPHY_NOTICE`, `PS3_PLAY_TIMER`, `PS3_HUD_OPACITY` (0 to 100).
+On top of these, for one kind of thing or one part of the HUD: `PS3_DETAIL_NEAR`, `PS3_DETAIL_FAR`, `PS3_DETAIL_PEOPLE` (percent, 50 to 400: small things and the finest shapes, buildings,
+people and cars), `PS3_HUD_KARMA_OPACITY`, `PS3_HUD_ENERGY_OPACITY`, `PS3_HUD_MAP_OPACITY` (0 to 100), `PS3_HUD_METER_SIZE`, `PS3_HUD_MAP_SIZE` (50 to 200), and `PS3_HUD_METER_X`, `PS3_HUD_METER_Y`, `PS3_HUD_MAP_X`,
+`PS3_HUD_MAP_Y` (percent of a 16:9 picture to the right and down, from the game's own place).
 
 ## For tests only
 

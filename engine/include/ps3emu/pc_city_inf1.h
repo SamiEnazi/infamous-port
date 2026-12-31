@@ -28,7 +28,7 @@ extern "C" {
 #define CITY1_LATE_GROUP 11u             /* the picture's group and class the city draws at its second mark */
 #define CITY1_LATE_CLASS 57u
 #define CITY1_GLOW_GROUP 3u              /* the picture's own classes with a third colour target: the city has a mark behind them ("glow" in the names) */
-#define PC_CITY1_RADII   EA(0x0078AD84)    /* the seven base radii of the distance switches */
+#define PC_CITY1_RADII   EA(0x0078AD84)    /* the seven base radii of the distance switches; port/detail_distance.cpp may change them */
 
 static inline uint32_t pc_city1_item(uint32_t object, uint32_t bucket, uint32_t pass)       /* pass: 0 the picture, 1 a shadow map */
 {
@@ -71,6 +71,7 @@ const pc_city_host* pc_city_host_table(void);
 /* engine only */
 void     pc_city1_mark_run(uint32_t id);        /* the draw engine's thread, in stream order: the city's place in a pass */
 void     pc_city1_object_changed(uint32_t object);     /* any thread: the game hid one object of a thing */
+void     pc_city1_distances(void);              /* the main thread, between two frames: PC_CITY1_RADII were changed */
 void     pc_city1_lamp_changed(uint32_t thing);          /* any thread: one of a thing's lamps shines more or less than before */
 uint32_t pc_city1_why(uint32_t item);           /* why an item was refused, 0 = it was not */
 uint32_t pc_city1_bucket(uint32_t item);        /* a refused item's class */

@@ -38,7 +38,10 @@
 003FD1B0  address  # behind a jump
 00489440  address  # behind a jump
 005767F0  address  # in the middle of a kilobyte of zeros
-0071FF40  address  # between the program's two segments: the port's own
+0071FEFC  address  # between the program's two segments: the port's own
+0071FF00  address  # the same
+0071FF40  address  # the same
+0071FF60  address  # the same
 0071FF80  address  # the same
 0071FFE0  address  # the same
 0071FFF0  address  # the same

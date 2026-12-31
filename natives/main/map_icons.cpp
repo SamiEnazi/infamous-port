@@ -14,6 +14,7 @@
  *
  * All of it hangs on the clock (1440 to the second), nothing on how often it is asked. */
 #include "game_functions.h"
+#include "hud_places.h"
 #include "math3d.h"
 
 namespace game {
@@ -128,8 +129,9 @@ bool map_icons(ppu_context* c)
     const Vec layerColour = colourAt(layer + 0xD8, one());
     const Addr kinds = load32(load32(layer + 0x14) + 0x100), kindPictures = load32(layer + 0xB0), firstPicture = load32(pictures);
     const Turn mapTurn = turnOf(map.angle);
-    /* the small map goes with the rest of the HUD: the first of the HUD's three opacities, 1 on the disc (port/hud_opacity.cpp) */
-    const float hud = loadFloat(0x00569280);
+    /* the small map goes with the rest of the HUD: the first of the HUD's three opacities, 1 on the disc, less what the player takes away from
+     * the map alone (port/hud_opacity.cpp) */
+    const float hud = loadFloat(0x00569280) * (1.0f - loadFloat(hud::kTaken + 4 * (hud::SMALL_MAP - 1)));
 
     c->gpr[3] = kScratch;
     callFunction(c, func_00362588, 0x0034D10C);

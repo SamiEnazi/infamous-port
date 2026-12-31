@@ -19,7 +19,6 @@ unsigned long long s_clock = 5000000;
 ppu_hook_fn s_end;
 #define CHECK(c) do { if (!(c)) { printf("FAIL line %d: %s\n", __LINE__, #c); s_fail++; } } while (0)
 constexpr uint32_t LIST = 0x91A450, OURS = 0x71FF40, FOUND = 0x915000, DRAWS = 0x8E3880, NODES_AT = 0xA00000;
-float number(uint32_t a) { const uint32_t v = vm_read32(a); float f; memcpy(&f, &v, 4); return f; }
 /* 0x335150: what the camera's step makes of the list; with it, does it hang together both ways? */
 double product()
 {
@@ -55,8 +54,10 @@ void frame(double commands = 0.1, double found = 0.1, unsigned long long us = 16
 bool near_to(double a, double b) { return fabs(a - b) < 1e-5; }
 }   /* namespace */
 
+int s_told;
 extern "C" {
 unsigned long long ps3_qpc_us(void) { return s_clock; }
+void pc_city1_distances(void) { s_told++; }
 int ppu_hook_exists(uint32_t) { return 1; }
 int ppu_hook_set(uint32_t a, ppu_hook_fn f) { CHECK(a == 0x1167C8); s_end = f; return 1; }
 ppu_hook_fn ppu_hook_get(uint32_t) { return nullptr; }
@@ -67,6 +68,8 @@ int main()
 {
     g_mem = (uint8_t*)calloc(1, 0x1000000);
     vm_write32(DRAWS + 0x64, 0x3000000); vm_write32(DRAWS + 0x68, 0x3500000);
+    const float steps[7] = { 400, 750, 1500, 3500, 6000, 12000, 1000000 };
+    for (int i = 0; i < 7; i++) put(0x78AD84 + 4 * i, steps[i]);
     detail_distance_init();
     CHECK(ps3_setting_applier("PS3RECOMP_DETAIL_DISTANCE") != nullptr && s_end);
     const auto wish = [](const char* v) { CHECK(ps3_setting_apply("PS3RECOMP_DETAIL_DISTANCE", v) == 1); };
@@ -115,6 +118,26 @@ int main()
     /* below 100 % nothing is held back, however full */
     wish("0.50"); for (int i = 0; i < 100; i++) frame(0.95, 0.95); CHECK(near_to(product(), 0.5));
     wish("1.00"); frame(0.95); CHECK(product() == 1.0 && !vm_read32(LIST));
+    /* a wish for a kind of thing: when the slider rests, once, in order; the people's own table is the program's */
+    const auto kind = [](const char* n, const char* v) { CHECK(ps3_setting_apply(n, v) == 1); };
+    const auto far_ = [](int i) { return number(0x78AD84 + 4 * i); };
+    const auto rest = [] { for (int i = 0; i < 20; i++) frame(); };
+    rest(); CHECK(!s_told && !vm_read32(0x71FEFC));
+    kind("PS3_DETAIL_NEAR", "150"); frame(); kind("PS3_DETAIL_NEAR", "200"); for (int i = 0; i < 10; i++) frame();
+    CHECK(!s_told && far_(0) == 400); rest();
+    CHECK(s_told == 1 && far_(0) == 800 && far_(1) == 1500 && far_(2) == 3000 && far_(3) == 7000 && far_(4) == 7000 && far_(5) == 12000 && far_(6) == 1000000);
+    CHECK(number(0x71FEFC) == 1 && !vm_read32(0x71FF00)); for (int i = 0; i < 7; i++) CHECK(number(0x71FF04 + 4 * i) == steps[i]);
+    CHECK(product() == 1.0);
+    for (int i = 0; i < 60; i++) frame(0.7); CHECK(near_to(product(), 0.5));                   /* full: the kind that reaches so far is back at the game's */
+    for (int i = 0; i < 60 * 26; i++) frame(0.3); CHECK(product() == 1.0 && !vm_read32(LIST));
+    kind("PS3_DETAIL_FAR", "50"); kind("PS3_DETAIL_NEAR", "100"); rest(); CHECK(s_told == 2 && far_(3) == 3500 && far_(4) == 3500 && far_(5) == 6000);
+    kind("PS3_DETAIL_FAR", ""); kind("PS3_DETAIL_PEOPLE", "250"); rest(); CHECK(s_told == 3 && far_(4) == 6000 && number(0x71FEFC) == 2.5f);
+    kind("PS3_DETAIL_PEOPLE", "75"); rest(); CHECK(s_told == 3 && number(0x71FEFC) == 0.75f);
+    kind("PS3_DETAIL_PEOPLE", "9999"); rest(); CHECK(number(0x71FEFC) == 4.0f);
+    wish("2.00"); rest(); CHECK(number(0x71FEFC) == 2.0f); wish("1.00"); rest(); CHECK(number(0x71FEFC) == 4.0f);       /* 400 % is the most of all together */
+    kind("PS3_DETAIL_PEOPLE", "x"); rest(); CHECK(s_told == 3); for (int i = 0; i < 9; i++) CHECK(!vm_read32(0x71FEFC + 4 * i));
+    for (int i = 0; i < 7; i++) CHECK(far_(i) == steps[i]);
+    g_writes = 0; rest(); CHECK(!g_writes || product() == 1.0);
     const int before = s_bodies; frame(); CHECK(s_bodies == before + 1);
 
     printf(s_fail ? "%d FAILED\n" : "detail distance: all right\n", s_fail);

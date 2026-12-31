@@ -256,7 +256,7 @@ static int fsr2_pipeline(int pass)
                    .module = m, .pName = "main" }, .layout = F2.pl[pass] };
     const VkResult pr = qvkCreateComputePipelines(P.dev, P.cache, 1, &cci, NULL, &F2.pipe[pass]);
     qvkDestroyShaderModule(P.dev, m, NULL);
-    if (pr != VK_SUCCESS) { ps3_problem("pipeline", "%s: refused (VkResult %d)", kFsr2Pass[pass].what, (int)pr); return -1; }
+    if (pr != VK_SUCCESS || !F2.pipe[pass]) { ps3_problem("pipeline", "%s: refused (VkResult %d)", kFsr2Pass[pass].what, (int)pr); return -1; }
     PFX_LOG("[up] %s: %u bindings, %u words, %.0f ms\n", kFsr2Pass[pass].what, F2.nrefl[pass], n,
             (double)(clock() - t0) * 1000.0 / (double)CLOCKS_PER_SEC);
     return 0;
@@ -561,7 +561,7 @@ static void fsr2_debug(VkCommandBuffer cmd, int odd, VkImageView in_color)
             .layout = F2D.pl };
         const VkResult r = qvkCreateComputePipelines(P.dev, P.cache, 1, &cci, NULL, &F2D.pipe);
         qvkDestroyShaderModule(P.dev, m, NULL);
-        if (r != VK_SUCCESS || qvkAllocateDescriptorSets(P.dev, &dai, &F2D.set) != VK_SUCCESS) { F2D.mode = 0; return; }
+        if (r != VK_SUCCESS || !F2D.pipe || qvkAllocateDescriptorSets(P.dev, &dai, &F2D.set) != VK_SUCCESS) { F2D.mode = 0; return; }
         PFX_LOG("[up] FSR 2 debug view %d (PS3RECOMP_UP_FSR2_DEBUG)\n", F2D.mode);
     }
     if (F2D.mode <= 0) return;
@@ -709,7 +709,7 @@ static int react_init(void)
     for (uint32_t k = 0; k < MV_SETS; k++) sl[k] = F2R.dsl;
     VkDescriptorSetAllocateInfo dai = { .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO, .descriptorPool = F2R.pool,
                                         .descriptorSetCount = MV_SETS, .pSetLayouts = sl };
-    if (r != VK_SUCCESS || qvkAllocateDescriptorSets(P.dev, &dai, F2R.set) != VK_SUCCESS) {
+    if (r != VK_SUCCESS || !F2R.pipe || qvkAllocateDescriptorSets(P.dev, &dai, F2R.set) != VK_SUCCESS) {
         if (F2R.pipe) qvkDestroyPipeline(P.dev, F2R.pipe, NULL);
         F2R.pipe = VK_NULL_HANDLE; return 0; }
     PFX_LOG("[up] reactive mask: by the stencil 0x%02X %.2f, 0x%02X %.2f, particle layer x %.2f, its light x %.2f, light that comes and goes x %.2f, light up to %.2f "

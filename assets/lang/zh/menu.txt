@@ -2729,5 +2729,47 @@ en: The sign when you earn a trophy. The Trophies page has them all either way.
 zh: 获得奖杯时出现的提示。无论开关，奖杯页面都会列出全部奖杯。
 en: HUD opacity
 zh: HUD 不透明度
-en: Health, energy and the minimap. 100% is as the game has them, 0% hides them.
-zh: 生命、能量和小地图。100% 为游戏原样，0% 则隐藏。
+en: Karma, energy and the minimap. 100% is as the game has them, 0% hides them.
+zh: 善恶值、能量和小地图。100% 为游戏原样，0% 则隐藏。
+en: Karma opacity
+zh: 善恶环不透明度
+en: The ring and your rank's name. On top of the HUD opacity.
+zh: 圆环和你的等级名称。与 HUD 不透明度叠加。
+en: Energy opacity
+zh: 能量不透明度
+en: The ball in the ring and the line beside it. On top of the HUD opacity.
+zh: 圆环中的圆球和旁边的能量条。与 HUD 不透明度叠加。
+en: Karma and energy size
+zh: 善恶环和能量大小
+en: 100% is the game's own size.
+zh: 100% 为游戏原本的大小。
+en: Karma and energy, sideways
+zh: 善恶环和能量：左右
+en: Karma and energy, up and down
+zh: 善恶环和能量：上下
+en: 0% is the game's own place.
+zh: 0% 为游戏原本的位置。
+en: Minimap opacity
+zh: 小地图不透明度
+en: The small map and its icons. On top of the HUD opacity.
+zh: 小地图和上面的图标。与 HUD 不透明度叠加。
+en: Minimap size
+zh: 小地图大小
+en: Minimap, sideways
+zh: 小地图：左右
+en: Minimap, up and down
+zh: 小地图：上下
+en: HUD parts
+zh: HUD 各部分
+en: Distance: small things
+zh: 距离：小物体
+en: Small things on the streets, and the finest shapes of large ones. On top of the detail distance.
+zh: 街上的小物体，以及大物体最精细的外形。与细节距离叠加。
+en: Distance: buildings
+zh: 距离：建筑
+en: Buildings and other large things. On top of the detail distance.
+zh: 建筑和其他大物体。与细节距离叠加。
+en: Distance: people and cars
+zh: 距离：行人和车辆
+en: People, cars and things that can be moved. On top of the detail distance.
+zh: 行人、车辆和可以移动的物体。与细节距离叠加。

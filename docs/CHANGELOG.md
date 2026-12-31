@@ -1,5 +1,24 @@
 # What is new
 
+## v0.1.6: the HUD and the distances, each part on its own
+
+**HUD (F2 > Interface)**
+- **Karma, energy and the minimap each have an opacity of their own**, from solid to gone, on top of the HUD opacity.
+- **Karma with energy, and the minimap, can be made smaller or larger (50 to 200 %) and moved** to another place on the screen. That works on every shape of screen, from 4:3 to 32:9.
+- On 4:3 and 16:10 screens with the HUD in the middle, the dark ink behind the minimap went to the lower edge by itself. It stays behind the minimap now.
+
+**Distances (F2 > World)**
+- **Small things, buildings, and people with cars each have a distance of their own**, 50 to 400 %, on top of the detail distance. Lower ones help a slow PC, higher ones show more far away.
+- All of it changes while you play. After a change the city needs about a second until every building follows.
+- What they do not reach: where people and cars appear and vanish, parts of the city that are not loaded yet, and the skyline.
+
+**The menu**
+- **The game stood still for a moment when the menu closed after a change**, 0.2 to 1.3 seconds with the port on a hard disk: it waited until the settings were on the disk. They are written beside it now.
+
+**Intel graphics in processors**
+- **The game ended as soon as an upscaler or DLAA was chosen** on a laptop with UHD Graphics 620. Intel's driver had not made one of the programs of AMD's FSR 3.1, and AMD's library used it all the
+  same. The port looks for that now, and takes FSR 2.2 when one is missing. Everywhere else FSR 3.1 stays what it was, and FSR 4 on the AMD cards that have it.
+
 ## v0.1.5: 0.1.4 was slower on fast graphics cards
 
 **Speed**

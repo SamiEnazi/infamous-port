@@ -5,6 +5,7 @@
  * A node's methods are called directly where they are the usual ones; a class with a method of its own keeps that. */
 #include "frame_time.h"
 #include "game_functions.h"
+#include "hud_places.h"
 #include "pose_rate.h"
 #include "scene_nodes.h"
 #include "ps3emu/mover_lines.h"
@@ -347,7 +348,7 @@ PC_INLINE void objectDraw(ppu_context* c, Addr self, Addr view)
     for (Addr child = load32(self + 0x110); child; child = load32(child + 0x20)) {
         if (LIKELY(classNumber(c, child) - 113u > 2u) || !shown(child)) continue;
         /* (0031BBC8) how bright: all lamps' share, times the animation's value for its joint */
-        float bright = load8(self + 0x2B8) ? loadFloat(0x00569280 + 4 * load32(0x007D5F80 + 0x10C)) : loadFloat(0x0076BB90);
+        float bright = load8(self + 0x2B8) ? loadFloat(0x00569280 + 4 * load32(0x007D5F80 + 0x10C)) * hud::share(self) : loadFloat(0x0076BB90);      /* (a text of the HUD is such a lamp, too) */
         const Addr joints = load32(self + 0x14) + 0x1F0;         /* {joint, number of the value}, how many */
         for (int32_t k = 0, n = (int32_t)load32(joints + 4); k < n; k++) {
             const Addr one = load32(joints) + 8 * (Addr)k;

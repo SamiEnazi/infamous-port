@@ -233,7 +233,7 @@ static struct {
     double later_hz;                /* what can wait, times a second; 0: in every frame */
     double guard_hz, guard_at; float guard_chunks, guard_things;                                /* what the guards still have to do */
     /* the camera, as the walk's distance tests see it */
-    float eye[3], reach[7], height, detail; uint32_t switches[4]; double travel; int have_eye;
+    float eye[3], reach[7], step[7], height, detail; uint32_t switches[4]; double travel; int have_eye;
     /* the sun */
     float a[3], b[3]; int have_sun; uint32_t sun_at;
     /* events of any thread */
@@ -842,10 +842,14 @@ static void camera(uint32_t view)
     const float eye[3] = { gf(v + V_EYE), gf(v + V_EYE + 4u), gf(v + V_EYE + 8u) }, detail = gf(v + V_DETAIL);
     const float d[3] = { eye[0] - S.eye[0], eye[1] - S.eye[1], eye[2] - S.eye[2] };
     double by = S.have_eye ? sqrtf(dot3(d, d)) + 12000.f * fabsf(detail - S.detail) : 1e9;                 /* 12000: the last distance but one; behind the last is nothing */
+    for (int i = 0; i < 7; i++) {                       /* the steps themselves, when the player moves them (port/detail_distance.cpp) */
+        const float step = gf(DISTANCES + 4u * (uint32_t)i);
+        if (step != S.step[i]) { S.step[i] = step; by = 1e9; }
+    }
     if (!(by < 1e9)) by = BUCKET * BUCKETS;
     S.travel += by; S.have_eye = 1; S.detail = detail; S.height = gf(HEIGHT_COUNTS);
     memcpy(S.eye, eye, sizeof eye);
-    for (int i = 0; i < 7; i++) S.reach[i] = gf(DISTANCES + 4u * (uint32_t)i) * detail;
+    for (int i = 0; i < 7; i++) S.reach[i] = S.step[i] * detail;
     uint32_t sw[4];
     for (int i = 0; i < 4; i++) sw[i] = g32(SWITCHES + 12u - 4u * (uint32_t)i);
     if (memcmp(sw, S.switches, sizeof sw)) {
