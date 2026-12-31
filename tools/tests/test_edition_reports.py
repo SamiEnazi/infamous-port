@@ -118,6 +118,37 @@ def reports():
             continue
 
 
+class Changed(unittest.TestCase):
+    """The American program's own list with one function in it that is another one: no program and no report is needed for that"""
+
+    def fitted(self, function, call=None):
+        """call: the function's call of this one goes to another function, too"""
+        with open(ed.SHAPE, "rb") as f:
+            s = json.loads(zlib.decompress(f.read()))
+        i = ed._sums(s["starts"]).index(function)
+        s["hash"] = s["hash"][:10 * i] + "0123456789" + s["hash"][10 * i + 10:]
+        if call:
+            first, to = sum(s["refs"][:i]), ed._sums(s["to"])
+            to[to.index(call, first, first + s["refs"][i])] = function
+            s["to"] = ed._steps(to)
+        s["program"] = "0" * 64
+        return i, fit(zlib.compress(json.dumps(s).encode()), "NPUA80480")
+
+    def test_who_calls_is_found_in_a_changed_function(self):
+        """The plane beside which cars appear: the pictures of another shape than 16:9 hang on it"""
+        for back in ed.SAME_CALLS:
+            with self.subTest(back="%08X" % back):
+                us = ed.shape()
+                function = us.starts[us.around(back)]
+                i, e = self.fitted(function)
+                self.assertIn(i, e.m.changed)
+                self.assertEqual((e.where(back), e.lost, [x[0] for x in e.off]), (back, set(), []))
+                called = next(a for n, a in us.functions[i][3] if n == (back - function) // 4 - 1)
+                i, e = self.fitted(function, called)                 # it does not make the same calls any more: nobody knows which one is meant
+                self.assertIn(i, e.m.changed)
+                self.assertEqual((e.where(back), [x[0] for x in e.off]), (None, ["shape"]))
+
+
 class Reports(unittest.TestCase):
     def test_every_program_that_was_reported(self):
         seen = 0

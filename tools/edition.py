@@ -710,6 +710,12 @@ LANGUAGE = {1: ("english", "English"), 2: ("french", "French"), 3: ("spanish", "
 # Where the only call of a function returns to, and that function. The one that calls may be another one here: the call is found all the same.
 ONLY_CALLS = {0x00192E30: 0x00078AA0}
 
+# Where a call returns to in a function of which the port uses nothing else: it asks only who calls. That function may be another one here, too: its
+# calls say which one is meant, when they are the same ones in the same order.
+#   002F5964   the angle of the plane beside which cars appear and vanish (port/wide_view.cpp). In the PlayStation Store's program that function has the
+#              same length and the same ten calls, and works the angle out in the same way, but something else in it was changed
+SAME_CALLS = (0x002F5964,)
+
 # What the port only wraps: its function does something of its own, and the game's own one runs inside it as it is. So that one has to be the
 # same function, but a number or a variable that it reads may be another one: what the port itself reads there is asked for by its own address.
 # (The port cannot do without these: a copy is not refused for a number that only the game's own code reads)
@@ -976,6 +982,20 @@ class Edition:
             if to and len(here) == 1:
                 self.sites[back] = here[0] + 4
 
+    def _same_calls(self):
+        """{American address where a call returns to: the same here}, if the function at this place makes all the same calls"""
+        us, m = self.us, self.m
+        for back in SAME_CALLS:
+            i = us.around(back)
+            j = m.good.get(i, m.changed.get(i))
+            if j is None:
+                continue
+            old, new = us.functions[i], m.new[j]
+            calls, here = ([(n, a) for n, a in f[3] if p.lo <= a < p.code_end] for f, p in ((old, us), (new, self.p)))
+            which = [n for n, _ in calls].index((back - old[0]) // 4 - 1)
+            if [m.called(a) for _, a in calls] == [a for _, a in here]:
+                self.sites[back] = new[0] + 4 * here[which][0] + 4
+
     def _spu(self):
         """The SPU programs keep their American names, by content: natives/spu and the title file speak of them by name."""
         new = spu_parts(self.p)
@@ -1029,6 +1049,7 @@ class Edition:
                     elif a and self.address_in(path, a):
                         self.used[a].add(path)
         self._only_calls()
+        self._same_calls()
         code = {a for a in self.used if us.lo <= a < us.code_end}
         self.lost = {a for a in self.used if self.where(a) is None or a in code and a not in self.sites and not self.hooked(a)}
         self._proof(differences({f: text for f, text in texts.items() if not f.startswith("natives/spu/")}))
