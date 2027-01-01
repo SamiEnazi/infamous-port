@@ -15,6 +15,28 @@ function ConvertTo-Version([string]$Name) {
     [version]($n[0..3] -join ".")
 }
 
+# The version whose game is in that folder. An update that was cut off has named the new one in port-version.txt already, and the game is still the old
+# one or half of it, until the update goes on or is taken back (update_port.ps1, going.txt: "v0.1.0 to v0.2.0: in place")
+function Read-InstalledVersion([string]$Root) {
+    try { if ([IO.File]::ReadAllText("$Root\work\update\before\going.txt") -match '^(v\S+) to ') { return $Matches[1] } } catch {}
+    Read-PortVersion $Root
+}
+
+# A new zip was unpacked into a folder of its own, but the port is on this PC already, with the player's copy of the game: where? "" = nowhere, or
+# there is none that an update could change. $Data\installed.txt: the folder whose game was started last (tools\start_game.ps1). Versions before 0.1.7
+# did not write that; the first line of their log names the folder, too. (The window looks in the same way: tools\installer\main.cpp)
+function Find-Installed([string]$Root, [string]$Data) {
+    $names = @(try { [IO.File]::ReadAllLines("$Data\installed.txt")[0] } catch {}
+               try { if ([IO.File]::ReadAllLines("$Data\logs\start.log")[0] -match '^\S+ (.+), Windows \d') { $Matches[1] } } catch {})
+    foreach ($n in $names) {
+        $n = ([string]$n).Trim().TrimEnd('\')
+        if (-not $n -or $n -eq $Root.TrimEnd('\')) { continue }
+        if ((Read-PortVersion $n) -and -not [IO.Directory]::Exists("$n\recompdata") -and -not (Test-Path -LiteralPath "$n\.git") -and
+            ([IO.File]::Exists("$n\work\port\build\InfamousRecomp.exe") -or [IO.File]::Exists("$n\work\update\before\going.txt")) -and [IO.File]::Exists("$n\game\disc\PS3_GAME\PARAM.SFO")) { return $n }
+    }
+    ""
+}
+
 # Who sees to new versions in this folder: "" = these scripts, else "recomplauncher", "git", or "none" (no release's zip)
 function Get-UpdatesBy([string]$Root) {
     if ($env:RECOMPLAUNCHER -eq "1" -or $env:RECOMPLAUNCHER_DATA -or [IO.Directory]::Exists((Join-Path $Root "recompdata"))) { return "recomplauncher" }

@@ -1,6 +1,8 @@
 """An update: the newest release goes over this folder, and the game is built again from what is here already. Windows: tools/update_port.ps1
 
     python3 -I tools/update_port.py [--console]     tools/install_gui.sh --update and F2 > Updates start it. --console: for a terminal
+                                     --into <folder>  this folder is a zip that was just unpacked, and the port is in that one already: it gets
+                                                    this version, and keeps its copy of the game. Nothing is downloaded
                                      --undo         takes back an update that was cut off. tools/start_linux.py does that before it plays
 
 It says what tools/recomplauncher.py says ("progress <0..1> <text>" and plain lines) and ends with one of recomplauncher.json's "exit_codes".
@@ -316,6 +318,33 @@ def get_new_version(p, check):
     return True
 
 
+def copy_this_version(p, check):
+    """The version in this folder into the other one's work/update/new, or False: that one is as new. A copy, because what is there is moved into its
+    place afterwards. Only what a zip has: the player may have put the game beside it"""
+    here = os.path.dirname(HERE)
+    mine, theirs = check.port_version(here), check.port_version(p.root)
+    if not mine:
+        raise Stop("This folder does not say which version it is (port-version.txt). Unpack the whole zip again.", 70)
+    if check.number(mine) <= check.number(theirs):
+        return False
+    lines.say(f"{mine} from {here} over {theirs} in {p.root}")
+    lines.progress(0, "Copying the new version into your folder")
+    names = [n for n in os.listdir(here) if n in ("assets", "counts", "docs", "engine", "natives", "port", "ready", "titles", "tools")
+             or n != "config.local.json" and os.path.isfile(os.path.join(here, n)) and (n in ("LICENSE", "setup.sh", "Install inFAMOUS", "Play inFAMOUS") or n.endswith((".md", ".txt", ".json")))]
+    files = [f for n in names for f in ([n] if os.path.isfile(os.path.join(here, n)) else (os.path.join(n, f) for f in under(os.path.join(here, n))))]
+    size = sum(os.path.getsize(os.path.join(here, f)) for f in files)
+    if shutil.disk_usage(p.root).free < 3 * size + (500 << 20):
+        raise Stop(f"There is not enough room on the drive for the update: {(3 * size >> 20) + 500} MB.", 73)
+    shutil.rmtree(p.new, True)
+    for f in files:
+        to = os.path.join(p.new, f)
+        os.makedirs(os.path.dirname(to), exist_ok=True)
+        shutil.copyfile(os.path.join(here, f), to)
+        shutil.copymode(os.path.join(here, f), to)
+    lines.progress(0.10, "Copying the new version into your folder")
+    return True
+
+
 def keep_player_files(start_linux):
     """The saves and settings are not touched by an update. The copy is for a new version that would do something wrong with them"""
     settings, data, _ = start_linux.home_folders()
@@ -392,7 +421,33 @@ def install(p, source, check, start_linux):
     lines.progress(1, f"Ready to play: {now}")
 
 
-def update(p, source):
+def cut_from(root):
+    """What an update that was cut off began with, "" when none was: until it goes on or is taken back, port-version.txt may name the new version
+    already, and the game is the old one or half of it (going.txt: "v0.1.0 to v0.2.0: in place")"""
+    try:
+        m = re.match(r"(v\S+) to ", read(Folder(root).going))
+    except (OSError, ValueError):
+        return ""
+    return m[1] if m else ""
+
+
+def find_installed(start_linux, check):
+    """The folder the port is in already, for a new zip that was unpacked somewhere else: the one the desktop's menu starts (tools/setup_linux.py,
+    menu_entry; every version made that). "" = there is none, or none that an update could change"""
+    try:
+        entry = read(os.path.join(os.path.dirname(start_linux.home_folders()[1]), "applications", "infamous-port.desktop"))
+    except (OSError, ValueError):
+        return ""
+    exe = re.search(r'^Exec="(.*)"$', entry, re.M)
+    root = os.path.dirname(os.path.dirname(re.sub(r"\\(.)", r"\1", exe[1].replace("%%", "%").replace("\\\\", "\\")))) if exe else ""
+    if not root or os.path.realpath(root) == os.path.realpath(os.path.dirname(HERE)) or check.updates_by(root):
+        return ""
+    cut = cut_from(root)
+    there = (cut or os.path.isfile(os.path.join(root, "work", "port", "build", "InfamousRecomp"))) and os.path.isfile(os.path.join(root, "game", "disc", "PS3_GAME", "PARAM.SFO"))
+    return root if there and check.number(cut or check.port_version(root)) < (check.number(check.port_version(os.path.dirname(HERE))) or ()) else ""
+
+
+def update(p, source, into=False):
     sys.path.insert(0, HERE)                # (all of it now: these files are about to be replaced)
     import start_linux
     import update_check as check
@@ -417,7 +472,7 @@ def update(p, source):
         game.close()                        # (not kept: the build makes the shaders with tools/start_linux.py, which wants it)
         if source:
             return install(p, os.path.realpath(source), check, start_linux)
-        if not get_new_version(p, check):
+        if not (copy_this_version if into else get_new_version)(p, check):
             return lines.progress(1, f"This is the newest version already: {check.port_version(p.root)}")
     finally:
         lock.close()
@@ -435,10 +490,20 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--root", default=os.path.dirname(HERE))
     ap.add_argument("--from", dest="source", default="")
+    ap.add_argument("--into", default="")
+    ap.add_argument("--find", action="store_true", help="says where the port is in already: for tools/install_gui.sh and tools/setup.sh")
     ap.add_argument("--undo", action="store_true")
     ap.add_argument("--console", action="store_true")
     a = ap.parse_args()
-    p = Folder(a.root)
+    for s in sys.stdout, sys.stderr:        # (a folder's name can have letters that the system's own encoding does not know; whoever reads this takes it for UTF-8)
+        s.reconfigure(encoding="utf-8", errors="replace")
+    if a.find:
+        sys.path.insert(0, HERE)
+        import start_linux
+        import update_check as check
+        sys.stdout.buffer.write(os.fsencode(find_installed(start_linux, check)) + b"\n")       # (the name as the system has it, whatever language this runs in)
+        return 0
+    p = Folder(a.into or a.root)
     if a.undo:
         return take_back(p)
     if not a.source and os.path.isfile(p.going):
@@ -453,7 +518,7 @@ def main():
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, stop)     # the window's "Stop": the way back begins at once
     try:
-        update(p, a.source)
+        update(p, a.source, bool(a.into))
         code = 0
     except (Stop, OSError, KeyboardInterrupt, zipfile.BadZipFile) as e:
         code, why = code_of(e), str(e) or "It was stopped."

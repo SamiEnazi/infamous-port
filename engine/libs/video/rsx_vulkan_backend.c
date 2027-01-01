@@ -17444,9 +17444,10 @@ static int vk_esc_quits(void)
  *           turning when the hidden cursor would reach the window's edge. */
 #define VK_LNX_INPUT 1
 #include "../input/pad_remap.h"   /* prm_sdl_scan_mac, prm_mouse_from_sdl */
-extern volatile uint32_t g_pad_host_keys[4];
 extern volatile int32_t  g_pad_mouse_dx, g_pad_mouse_dy, g_pad_mouse_wheel;
-extern volatile uint32_t g_pad_mouse_buttons;
+void ps3_pad_host_key(unsigned k, int down);          /* cellPad.c: keys and buttons, no tap of which is lost */
+void ps3_pad_host_button(uint32_t bits, int down);
+void ps3_pad_host_keys_release(void);
 int cellPad_host_overlay_open(void);
 int ps3_pad_kbm_on(void);
 int ps3_pad_kbm_test(void);
@@ -17466,7 +17467,7 @@ static int vk_lnx_mac_key(int sc)
 }
 static void vk_lnx_keys_release(void)
 {
-    for (int i = 0; i < 4; i++) __atomic_store_n(&g_pad_host_keys[i], 0u, __ATOMIC_RELAXED);
+    ps3_pad_host_keys_release();
 }
 static int vk_lnx_mouse_counts(void)
 {
@@ -17480,12 +17481,11 @@ static int vk_lnx_input(const SDL_Event* e)
     case SDL_EVENT_KEY_UP: {
         const int k = vk_lnx_mac_key((int)e->key.scancode);
         if (k >= 0 && k < 128) {
-            const uint32_t bit = 1u << (k & 31);
             if (e->type == SDL_EVENT_KEY_UP)
-                __atomic_and_fetch(&g_pad_host_keys[k >> 5], ~bit, __ATOMIC_RELAXED);
+                ps3_pad_host_key((unsigned)k, 0);
             /* (a repeat sets nothing: a key held since a menu was open stays the menu's) */
             else if (!e->key.repeat && ps3_pad_kbm_on() && !cellPad_host_overlay_open())
-                __atomic_or_fetch(&g_pad_host_keys[k >> 5], bit, __ATOMIC_RELAXED);
+                ps3_pad_host_key((unsigned)k, 1);
         }
         return 0;                            /* Esc and F9 still reach the pump's branches */
     }
@@ -17502,10 +17502,10 @@ static int vk_lnx_input(const SDL_Event* e)
         return 1;
     case SDL_EVENT_MOUSE_BUTTON_DOWN:
         if (!cellPad_host_window_event(1) && vk_lnx_mouse_counts())
-            __atomic_or_fetch(&g_pad_mouse_buttons, prm_mouse_from_sdl(e->button.button), __ATOMIC_RELAXED);
+            ps3_pad_host_button(prm_mouse_from_sdl(e->button.button), 1);
         return 1;
     case SDL_EVENT_MOUSE_BUTTON_UP:
-        __atomic_and_fetch(&g_pad_mouse_buttons, ~prm_mouse_from_sdl(e->button.button), __ATOMIC_RELAXED);
+        ps3_pad_host_button(prm_mouse_from_sdl(e->button.button), 0);
         return 1;
     case SDL_EVENT_MOUSE_WHEEL:
         /* whole notches, as SDL2 gave them: SDL3's fractions of a notch (smooth wheels) add up first */

@@ -20,7 +20,8 @@
  * portrait) stay in their place and are drawn without that edge.
  *
  * The meter in the upper left corner is one part of the HUD, with all that hangs on it, and what lives in the lower right corner is another,
- * the small map. The title says it of most pieces (THUD_METER, THUD_MAP), of the others their corner does. The player may have each of them smaller, larger or elsewhere (rsx_draw_engine.c, eng_hp_*), also at 16:9, where
+ * the small map. The title says it of every piece of the meter (THUD_METER) and of the map (THUD_MAP), of texts and of the map's ink their corner does.
+ * What is as good as half the screen high and stands across its middle is a card (the one at a mission's end), no corner's piece, and the texts on it are its own. The player may have each of them smaller, larger or elsewhere (rsx_draw_engine.c, eng_hp_*), also at 16:9, where
  * nothing goes to a side: s_wp.part says of the draw asked about last which of the two it belongs to.
  *
  * PS3RECOMP_WIDE_PAGES=0: without the pages and all that is said of them; the boxes alone decide. */
@@ -47,6 +48,7 @@ static struct {
     float box[WP_BOXES][4]; u16 id[WP_BOXES]; u8 corner[WP_BOXES], in[WP_BOXES]; u32 n;     /* this frame's; in: corner + 1 */
     struct { float box[4]; u32 seen; int on; } group[4];                                    /* bit 0: right or upper, bit 1: the half across that */
     struct { float box[4]; u32 seen; } text[8];
+    struct { float box[4]; u32 until; } card;                                               /* the last one drawn, and the frame up to which it counts */
     wp_piece piece[THUD_ID_MASK + 1u];    /* by the title's number */
 } s_wp;
 static int s_wp_pages = 1, s_wp_log;
@@ -178,6 +180,10 @@ static int wp_side(wp_piece* p, const float* b, u32 id, int wide)
     if (s_wp.closed) return p->end && wp_within(b, p->box, 0.15f, 0.15f) ? (e ? 1 : -1) : 0;
     /* how near to the middle: a long line of energy ends past it, in small pieces; words that begin at the side are something else */
     const int bead = wp_small(b), middle = inner < (p->end ? (bead && s_wp_pages ? -0.6f : -0.25f) : hi - lo < 0.2f ? -0.05f : 0.1f);
+    if (s_wp_pages && wp_inside(b) && b[2] < -0.1f && b[3] > 0.1f) {        /* a card: its texts come with it */
+        memcpy(s_wp.card.box, b, sizeof s_wp.card.box); s_wp.card.until = s_wp.frame + 1u;
+        p->end = 0; return 0;
+    }
     /* in a tall picture what stands in the middle of a line (words, a hint) is no corner's */
     const float up = b[2] + b[3] > 0.0f ? b[2] : -b[3], high = b[2] + b[3] > 0.0f ? b[3] : -b[2];     /* (a wide one that lies in the very corner, too) */
     const int first = !middle && outer > 0.75f && (inner > (wp_inside(b) ? 0.3f : 0.1f) || (s_wp_pages && wide && inner > 0.1f && up > 0.3f && high > 0.75f)) && (wide || b[0] > 0.0f || b[1] < 0.0f);
@@ -194,7 +200,7 @@ static int wp_text(const float* b, int wide)
 {
     if (b[1] - b[0] > 0.6f || b[3] - b[2] > 0.25f) return -1;
     const u32 c = wp_corner(b, wide);
-    if (!s_wp.group[c].on) return -1;
+    if (!s_wp.group[c].on || (s_wp.card.until && s_wp.frame <= s_wp.card.until && wp_within(b, s_wp.card.box, 0.02f, 0.02f))) return -1;
     u32 k = 8u, old = 0u;
     for (u32 i = 0; i < 8u && k == 8u; i++) {
         if (s_wp.text[i].seen && wp_within(b, s_wp.text[i].box, 0.01f, 0.01f) && s_wp.clock - s_wp.text[i].seen <= WP_KEEP) k = i;
@@ -256,7 +262,7 @@ static int wp_place(const wp_draw* d, int* move)
             if (to - from >= 1.0f && !(word & THUD_WHOLE)) return d->layer;      /* half the screen and more: moved, it would leave a hole */
             *move = hi ? THUD_MOVE_MAX : -THUD_MOVE_MAX;
             const int part = wp_part_behind(cb, wide);
-            if (part >= 0) { s_wp.part = part; *move = hi ? reach : -reach; }     /* it goes where its group goes */
+            if (part >= 0) { if (part) s_wp.part = part; *move = hi ? reach : -reach; }     /* it goes where its group goes */
             return WP_PIN;
         }
         if (d->ui && !told) return WP_CUT;
@@ -264,7 +270,7 @@ static int wp_place(const wp_draw* d, int* move)
     if (asks && reach) {
         const int side = wp_side(p, cb, id, wide);
         *move = side * reach;
-        if (side && p->end && s_wp.part < 0) s_wp.part = wp_part(p->end - 1u, wide);
+        if (side && p->end && s_wp.part < 0 && wp_part(p->end - 1u, wide) == 1) s_wp.part = 1;     /* (of the meter's own the title has said it) */
     }
     else if (!told && s_wp_pages) {
         if (d->shape == 1) return WP_CAMERA;                         /* the world's own: smoke, sparks. Its places are the whole picture's */

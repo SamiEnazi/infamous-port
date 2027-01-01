@@ -252,6 +252,10 @@ try {
         try { [IO.File]::Open($gameLog, "Open", "ReadWrite", "None").Close() }
         catch [IO.IOException] { Stop-Start "The game is running already. (Or another program holds $gameLog open.)" -Code 69 }
     }
+    # Which folder the port is in, for a newer one that is unpacked somewhere else (tools\update_lib.ps1, Find-Installed). Older versions only said it in
+    # the log that begins anew here
+    $whereFile = Join-Path $data "installed.txt"
+    if (-not [IO.File]::Exists($whereFile)) { try { if ([IO.File]::ReadAllLines((Join-Path $logs "start.log"))[0] -match '^\S+ (.+), Windows \d') { [IO.File]::WriteAllText($whereFile, $Matches[1]) } } catch {} }
     $script:log = New-Object IO.StreamWriter((Join-Path $logs "start.log"), $false, (New-Object Text.UTF8Encoding $false))
     $script:log.AutoFlush = $true
     Write-Log "$(Get-Date -Format s) $root, Windows $([Environment]::OSVersion.Version), PowerShell $($PSVersionTable.PSVersion), $([Environment]::ProcessorCount) processors"
@@ -263,6 +267,7 @@ try {
         try { $config = [IO.File]::ReadAllText($cfgFile) | ConvertFrom-Json } catch { Say "This file is not valid JSON, so nothing in it counts: $cfgFile ($($_.Exception.Message.Split("`r`n")[0]))" }      # (the game needs none of it)
     }
     [void](Test-GameFiles $title)
+    try { [IO.File]::WriteAllText($whereFile, $root) } catch {}
     $exe = Get-Item -LiteralPath (Join-Path $root "work\port\build\InfamousRecomp.exe")
     Write-Log "$($exe.Name) $($exe.Length) bytes, $($exe.LastWriteTime.ToString('s')); $(try { [IO.File]::ReadAllLines((Join-Path $root 'port-version.txt'))[0] } catch { 'no port-version.txt' })"
 

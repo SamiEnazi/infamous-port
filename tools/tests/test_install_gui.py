@@ -100,7 +100,7 @@ class Windows(Case):
         for f, text in {"setup.sh": SETUP, "play.sh": '#!/usr/bin/env bash\necho "play $*" >>"$T/calls"', "setup_linux.py": log + there.format("current"),
                         "steam_shortcut.py": log + "log('steam', *sys.argv[1:])\nif sys.argv[1] == 'users':\n    print('11\\tone\\n22\\ttwo')\nelse:\n"
                                              "    print('Added.' if '--close-steam' in sys.argv else 'Steam is running.')\n    sys.exit(0 if '--close-steam' in sys.argv else 3)\n",
-                        "update_port.py": log + "log('update')\nprint('progress 0.5 Half', flush=True)\n"}.items():
+                        "update_port.py": log + "if '--find' in sys.argv:\n    sys.exit()\nlog('update')\nprint('progress 0.5 Half', flush=True)\n"}.items():
             self.put(f"{os.path.basename(self.port)}/tools/{f}", text)
         shutil.copy(os.path.join(TOOLS, "install_gui.sh"), os.path.join(self.port, "tools"))
 
@@ -168,6 +168,19 @@ class Windows(Case):
         self.assertNotEqual(subprocess.run([BASH, "-c", f"kill -0 {child}"], capture_output=True).returncode, 0)
         self.assertEqual(cancel("1"), (0, [self.BUILD]))
         self.assertEqual(len(self.windows("progress")), 2)
+
+    def test_other_folder(self):
+        """a new zip, and the port is in another folder already: that one is updated, or the player wants it here"""
+        here, old = os.path.basename(self.port), os.path.join(self.d, "the old one").replace("\\", "/")
+        self.put("the old one/tools/install_gui.sh", 'echo "the old one goes on" >>"$T/calls"')
+        self.put(here + "/tools/update_port.py", "import os, sys\nif '--find' in sys.argv:\n    print(os.environ['OLD'])\nelse:\n    print('progress 0.5 Half', flush=True)\n"
+                                                 "    open(os.path.join(os.environ['T'], 'calls'), 'a').write('update ' + ' '.join(sys.argv[1:]) + '\\n')\n")
+        code, calls = self.run_it(answers=["0"], OLD=old)
+        self.assertEqual((code, calls), (0, [f"update --into {old}", "the old one goes on"]), self.said)
+        self.assertIn("the old one", self.windows("question")[0])
+        code, calls = self.run_it(answers=["1", "1"], OLD=old)          # here; then Cancel
+        self.assertEqual((code, calls), (1, []), self.said)
+        self.assertEqual(len(self.windows("question")), 2)
 
     def test_built(self):
         """Play plays at once; when the port is newer than what was built with it, it asks. Steam; the update"""

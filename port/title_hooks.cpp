@@ -308,6 +308,7 @@ void title_hooks_init(void)
     if (ps3_edition_has("films")) film_player_init();
     if (ps3_edition_has("census")) census_init();
     if (ps3_edition_has("people-watch")) people_watch_init();
+    if (ps3_edition_has("drained-things")) drained_things_init();
     if (ps3_edition_has("probe")) spoons_probe_init();                /* its hooks go around these */
     if (ps3_edition_has("cheats")) cheats_init();                      /* the F2 menu's Cheats page. Last: what is switched on goes around all of them */
 }

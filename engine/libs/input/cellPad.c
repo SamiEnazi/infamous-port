@@ -26,6 +26,7 @@
 #include "../../runtime/platform/win32_compat.h"   /* GetTickCount64 on POSIX */
 #include "../../runtime/ppu/ppu_memory.h"   /* GUEST_PTR, vm_write*: guest EA -> host */
 #include "pad_input_map.h"                  /* PS3_INPUT_MAP: keyboard/mouse/controller bindings */
+#include "pad_taps.h"                       /* no tap is lost between two packets */
 #include "pad_stick.h"                      /* dead zones, anti-dead zone, saturation, squircle */
 #include "../../include/ps3emu/pc_bench.h"   /* the benchmark holds the pad */
 #include "../../include/ps3emu/pace_wait.h"
@@ -1732,6 +1733,15 @@ static void pad_poll_file(u16* out_btns, int* out_lx, int* out_ly, int* out_rx, 
  * pim_defaults' (docs/INPUT.md) and [keyboard] in PS3_INPUT_MAP rebinds any
  * of it (pad_input_map.h). */
 volatile uint32_t g_pad_host_keys[4];
+static PadTaps s_key_taps[4], s_mouse_taps;
+/* A window's key (the codes above) or mouse buttons (the bits of g_pad_mouse_buttons) went down or came up. Not named cellPad_*: see ps3_pad_kbm_on */
+extern volatile uint32_t g_pad_mouse_buttons;
+void ps3_pad_host_key(unsigned k, int down)          { if (k < 128u) pad_taps_set(&g_pad_host_keys[k >> 5], &s_key_taps[k >> 5], 1u << (k & 31), down); }
+void ps3_pad_host_button(uint32_t bits, int down)    { pad_taps_set(&g_pad_mouse_buttons, &s_mouse_taps, bits, down); }
+void ps3_pad_host_keys_release(void)
+{
+    for (int i = 0; i < 4; i++) { __atomic_store_n(&g_pad_host_keys[i], 0u, __ATOMIC_RELAXED); pad_taps_forget(&s_key_taps[i]); }
+}
 
 /* [amp-aim] Is Cole's Amp aim held? (engine/libs/spurs/native_jobs/job218_aim.h, engine/docs/AMP_AIM.md) The key
  * PS3_AMP_AIM_KEY (a key name as in [keyboard] of docs/INPUT.md; default g, which the built-in layout leaves free; none =
@@ -2116,13 +2126,13 @@ static void pad_poll_mouse(uint32_t* ctl, int* mrx, int* mry)
         const int32_t my = __atomic_exchange_n(&g_pad_mouse_dy, 0, __ATOMIC_RELAXED);
         map_lock(); s_map_dx += mx; s_map_dy += my; s_map_wheel += w; map_unlock();
         wheel_acc = 0; sx = sy = 0.0f; last = now_us;
-        const uint32_t mb = g_pad_mouse_buttons;
+        const uint32_t mb = pad_taps_look(&g_pad_mouse_buttons, &s_mouse_taps);
         if (mb)
             for (int c = 0; c < PIM_N_CONTROLS; c++)
                 if (map->mouse[c] & mb) *ctl |= 1u << c;
         return;
     }
-    uint32_t b = g_pad_mouse_buttons;
+    uint32_t b = pad_taps_look(&g_pad_mouse_buttons, &s_mouse_taps);
     { const int32_t w = __atomic_exchange_n(&g_pad_mouse_wheel, 0, __ATOMIC_RELAXED);
       if ((w > 0 && wheel_acc < 0) || (w < 0 && wheel_acc > 0)) wheel_acc = 0;   /* turned back */
       wheel_acc += w;
@@ -2268,6 +2278,7 @@ static volatile int  s_win_focus = -1;      /* -1: the watcher has not run yet *
 static volatile UINT_PTR s_win_hkl;
 static HANDLE s_win_watch;
 static void pad_rk_watch(int focus_back);   /* (#171) the raw keys' upkeep: below */
+#include "pad_shortcuts.h"                  /* Shift five times is a fight here */
 static void pad_win_watch_once(void)
 {
     HWND fg = GetForegroundWindow();
@@ -2284,6 +2295,7 @@ static DWORD WINAPI pad_win_watch_main(LPVOID unused)
     for (;;) {
         const int was = __atomic_load_n(&s_win_focus, __ATOMIC_ACQUIRE);
         pad_win_watch_once();
+        pad_shortcuts_focus(__atomic_load_n(&s_win_focus, __ATOMIC_ACQUIRE) > 0 && pad_kbm_on());
         pad_rk_watch(was == 0 && __atomic_load_n(&s_win_focus, __ATOMIC_ACQUIRE) > 0);
         Sleep(50);
     }
@@ -2361,13 +2373,27 @@ static const unsigned char kWinVkMac[][2] = {
  * ms). Only while a window of this process has the focus and no menu is
  * open; only the keys some control uses are asked for. */
 static volatile uint32_t s_rk_scan[16], s_rk_vk[8];   /* (input064) C3, PS3_PAD_RAW_KEYS: below */
+static PadTaps s_rk_scan_taps[16], s_rk_vk_taps[8];
+enum { RK_LOOK, RK_TAKEN, RK_DROP };
+static void pad_rk_taps(int what)
+{
+    for (int i = 0; i < 24; i++) {
+        PadTaps* const t = i < 16 ? &s_rk_scan_taps[i] : &s_rk_vk_taps[i - 16];
+        const volatile uint32_t* const live = i < 16 ? &s_rk_scan[i] : &s_rk_vk[i - 16];
+        if (what == RK_LOOK) pad_taps_look(live, t);
+        else if (what == RK_TAKEN) pad_taps_taken(t);
+        else pad_taps_drop(live, t);
+    }
+}
+/* as the game is to see them, after RK_LOOK (pad_rk_vk(): as they are) */
+static int pad_rk_vk_now(unsigned vk)   { return vk < 256 && (s_rk_vk_taps[vk >> 5].now >> (vk & 31) & 1u); }
+static int pad_rk_scan_now(unsigned sc) { return sc < 256 && (s_rk_scan_taps[sc >> 5].now >> (sc & 31) & 1u); }
 static volatile int s_rk_failed, s_rk_ready;           /* (#171) ready: the host thread registered the keyboard */
 static int pad_raw_keys_on(void);
 static int pad_rk_vk(unsigned vk);
-static int pad_rk_scan(unsigned sc);
 static void pad_win_keys(uint32_t keys[4], const PadInputMap* map)
 {
-    if (!pad_kbm_on() || cellPad_host_overlay_open() || !(pad_win_focused() || pad_kbm_test())) return;
+    if (!pad_kbm_on() || cellPad_host_overlay_open() || !(pad_win_focused() || pad_kbm_test())) { pad_rk_taps(RK_DROP); return; }
     uint32_t want[4] = { 0, 0, 0, 0 };
     for (int c = 0; c < PIM_N_CONTROLS; c++)
         for (int w = 0; w < 4; w++) want[w] |= map->key[c][w];
@@ -2375,7 +2401,8 @@ static void pad_win_keys(uint32_t keys[4], const PadInputMap* map)
     /* (input064) C3; (#171) on by default: until the host thread has registered the keyboard, and if the
      * registration is lost, the keys are asked from Windows as before */
     const int rk = __atomic_load_n(&s_rk_ready, __ATOMIC_ACQUIRE) && !__atomic_load_n(&s_rk_failed, __ATOMIC_ACQUIRE);
-#define PAD_KEY_DOWN(vk) (rk ? pad_rk_vk(vk) : (GetAsyncKeyState(vk) & 0x8000) != 0)
+    if (rk) pad_rk_taps(RK_LOOK);
+#define PAD_KEY_DOWN(vk) (rk ? pad_rk_vk_now(vk) : (GetAsyncKeyState(vk) & 0x8000) != 0)
     static HKL s_hkl;
     static int s_hkl_set;
     static unsigned char s_scan_vk[PAD_N_SCAN_KEYS];
@@ -2402,7 +2429,7 @@ static void pad_win_keys(uint32_t keys[4], const PadInputMap* map)
     for (int i = 0; i < PAD_N_SCAN_KEYS; i++) {
         const unsigned mac = kWinScanMac[i][1];
         if (!PAD_WANT(mac)) continue;
-        if (rk ? pad_rk_scan(kWinScanMac[i][0]) : (s_scan_vk[i] && (GetAsyncKeyState(s_scan_vk[i]) & 0x8000))) PAD_SET(mac);
+        if (rk ? pad_rk_scan_now(kWinScanMac[i][0]) : (s_scan_vk[i] && (GetAsyncKeyState(s_scan_vk[i]) & 0x8000))) PAD_SET(mac);
     }
     for (int i = 0; i < PAD_N_VK_KEYS; i++) {
         const unsigned mac = kWinVkMac[i][1];
@@ -2461,8 +2488,8 @@ static void pad_host_raw_mouse(const RAWMOUSE* m)
     static const USHORT up[5]   = { RI_MOUSE_BUTTON_1_UP, RI_MOUSE_BUTTON_2_UP, RI_MOUSE_BUTTON_3_UP,
                                     RI_MOUSE_BUTTON_4_UP, RI_MOUSE_BUTTON_5_UP };
     for (int k = 0; k < 5; k++) {   /* 1 left, 2 right, 4 middle, 8 button 4, 16 button 5 */
-        if (f & down[k]) __atomic_or_fetch(&g_pad_mouse_buttons, 1u << k, __ATOMIC_RELAXED);
-        if (f & up[k])   __atomic_and_fetch(&g_pad_mouse_buttons, ~(1u << k), __ATOMIC_RELAXED);
+        if (f & down[k]) ps3_pad_host_button(1u << k, 1);
+        if (f & up[k])   ps3_pad_host_button(1u << k, 0);
     }
     if (f & RI_MOUSE_WHEEL)
         __atomic_add_fetch(&g_pad_mouse_wheel, (int32_t)(short)m->usButtonData * 16 / WHEEL_DELTA, __ATOMIC_RELAXED);
@@ -2494,11 +2521,7 @@ static int pad_raw_keys_on(void)
     if (on < 0) { const char* e = getenv("PS3_PAD_RAW_KEYS"); on = !(e && e[0] == '0'); }
     return on;
 }
-static void pad_rk_set(volatile uint32_t* m, unsigned i, int down)
-{
-    if (down) __atomic_or_fetch(&m[i >> 5], 1u << (i & 31), __ATOMIC_RELAXED);
-    else      __atomic_and_fetch(&m[i >> 5], ~(1u << (i & 31)), __ATOMIC_RELAXED);
-}
+static void pad_rk_set(volatile uint32_t* m, PadTaps* t, unsigned i, int down) { pad_taps_set(&m[i >> 5], &t[i >> 5], 1u << (i & 31), down); }
 static HKL pad_rk_hkl(void)
 {
     const HKL h = (HKL)__atomic_load_n(&s_win_hkl, __ATOMIC_ACQUIRE);
@@ -2517,8 +2540,8 @@ static void pad_rk_seed(void)
         const unsigned s = (sc & 0x7Fu) | (((sc >> 8) & 0xFFu) == 0xE0u ? 0x80u : 0u);
         if (sc & 0x7Fu) scm[s >> 5] |= 1u << (s & 31);
     }
-    for (int i = 0; i < 8; i++)  __atomic_store_n(&s_rk_vk[i], vkm[i], __ATOMIC_RELAXED);
-    for (int i = 0; i < 16; i++) __atomic_store_n(&s_rk_scan[i], scm[i], __ATOMIC_RELAXED);
+    for (int i = 0; i < 8; i++)  { __atomic_store_n(&s_rk_vk[i], vkm[i], __ATOMIC_RELAXED); pad_taps_forget(&s_rk_vk_taps[i]); }
+    for (int i = 0; i < 16; i++) { __atomic_store_n(&s_rk_scan[i], scm[i], __ATOMIC_RELAXED); pad_taps_forget(&s_rk_scan_taps[i]); }
 }
 /* (#171) the focus watcher, every 50 ms: the focus came back -> reseed (on the host thread);
  * every second: is the process's raw keyboard registration still ours? */
@@ -2552,17 +2575,16 @@ static void pad_host_raw_key(const RAWKEYBOARD* k)
     if (mk == 0 || mk > 0x7F) return;   /* fake keys (e.g. 0xFF: the Pause sequence's part) */
     const int down = !(k->Flags & RI_KEY_BREAK);
     const unsigned scan = mk | (e0 ? 0x80u : 0u);
-    pad_rk_set(s_rk_scan, scan, down);
+    pad_rk_set(s_rk_scan, s_rk_scan_taps, scan, down);
     unsigned vk = k->VKey;
     /* the generic modifiers as the sided ones GetAsyncKeyState reports */
     if (vk == VK_SHIFT)   vk = mk == 0x36 ? VK_RSHIFT : VK_LSHIFT;
     if (vk == VK_CONTROL) vk = e0 ? VK_RCONTROL : VK_LCONTROL;
     if (vk == VK_MENU)    vk = e0 ? VK_RMENU : VK_LMENU;
-    if (vk < 256) pad_rk_set(s_rk_vk, vk, down);
+    if (vk < 256) pad_rk_set(s_rk_vk, s_rk_vk_taps, vk, down);
     ilp_host_event(pad_now_us());   /* (input064) the probe */
 }
 static int pad_rk_vk(unsigned vk) { return vk < 256 && (s_rk_vk[vk >> 5] >> (vk & 31) & 1u); }
-static int pad_rk_scan(unsigned sc) { return sc < 256 && (s_rk_scan[sc >> 5] >> (sc & 31) & 1u); }
 
 static LRESULT CALLBACK pad_host_wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
 {
@@ -2664,11 +2686,17 @@ int ps3_pad_host_focused(void)
 }
 #endif
 
+static int pad_stats_on(void);
 static void pad_poll_keys(int merge)
 {
     const PadInputMap* map = pad_map();
     uint32_t keys[4];
-    for (int i = 0; i < 4; i++) keys[i] = g_pad_host_keys[i];
+    const int others = cellPad_host_overlay_open();         /* the menu's now: nothing typed there counts for the game afterwards */
+    if (others) pad_taps_drop(&g_pad_mouse_buttons, &s_mouse_taps);
+    for (int i = 0; i < 4; i++) {
+        if (others) pad_taps_drop(&g_pad_host_keys[i], &s_key_taps[i]);
+        keys[i] = pad_taps_look(&g_pad_host_keys[i], &s_key_taps[i]);
+    }
 #if defined(_WIN32) && PAD_BACKEND_SDL
     pad_win_keys(keys, map);
 #endif
@@ -2741,7 +2769,7 @@ static void pad_poll_keys(int merge)
         if (r2 > hs->trigger_r2) hs->trigger_r2 = r2;
         return;
     }
-    if (btns != hs->buttons) { printf("[cellPad] keyboard: buttons 0x%04X\n", btns); fflush(stdout); }
+    if (btns != hs->buttons && pad_stats_on()) printf("[cellPad] keyboard: buttons 0x%04X\n", btns);      /* (not in play: a line and its flush for every key, on the game's thread) */
     pad_apply(hs, btns, lx, ly, rx, ry);
 }
 
@@ -2860,6 +2888,7 @@ int cellPad_host_capture_wanted_now(void)
 void cellPad_host_set_mouse_captured(int on)
 {
     __atomic_store_n(&g_pad_mouse_buttons, 0u, __ATOMIC_RELAXED);
+    pad_taps_forget(&s_mouse_taps);
     __atomic_store_n(&g_pad_mouse_dx, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pad_mouse_dy, 0, __ATOMIC_RELAXED);
     __atomic_store_n(&g_pad_mouse_wheel, 0, __ATOMIC_RELAXED);
@@ -3848,7 +3877,14 @@ emit:
             else                        s_data_fresh[port_no] = 0;
         }
     }
-    if (port_no == 0 && data->len) s_mouse_stick_axes = s_mouse_stick_axes_poll;   /* [mouse] the tee: this packet's */
+    if (port_no == 0 && data->len) {
+        s_mouse_stick_axes = s_mouse_stick_axes_poll;   /* [mouse] the tee: this packet's */
+        for (int i = 0; i < 4; i++) pad_taps_taken(&s_key_taps[i]);
+        pad_taps_taken(&s_mouse_taps);
+#if defined(_WIN32) && PAD_BACKEND_SDL
+        pad_rk_taps(RK_TAKEN);
+#endif
+    }
     if (port_no < PAD_MAX_HOST_PORTS && pad_stats_on()) {
         s_ps.reads[port_no]++;
         if (data->len) s_ps.packets[port_no]++;

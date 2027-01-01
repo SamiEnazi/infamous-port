@@ -63,6 +63,7 @@ foreach ($f in "player_text.ps1", "safe_paths.ps1", "player_saves.ps1", "setup_l
     if (-not [IO.File]::Exists((Join-Path $PSScriptRoot $f))) { Write-Host "A part of the port is missing: $(Join-Path $PSScriptRoot $f)"; exit 1 }
 }
 . (Join-Path $PSScriptRoot "setup_lib.ps1")
+. (Join-Path $PSScriptRoot "update_lib.ps1")
 $license = "https://go.microsoft.com/fwlink/?LinkId=2179911"
 
 function Step([int]$N, [string]$Text) { Say ""; Say "[$N/5] $Text" }
@@ -232,6 +233,18 @@ try {
     if (-not $Game -and [IO.File]::Exists((Join-Path $disc "PS3_GAME\PARAM.SFO"))) {
         $own = Read-Copy $disc $(@($DiscKey, $state.key | Where-Object { $_ -like "*.rap" -and [IO.File]::Exists($_) })[0])
         if ($own.why) { Write-Log "the copy in ${disc}: $($own.why)"; $own = $null }
+    }
+    # A new zip in a folder of its own, and the port is on this PC already: that one gets the new version, with the copy of the game it has
+    if (-not $own -and -not $Game -and -not $Answer -and -not $state.game -and (Read-PortVersion $root)) {
+        $old = Find-Installed $root (Join-Path $env:APPDATA "inFAMOUS-port")
+        if ($old -and (ConvertTo-Version (Read-InstalledVersion $old)) -lt (ConvertTo-Version (Read-PortVersion $root))) {
+            Say "  you have the port already: $(Read-InstalledVersion $old) in $old"
+            if (Read-YesNo "  Update that one? It keeps its game, your saves and settings. (No: install it once more, here)") {
+                if ($script:log) { $script:log.Close(); $script:log = $null }
+                & (Join-Path $PSScriptRoot "update_port.ps1") -Into $old -Console
+                exit $LASTEXITCODE
+            }
+        }
     }
     $about = if ($own) { $own } else { Select-Game $state }
     $from = $about.path; $folder = $about.kind -in "disc", "store"

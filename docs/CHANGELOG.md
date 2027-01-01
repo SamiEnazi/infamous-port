@@ -1,5 +1,28 @@
 # What is new
 
+## v0.1.7: updates find the port you have, and four bugs fixed
+
+**Updates**
+- **A new zip, unpacked into a folder of its own, asked for the game again and made a second copy of it.** Only the *Update* button put a new version in place. Now `inFAMOUS.exe` in the new folder finds the
+  port that is on the PC already, says where, and puts the new version in there: your copy of the game, saves and settings stay, and nothing is downloaded. Afterwards the unpacked folder can be deleted.
+  Installs of every earlier version are found, when the game was started in them once.
+- `Setup.cmd` and *Install inFAMOUS* on Linux ask the same. Whoever wants a second copy can still have one.
+- On Linux an update could stop when the port's folder has letters that the system's own encoding does not know.
+
+**Keyboard**
+- **Hammering a key was much harder than hammering a button.** A tap that began and ended between two of the game's looks at the keyboard was never seen, which happens most at low frame rates. Every tap
+  counts now: of 40 taps of 4 milliseconds each at 30 pictures a second the game gets 40.
+- **Shift five times opened Windows' question about Sticky Keys over the game.** That shortcut, and those for Filter Keys and Toggle Keys, are off while the game is in front, and as they were as soon as
+  it is not. Whoever uses one of these helps keeps it. `PS3_KEEP_SHORTCUTS=1` leaves them alone.
+
+**The game**
+- **The game could end in the fight against Alden**, and anywhere else where something that Cole drains is taken away meanwhile. The game's own list kept such a thing when it had been switched off just before, and
+  went on working with its memory after giving it back. It is stopped and taken off the list now.
+- **The black card of a finished mission followed the karma meter** when that was moved or resized (new in v0.1.6). It stays in its place.
+
+**The PlayStation Store's copy (NPUA80480)**
+- **Ultrawide and 16:10 were switched off there.** One function that they hang on is put together differently in that copy, so Setup did not trust it. What it calls is the same, and that is what is checked now.
+
 ## v0.1.6: the HUD and the distances, each part on its own
 
 **HUD (F2 > Interface)**

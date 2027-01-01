@@ -350,6 +350,8 @@ The port gets the release from this page, checks it, copies your saves and setti
 middle, the version you had comes back. Nothing of yours is changed. It asks GitHub at most once an hour; *Check automatically* on the same page turns that off. The log is
 `work/logs/update.log`.
 
+- **Or by hand:** unpack the new zip into any folder and start `inFAMOUS.exe` there (Linux: *Install inFAMOUS*). It finds the port you have and puts the new version in there, with the
+  same care. You don't choose your game again. Afterwards delete the unpacked folder.
 - Changes you made to the port's own files are replaced. Files of yours in `engine`, `natives`, `port` or `titles` go to `work/left-over`.
 - Installed by RecompLauncher, it updates the port itself.
 - The folder can be moved or renamed: press *Install again* once at the new place (Linux: just start it there).

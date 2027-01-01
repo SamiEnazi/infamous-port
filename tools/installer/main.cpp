@@ -9,6 +9,7 @@
 // Mouse, keyboard (Tab, arrows, Enter, Esc) and gamepad (d-pad or left stick, A, B).
 //   --folder <port>   another folder than the program's own      --game <folder or file>   chooses the game
 //   --update          updates at once                            --updated                 started by the program it replaces, after an update
+//   --updated-from-zip   the same, by a new version's program in another folder
 // Only in the test build (build.py --test, PORT_WINDOW_TEST): see "for tests" below.
 
 #include "comic.h"
@@ -76,6 +77,7 @@ static Work work = Work::Install;        // what the pages Working and Failed ar
 static Script job, check, report, extra; // the long one; the look at the chosen copy; the report; Steam or the shortcuts
 static Script news;                      // tools\update_check.ps1: is there a newer version?
 static std::string newer;                // its name ("v0.2.0"), "": none, or nobody knows
+static std::string old;                  // this folder is a new zip, and the port is in this one already, with the player's game. "": no such folder
 static bool oldGame;                     // the game in this folder was built with an older version of these files
 static enum { ToSteam, ToClosedSteam, Shortcuts } extraIs;
 static std::string python;               // the one that comes with the download ("": there is none)
@@ -105,7 +107,7 @@ static std::string ReadText(const std::string& file)
     return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
 }
 
-static bool Built()
+static bool Built(const std::string& root = ::root)
 {
     const std::string b = root + "\\work\\port\\build\\";
     return IsFile(b + "InfamousRecomp.exe", true) && (IsFile(b + "InfamousGame.dll", true) || IsFile(b + "InfamousGame_v2.dll", true)) && IsFile(root + "\\eboot\\EBOOT.elf", true);
@@ -129,7 +131,7 @@ static bool IsOldGame()
     return false;
 }
 
-static bool HasCopy() { return IsFile(root + "\\game\\disc\\PS3_GAME\\PARAM.SFO"); }
+static bool HasCopy(const std::string& root = ::root) { return IsFile(root + "\\game\\disc\\PS3_GAME\\PARAM.SFO"); }
 
 static bool CanWrite()
 {
@@ -141,11 +143,45 @@ static bool CanWrite()
     return ok;
 }
 
-static std::string Version()   // "v0.1.0" out of port-version.txt's first line
+static std::string Version(const std::string& root = ::root)   // "v0.1.0" out of port-version.txt's first line
 {
     const std::string s = ReadText(root + "\\port-version.txt"), line = s.substr(0, s.find_first_of("\r\n"));
     const size_t v = line.find(" v");
     return v == std::string::npos ? "" : line.substr(v + 1, line.find(' ', v + 1) - v - 1);
+}
+
+static bool IsNewer(const std::string& a, const std::string& b)   // v0.10.0 is newer than v0.9.1
+{
+    int x[4] = {}, y[4] = {};
+    SDL_sscanf(a.c_str(), "v%d.%d.%d.%d", x, x + 1, x + 2, x + 3);
+    SDL_sscanf(b.c_str(), "v%d.%d.%d.%d", y, y + 1, y + 2, y + 3);
+    return std::lexicographical_compare(y, y + 4, x, x + 4);
+}
+
+// What an update that was cut off began with, "" when none was: until it goes on or is taken back, that folder's port-version.txt may name the new
+// version already, and its game is the old one or half of it (tools\update_port.ps1: "v0.1.0 to v0.2.0: in place")
+static std::string CutFrom(const std::string& root)
+{
+    const std::string s = ReadText(root + "\\work\\update\\before\\going.txt");
+    return s.rfind("v", 0) == 0 ? s.substr(0, s.find_first_of(" \r\n")) : "";
+}
+static std::string OldVersion() { const std::string v = CutFrom(old); return v.empty() ? Version(old) : v; }
+
+// A new zip was unpacked into a folder of its own, but the port is on this PC already: then that one gets the new version, and nobody has to give
+// the game once more. Where it is: tools\update_lib.ps1, Find-Installed, which looks in the same way
+static std::string FindInstalled()
+{
+    if (Version().empty() || Built() || HasCopy() || Exists(root + "\\recompdata") || Exists(root + "\\.git") || Exists(Json::Read(ReadText(root + "\\work\\setup.json"))["game"].s)) return "";
+    const std::string log = ReadText(dataFolder + "\\logs\\start.log"), line = log.substr(0, log.find_first_of("\r\n")), named = ReadText(dataFolder + "\\installed.txt");
+    const size_t from = line.find(' '), to = line.rfind(", Windows ");
+    for (std::string f : { named.substr(0, named.find_first_of("\r\n")), from == std::string::npos || to == std::string::npos || to <= from ? "" : line.substr(from + 1, to - from - 1) })
+    {
+        while (f.size() > 3 && (f.back() == '\\' || f.back() == ' ')) f.pop_back();
+        std::error_code e;
+        if (f.empty() || (!Built(f) && CutFrom(f).empty()) || !HasCopy(f) || Version(f).empty() || Exists(f + "\\recompdata") || Exists(f + "\\.git") || fs::equivalent(fs::u8path(f), fs::u8path(root), e)) continue;
+        return f;
+    }
+    return "";
 }
 
 // "" when everything is there that this program needs
@@ -276,9 +312,22 @@ static void StartInstall()
 }
 
 static const char* const OldGame = "The files in this folder are newer than your game. Press Install: it takes some minutes, your saves stay.";
-static void GoBack() { if (Built() && !oldGame) GoHome(Welcome); else GoInstall(oldGame ? OldGame : Intro); }
+static bool OldIsOlder() { return IsNewer(Version(), OldVersion()); }
+static void GoToOld()
+{
+    page = Page::Update;
+    caption = OldIsOlder() ? "You have the port already! Press Update: your game, saves and settings stay." : "You have this version already. Press Open it!";
+}
+static void GoBack() { if (!old.empty()) GoToOld(); else if (Built() && !oldGame) GoHome(Welcome); else GoInstall(oldGame ? OldGame : Intro); }
 
-static void StartUpdate() { if (!job.running) Begin(Work::Update, "update_port.ps1", {}); }
+static void StartUpdate()
+{
+    if (job.running) return;
+    if (old.empty()) Begin(Work::Update, "update_port.ps1", {});
+    else if (OldIsOlder()) Begin(Work::Update, "update_port.ps1", { "-Into", old });
+    else if (StartProgram(old + "\\" + Program, "", old)) running = false;
+    else caption = "It could not be opened. Start inFAMOUS.exe in that folder.";
+}
 
 // Beside everything else, and never in the way: offline there is just no news. RecompLauncher and git see to new versions by themselves
 static void LookForNews()
@@ -413,6 +462,12 @@ static void Finished()
         SDL_ShowWindow(window);
         SDL_RaiseWindow(window);
         Fail(job.Last(), code == 1 ? 83 : code);
+        return;
+    }
+    if (code == 0 && work == Work::Update && !old.empty())   // the port is in its own folder, as before: its window goes on
+    {
+        if (StartProgram(old + "\\" + Program, "--updated-from-zip", old)) { running = false; return; }
+        GoToOld();
         return;
     }
     if (code == 0 && newProgram)
@@ -566,7 +621,7 @@ static void LeftSide()
 
     const Rect r = { 374, 428, 204, 182 };
     const bool press = Add(IdBurst, r, true), busy = job.running;
-    Burst(r, page == Page::Home ? "PLAY!" : page == Page::Update ? "UPDATE!" : page == Page::Broken ? "CLOSE" : bad ? "TRY\nAGAIN!" : "INSTALL!",
+    Burst(r, page == Page::Home ? "PLAY!" : page == Page::Update ? (old.empty() || OldIsOlder() ? "UPDATE!" : "OPEN\nIT!") : page == Page::Broken ? "CLOSE" : bad ? "TRY\nAGAIN!" : "INSTALL!",
           hot == IdBurst, (held == IdBurst && hot == IdBurst) || busy, Focused(IdBurst));
     if (!press) return;
     if (page == Page::Broken) running = false;
@@ -731,9 +786,9 @@ static void FailedPage()
     if (game && Button(IdFile, { x, y, 210, 38 }, "CHOOSE ANOTHER COPY")) { page = Page::Install; caption = Intro; own = false; pick.clear(); keyFile.clear(); LookAtPick(); }
     if (key && Button(IdKey, { x, y, 176, 38 }, "CHOOSE THE FILE")) ChooseFile(true);
     if (!game && !key && Button(IdReport, { x, y, 210, 38 }, report.running ? "ONE MOMENT..." : "REPORT THE PROBLEM") && !report.running)
-        if (!report.Start(root, "report.ps1", {})) reportSays = "The report could not be made.";
+        if (!report.Start(old.empty() ? root : old, "report.ps1", {})) reportSays = "The report could not be made.";
     x += key ? 190.0f : 224.0f;
-    if (Button(IdLog, { x, y, 150, 38 }, "OPEN THE LOG")) OpenPath(play ? dataFolder + "\\logs\\start.log" : root + (work == Work::Update ? "\\work\\logs\\update.log" : "\\work\\logs\\setup.log"));
+    if (Button(IdLog, { x, y, 150, 38 }, "OPEN THE LOG")) OpenPath(play ? dataFolder + "\\logs\\start.log" : (old.empty() ? root : old) + (work == Work::Update ? "\\work\\logs\\update.log" : "\\work\\logs\\setup.log"));
     y += 62;
     if (!reportSays.empty()) y += 8 + Text(FontBody, 13.5f, PageX, y, GreenInk, reportSays, PageW);
     else if (!game && !key) y += 8 + Text(FontBody, 13.5f, PageX, y, Muted, "The report is a zip with the logs, without your name and folders. Nothing is sent by itself.", PageW);
@@ -741,8 +796,21 @@ static void FailedPage()
     if (Link(IdBack, PageX, BaseH - 24, "Back")) GoBack();
 }
 
+static void OldPage()
+{
+    Heading("You have the port already");
+    const std::string there = Shown(old) + "\n\n", text = OldIsOlder()
+        ? "You have " + OldVersion() + " in this folder:\n" + there + "UPDATE! puts " + Version() + " in there and builds the game again from the copy it has. You don't have to choose your game again. "
+          "It takes some minutes, your saves and settings stay.\n\nAfterwards you can delete the folder you just unpacked."
+        : Version(old) + " is installed in this folder:\n" + there + "You can delete the folder you just unpacked.";
+    const float h = TextSize(FontBody, 15, text, PageW - 36).y;
+    Text(FontBody, 15, PageX + 18, Panel(92, h + 44, "WHAT IT DOES"), Ink, text, PageW - 36);
+    if (Link(IdBack, PageX, BaseH - 24, "Install it once more, in this folder")) { old.clear(); GoInstall(Intro); }
+}
+
 static void UpdatePage()
 {
+    if (!old.empty()) { OldPage(); return; }
     Heading("Update");
     const char* const text = "Gets the newest version of the port from its page on GitHub and builds the game again from the copy in this folder. "
                              "That takes some minutes. Your saves and settings are not touched.";
@@ -1102,7 +1170,7 @@ static void TestSay(const std::string& file)
     static const char* const names[] = { "broken", "install", "working", "failed", "home", "update" };
     std::ofstream f(fs::u8path(file), std::ios::binary);
     f << "page: " << names[(int)page] << "\nclosed: " << (running ? "no" : "yes") << "\ncode: " << code << "\nwhy: " << why << "\ncaption: " << caption << "\npick: " << pick << "\nwhat: " << pickWhat
-      << "\nneeds: " << pickNeeds << "\ngood: " << (pickGood ? "yes" : "no") << "\nreport: " << reportSays << "\ndata: " << dataFolder << "\nbroken: " << broken << "\nnewer: " << newer << "\n";
+      << "\nneeds: " << pickNeeds << "\ngood: " << (pickGood ? "yes" : "no") << "\nreport: " << reportSays << "\ndata: " << dataFolder << "\nbroken: " << broken << "\nnewer: " << newer << "\nold: " << old << "\n";
     for (const Control& c : controls) f << "button: " << c.id << "\n";
     for (const std::string& s : job.titles) f << "step: " << s << "\n";
     for (const Setting& s : settings.rows) f << "setting: " << s.label << " = " << settings.Value(s) << "\n";
@@ -1121,13 +1189,14 @@ static int Trouble(const char* what)
 static int Main(int argc, char** argv)
 {
     std::string game, shot, testPage, todo, say;
-    bool update = false, updated = false;
+    bool update = false, updated = false, fromZip = false;
     if (const char* b = SDL_GetBasePath()) root = b;
     for (int i = 1; i < argc; i++)
     {
         const std::string a = argv[i], v = i + 1 < argc ? argv[i + 1] : "";
         if (a == "--update") { update = true; continue; }
         if (a == "--updated") { updated = true; continue; }
+        if (a == "--updated-from-zip") { updated = fromZip = true; continue; }
         if (a == "--folder") root = v;
         else if (a == "--game") game = v;
 #ifdef PORT_WINDOW_TEST
@@ -1178,9 +1247,10 @@ static int Main(int argc, char** argv)
         FindPick();
         if (!game.empty()) SetPick(game);
         if (update) StartUpdate();
-        else if (Built() && !oldGame && game.empty()) GoHome(updated ? "Up to date. Press Play!" : Welcome);
+        else if (Built() && !oldGame && game.empty()) GoHome(fromZip ? "Up to date. Press Play! You can delete the folder you unpacked." : updated ? "Up to date. Press Play!" : Welcome);
         else if (updated) caption = "The new version is here. Press Install.";
         else if (oldGame && game.empty()) caption = OldGame;
+        else if (game.empty() && !(old = FindInstalled()).empty()) GoToOld();
         LookForNews();
     }
 

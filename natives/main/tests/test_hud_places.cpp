@@ -13,6 +13,7 @@ typedef uint32_t Addr;
 static std::map<Addr, uint32_t> s_memory;
 static uint32_t s_loads;
 static inline uint32_t load32(Addr a) { s_loads++; const auto i = s_memory.find(a); return i == s_memory.end() ? 0u : i->second; }
+static inline uint32_t load8(Addr a) { return load32(a & ~3u) >> (24 - 8 * (a & 3)) & 0xFFu; }
 static inline float loadFloat(Addr a) { const uint32_t v = load32(a); float f; memcpy(&f, &v, 4); return f; }
 }
 #include "hud_places.h"
@@ -118,9 +119,13 @@ int main()
     /* the parts with a light of their own, in the places of the real ones: the meter's root, the ball in its ring, the line's last bead */
     const Addr stand = node(0x00727A28, 0, -36828, 60218), meter = node(PIECE, stand, -459, 246), ball = node(PIECE, meter, -495, 260), bead = node(PIECE, meter, 168, 261),
                rank = node(WORDS, meter, 0, 0), corner = node(MAP, 0, 480, -242);
+    for (const Addr n : {meter, ball, bead, corner}) put(n + hud::kLasting, 0x01000000u);
+    /* the card at a mission's end: where the meter is, but only for a while */
+    const Addr card = node(PIECE, 0, -450, 200), title = node(WORDS, card, 0, 0);
     const auto part_is = [&](const char* what, Addr n, hud::HudPart p) { const bool ok = hud::partOf(n) == p; s_bad += !ok; printf("%s part: %s\n", ok ? "ok  " : "BAD ", what); };
     part_is("the ring", meter, hud::KARMA); part_is("the rank's name", rank, hud::KARMA); part_is("the ball", ball, hud::ENERGY); part_is("the last bead", bead, hud::ENERGY);
     part_is("the small map", corner, hud::SMALL_MAP); part_is("a message", slide, hud::OTHER); part_is("a text alone", loose, hud::OTHER); part_is("nothing", 0, hud::OTHER);
+    part_is("the card at a mission's end", card, hud::OTHER); part_is("its words", title, hud::OTHER);
     const auto left = [&](const char* what, Addr n, float f) { const bool ok = __builtin_fabsf(hud::share(n) - f) < 1e-6f; s_bad += !ok; printf("%s left: %s\n", ok ? "ok  " : "BAD ", what); };
     left("all, with nothing taken away", bead, 1.0f);
     put(hud::kTaken + 4, 0.25f);
@@ -134,11 +139,11 @@ int main()
     put(hud::kTaken + 8, 1.0f);
     left("the small map, hidden", corner, 0.0f);
     {
-        const Addr one[3] = {part(meter), part(bead), part(slide)};
-        uint32_t v[3];
+        const Addr one[4] = {part(meter), part(bead), part(slide), part(card)};
+        uint32_t v[4];
         p.begin();
-        for (int i = 0; i < 3; i++) v[i] = p.word(one[i], PLAIN, wide, reach);
-        const bool ok = (v[0] & THUD_METER) && (v[1] & THUD_METER) && !(v[2] & THUD_METER) && (v[0] & 0x7FFF) == (uint32_t)reach;
+        for (int i = 0; i < 4; i++) v[i] = p.word(one[i], PLAIN, wide, reach);
+        const bool ok = (v[0] & THUD_METER) && (v[1] & THUD_METER) && !(v[2] & THUD_METER) && !(v[3] & THUD_METER) && (v[0] & 0x7FFF) == (uint32_t)reach;
         s_bad += !ok;
         printf("%s the engine is told what the meter is\n", ok ? "ok  " : "BAD ");
     }

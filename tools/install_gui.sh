@@ -240,6 +240,17 @@ Close Steam for a moment? It starts again by itself, and downloads go on then." 
 
 is_there() { [ -x "$here/work/port/build/InfamousRecomp" ]; }
 is_current() { is_there && "$py" -I "$here/tools/setup_linux.py" --is-built >/dev/null 2>&1; }      # (a look at sizes and times, as ./setup.sh does it)
+other() { [ ! -f "$here/tools/update_port.py" ] || "$py" -I "$here/tools/update_port.py" --find 2>/dev/null; }    # a new zip, and the port is in this folder already
+move_in() {     # move_in <that folder>: it gets this version, and its window goes on. 1 = the player wants it here
+    ask "You have the port already, in this folder:
+$1
+
+Put the new version in there? It keeps its copy of the game, your saves and your settings, and builds the game again.
+Afterwards you can delete the folder you just unpacked." "Update it" "Install it once more, here" || return 1
+    run "Updating the port in its folder" "$py" -I "$here/tools/update_port.py" --into "$1"; local code=$?
+    [ $code = 0 ] && exec bash "$1/tools/install_gui.sh"
+    failed $code; exit 1
+}
 newer() {   # the newer version's name, nothing when there is none or nobody answers. (The file: engine/libs/video/vk_overlay_update_status.h)
     local ask=(); [ -f "$here/tools/update_check.py" ] || return
     grep -qs "^PS3_UPDATE_CHECK=0" "${XDG_CONFIG_HOME:-$HOME/.config}/infamous-port/settings.ini" && ask=(--no-ask)      # (F2: "Check automatically" is off)
@@ -298,6 +309,8 @@ Move it to a folder of your own, for example ~/Games/inFAMOUS."
         exit 1
     fi 2>/dev/null
     if [ "${1:-}" = --update ]; then update; exit 1; fi
+    local old=""; is_there || [ -e "$here/game/disc" ] || old="$(other)"
+    [ ! -d "$old" ] || move_in "$old"
     if is_there; then home "The game is ready to play."
     elif install; then home "The game is ready."
     else exit 1; fi

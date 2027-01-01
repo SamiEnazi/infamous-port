@@ -74,8 +74,10 @@ inline bool marker(Addr node)
  * away, 0 .. 1. The meter is a tree of pieces with its root in the upper left corner: the root draws the ring round it, karma, and the rank's
  * name hangs on it (a text is drawn as bright as what it hangs on); the ball in the ring and every bead of the line are pieces below it, the
  * energy. Two dark stains lie behind all of it, parts of the root: a long one along the line, which goes with the energy, and a shorter one behind
- * the ring and the line's beginning, which stays as long as one of the two shows. */
+ * the ring and the line's beginning, which stays as long as one of the two shows.
+ * The card at a mission's end stands in the same corner. Only what is there for the whole game has kLasting set; the card has not. */
 static const Addr kTaken = 0x0071FF60;
+enum : uint32_t { kLasting = 0x2B8 };       /* a byte of a piece: it goes with the game's own share of light for the HUD (0x31BBC8) */
 enum HudPart : uint32_t { OTHER, KARMA, ENERGY, SMALL_MAP };
 inline HudPart partOf(Addr node)
 {
@@ -88,6 +90,7 @@ inline HudPart partOf(Addr node)
         if (!gamePointer(over) || !isPiece(over)) break;
         piece = over;
     }
+    if (!load8(piece + kLasting)) return OTHER;
     const float x = loadFloat(piece + 0xE0), y = loadFloat(piece + 0xE4);
     if (x < -213.0f && y > 120.0f) return piece == first ? KARMA : ENERGY;
     return x > 213.0f && y < -120.0f ? SMALL_MAP : OTHER;

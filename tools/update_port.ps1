@@ -1,5 +1,7 @@
 ﻿# An update: the newest release goes over this folder, and the game is built again from what is here already. Linux: tools/update_port.py
 #   tools\update_port.ps1 [-Console]   the window (inFAMOUS.exe --update) and F2 > Updates start it. -Console: for a window with nothing but text
+#   -Into <folder>                     this folder is a zip that was just unpacked, and the port is in that one already: it gets this version, and
+#                                      keeps its copy of the game. The window asks for it (inFAMOUS.exe), and Setup.cmd. Nothing is downloaded
 #   -Undo                              takes back an update that was cut off. tools\start_game.ps1 does that before it plays
 # It says what tools\recomplauncher.ps1 says ("progress <0..1> <text>" and plain lines) and ends with one of recomplauncher.json's "exit_codes".
 #
@@ -13,9 +15,10 @@
 #                        built game) and a copy of this script. going.txt is there from the first change to the end: whoever finds it while
 #                        nobody holds "lock" runs that copy with -Undo
 # Never touched: the game, the player's files in %APPDATA% (a copy of saves and settings is made first), and whatever is no file of the port's.
-param([string]$Root = "", [string]$From = "", [switch]$Undo, [switch]$Console)
+param([string]$Root = "", [string]$From = "", [string]$Into = "", [switch]$Undo, [switch]$Console)
 $ErrorActionPreference = "Stop"
 if ($ExecutionContext.SessionState.LanguageMode -ne "FullLanguage") { Write-Host "The administrator of this PC lets no script work here (AppLocker or App Control)."; exit 83 }
+if ($Into) { $Root = $Into }
 if (-not $Root) { $Root = Split-Path -Parent $PSScriptRoot }
 $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
 $up = "$Root\work\update"; $before = "$up\before"; $going = "$before\going.txt"; $new = "$up\new"; $build = "$Root\work\port\build"
@@ -110,7 +113,7 @@ foreach ($f in "setup_lib.ps1", "update_lib.ps1") {
 }
 $utf8 = New-Object Text.UTF8Encoding $false
 $lineOut = New-Object IO.StreamWriter ([Console]::OpenStandardOutput(), $utf8); $lineOut.AutoFlush = $true
-$far = 0.0; $said = ""; $size = 0L; $lock = $null
+$far = 0.0; $said = ""; $size = 0L; $tenth = 1; $lock = $null
 
 function Send-Progress([double]$Far, [string]$Text) {
     $script:far = [Math]::Max($script:far, $Far)
@@ -205,6 +208,31 @@ function Get-NewVersion([string]$Mine) {
     $true
 }
 
+# The version in this folder into the other one's work\update\new, or $false: that one is as new. A copy, because what is there is moved into its
+# place afterwards, and this folder's window is open. Only what a zip has: the player may have put the game beside it
+function Copy-ThisVersion {
+    $here = Split-Path -Parent $PSScriptRoot; $mine = Read-PortVersion $here; $theirs = Read-PortVersion $Root
+    if (-not $mine) { Stop-Start "This folder does not say which version it is (port-version.txt). Unpack the whole zip again." -Code 70 }
+    if ((ConvertTo-Version $mine) -le (ConvertTo-Version $theirs)) { return $false }
+    Say "$mine from $here over $theirs in $Root"
+    Send-Progress 0 "Copying the new version into your folder"
+    $files = @(foreach ($d in "assets", "counts", "docs", "engine", "natives", "port", "ready", "titles", "tools") { foreach ($f in @(Get-Under "$here\$d")) { "$d\$f" } })
+    $files += @([IO.Directory]::GetFiles($here) | ForEach-Object { [IO.Path]::GetFileName($_) } | Where-Object { $_ -match '\.(cmd|md|txt|json)$|^(LICENSE|inFAMOUS\.exe|SDL3\.dll)$' -and $_ -ne "config.local.json" })
+    $all = 0L; foreach ($f in $files) { $all += (New-Object IO.FileInfo "$here\$f").Length }
+    if ((Get-FreeBytes $Root) -lt 3 * $all + 500MB) { Stop-Start "There is not enough room on the drive for the update: $([Math]::Ceiling((3 * $all + 500MB) / 1MB)) MB." -Code 73 }
+    $longest = ($files | ForEach-Object { $_.Length } | Measure-Object -Maximum).Maximum
+    if ("$before\files\".Length + $longest -ge 258) { Stop-Start "The name of the port's folder is too long for an update: $Root", "Move the folder to a shorter one, for example C:\Games\inFAMOUS, then start the update again." -Code 78 }
+    Remove-Tree $new
+    $done = 0L
+    foreach ($f in $files) {
+        [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName("$new\$f"))
+        Invoke-Again { [IO.File]::Copy("$here\$f", "$new\$f", $true) }
+        $done += (New-Object IO.FileInfo "$here\$f").Length
+        if ($done * 10 -ge $all * $script:tenth) { $script:tenth++; Send-Progress (0.1 * $done / [Math]::Max(1, $all)) "Copying the new version into your folder" }
+    }
+    $true
+}
+
 # The saves and settings are not touched by an update. The copy is for a new version that would do something wrong with them
 function Save-PlayerFiles {
     $data = Join-Path $env:APPDATA "inFAMOUS-port"
@@ -290,7 +318,7 @@ try {
     Open-Log (-not $From)
     Assert-GameClosed
     if ($From) { $From = [IO.Path]::GetFullPath($From).TrimEnd('\'); Install-NewVersion }
-    elseif (Get-NewVersion (Read-PortVersion $Root)) {
+    elseif ($(if ($Into) { Copy-ThisVersion } else { Get-NewVersion (Read-PortVersion $Root) })) {
         $lock.Close(); $script:log.Close(); $script:log = $null         # the new version's own script has them from here on
         $code = Invoke-Script "$new\tools\update_port.ps1" @("-Root", $Root, "-From", $new) 0
         if ([IO.File]::Exists($going)) {                                # it did not come to its end

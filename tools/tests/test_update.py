@@ -287,6 +287,52 @@ class Update(Case):
         self.assertEqual((code, said[-1], GitHub.loads), (0, "progress 1.000 This is the newest version already: v0.2.0", 0), text)
         self.assertEqual(now, self.picture())
 
+    def test_into(self):
+        """a new zip in a folder of its own, and the port is in another one already: that one gets the new version"""
+        old = self.port("the old, place \u00c4 \u0639")
+        self.put(f"{os.path.basename(old)}/game/disc/PS3_GAME/PARAM.SFO", "x")
+        was, home = self.picture(), self.root
+
+        def zip_of(version, do="ok"):
+            shutil.rmtree(os.path.join(self.d, "unpacked"), True)
+            for n, text in {**release(version, do), "my game.iso": "much", "game here/x.bin": "much", "config.local.json": '{"not": "theirs"}', "Play inFAMOUS": "x"}.items():
+                self.put("unpacked/" + n, text)
+
+        def go(*more):
+            self.root = os.path.join(self.d, "unpacked")
+            try:
+                return self.update(*more)
+            finally:
+                self.root = home
+        publish("0.9.0")
+        zip_of("0.2.0")
+        self.assertEqual(go("--find")[1], [""])                     # no entry in the desktop's menu
+        entry = os.path.join(old, "tools", "play.sh").replace("\\", "\\\\\\\\")
+        self.put("data/applications/infamous-port.desktop", f'[Desktop Entry]\nExec="{entry}"\n')
+        self.assertEqual(go("--find")[1], [old])
+        self.put("unpacked/port-version.txt", release("0.1.0")["port-version.txt"])
+        self.assertEqual(go("--find")[1], [""])                     # as new as this one
+        zip_of("0.2.0", "fail")
+        code, said, text = go("--into", old)
+        self.assertEqual((code, update_check.port_version(old)), (79, "v0.1.0"), text)
+        self.assertEqual({k: v for k, v in was.items() if k != "work/setup.json"}, {k: v for k, v in self.picture().items() if k not in ("work/setup.json", "work/words.txt")})
+        zip_of("0.2.0")
+        code, said, text = go("--into", old)
+        now = self.picture()
+        self.assertEqual((code, said[-1], update_check.port_version(old), GitHub.asked), (0, "progress 1.000 Ready to play: v0.2.0", "v0.2.0", 0), text)
+        self.assertIn("v0.2.0", self.read("work/port/build/libInfamousGame.so"))
+        for f in ("game/disc/x.bin", "config.local.json", "my notes.txt"):
+            self.assertEqual(was[f], now[f], f)
+        self.assertEqual([f for f in now if "my game" in f or "game here" in f], [])
+        self.assertTrue(os.path.isfile(os.path.join(self.d, "unpacked", "engine", "CMakeLists.txt")))
+        self.assertEqual(go("--into", old)[1][-1], "progress 1.000 This is the newest version already: v0.2.0")
+        self.assertEqual(go("--find")[1], [""])
+        name = os.path.basename(old)                                # one that was cut off: the new name is there, and the game is not
+        self.put(f"{name}/work/update/before/going.txt", "v0.1.0 to v0.2.0: in place\n")
+        self.assertEqual(go("--find")[1], [old])
+        os.remove(os.path.join(old, "work", "port", "build", "InfamousRecomp"))
+        self.assertEqual(go("--find")[1], [old])
+
     def refused(self, code, why):
         got, said, text = self.update()
         self.assertEqual(got, code, text)

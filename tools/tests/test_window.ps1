@@ -223,6 +223,30 @@ exit [int][IO.File]::ReadAllText("$root\ends-$me.txt")'
         Check ($w.page -eq "install" -and $w.data -eq $data) "first start: $($w.all)"
         Check (-not [IO.File]::Exists("$data\settings.ini")) "nothing is written by looking"
 
+        # a new zip, and the port is in another folder already: that one gets the new version, and nobody is asked for the game again
+        $old = "$tmp\Spiele, $umlauts $arabic"; $v1 = "Release v0.1.0 (x.zip)`nSamiEnazi/infamous-port $('0' * 40)`n"; $mine = [IO.File]::ReadAllBytes("$port\port-version.txt")
+        foreach ($f in "work\port\build\InfamousRecomp.exe", "work\port\build\InfamousGame.dll", "eboot\EBOOT.elf", "game\disc\PS3_GAME\PARAM.SFO") { New-File "$old\$f" ([byte[]](1, 2)) }
+        New-Text "$old\port-version.txt" $v1; New-Text "$port\port-version.txt" $v1.Replace("v0.1.0", "v0.10.0")
+        New-Text "$data\logs\start.log" "2026-12-31T02:49:39 $old, Windows 10.0.26300.0, PowerShell 5.1`r`nmore"
+        $w = Window; Check ($w.page -eq "update" -and $w.old -eq $old -and $w.caption -match '^You have the port already') "the log of an older version names the folder: $($w.all)"
+        [IO.File]::Delete("$data\logs\start.log"); New-Text "$data\installed.txt" $old
+        $w = Window; Check ($w.page -eq "update" -and $w.old -eq $old) "its own file names it: $($w.all)"
+        Set-Stub "update_port" "progress 0.5 Half`nprogress 0.5 Stopped: No room.`n" 73
+        $w = Window "press=1,wait"; Check ((Get-Given "update_port") -like "-Into|$old|*" -and $w.page -eq "failed" -and $w.code -eq 73) "UPDATE goes into that folder: $(Get-Given "update_port") $($w.all)"
+        # (a program of Windows' that only says something and ends stands in for the window over there)
+        [IO.File]::Copy("$env:SystemRoot\System32\whoami.exe", "$old\inFAMOUS.exe"); Set-Stub "update_port" "progress 1 Ready to play: v0.10.0`n" 0
+        $w = Window "press=1,wait"; Check ($w.closed -eq "yes") "afterwards the window over there goes on: $($w.all)"
+        $w = Window "press=8"; Check ($w.page -eq "install" -and $w.old -eq "") "or the player wants it once more, here: $($w.all)"
+        New-Text "$old\port-version.txt" $v1.Replace("v0.1.0", "v0.10.0"); [IO.File]::Delete("$port\given-update_port.txt")
+        $w = Window "press=1"; Check ($w.caption -match '^You have this version already' -and $w.closed -eq "yes" -and -not (Get-Given "update_port")) "the same version: it is only opened: $($w.all)"
+        # an update that was cut off: the new name is in port-version.txt already, and the game is the old one, or a part of it is missing
+        New-Text "$old\work\update\before\going.txt" "v0.1.0 to v0.10.0: in place`r`n"; [IO.File]::Move("$old\work\port\build\InfamousGame.dll", "$old\away.dll")
+        $w = Window "press=1,wait"; Check ($w.old -eq $old -and $w.caption -match '^You have the port already' -and (Get-Given "update_port") -like "-Into|$old|*") "an update that was cut off goes on: $(Get-Given "update_port") $($w.all)"
+        [IO.File]::Move("$old\away.dll", "$old\work\port\build\InfamousGame.dll"); [IO.Directory]::Delete("$old\work\update", $true)
+        foreach ($x in "$old\recompdata\x", "$old\.git\x") { New-Text $x "x"; $w = Window; Check ($w.page -eq "install" -and $w.old -eq "") "$x`: not ours to update: $($w.all)"; [IO.Directory]::Delete([IO.Path]::GetDirectoryName($x), $true) }
+        [IO.File]::Delete("$old\work\port\build\InfamousGame.dll"); $w = Window; Check ($w.page -eq "install") "a folder whose game is not whole: $($w.all)"
+        [IO.File]::Delete("$data\installed.txt"); [IO.File]::Delete("$port\tools\update_port.ps1"); [IO.File]::WriteAllBytes("$port\port-version.txt", $mine)
+
         # choose a copy, then INSTALL: 1 = the burst
         Set-Stub "recomplauncher" "progress 0.1 The game's files: 5 MB`na line`nprogress 1 Ready to play`n" 0
         $w = Window "drop=$c\more,wait"; Check ($w.good -eq "yes" -and $w.what -match 'Ready: inFAMOUS, BCES00220 \(Europe\)') "a dropped folder: $($w.all)"

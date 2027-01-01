@@ -2,7 +2,7 @@
 # from their own disc by tools/build_module.py. tools/rebuild.py calls both.
 cmake_minimum_required(VERSION 3.20)
 # The port's version: here and nowhere else. The program says it in its log and on F2 > About; the zips of a release are named by it.
-project(InfamousRecomp VERSION 0.1.6 LANGUAGES C CXX DESCRIPTION "inFAMOUS for PC")
+project(InfamousRecomp VERSION 0.1.7 LANGUAGES C CXX DESCRIPTION "inFAMOUS for PC")
 
 set(CMAKE_C_STANDARD 17)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -73,6 +73,7 @@ add_executable(${PROJECT_NAME}
     test_story.cpp
     film_player.cpp
     people_watch.cpp
+    drained_things.cpp
     census.cpp
     cheats.cpp
     "${PS3RECOMP_DIR}/runtime/ppu/ppu_loader.cpp"
